@@ -1268,7 +1268,7 @@ function handleHashRoute() {
   const user = me();
 
   if (user && isSuperAdmin(user)) {
-    const validViews = ['overview', 'groups', 'jobs', 'trainings', 'audit', 'users', 'roles', 'coins', 'me', 'profile', 'post_training'];
+    const validViews = ['overview', 'groups', 'jobs', 'trainings', 'reports', 'audit', 'users', 'roles', 'coins', 'me', 'profile', 'post_training'];
     if (route === 'staff' && param && validViews.includes(param)) {
       staffSubTab = param;
     } else if ((route === 'me' && param === 'profile') || route === 'profile') {
@@ -1326,7 +1326,7 @@ function handleHashRoute() {
       staffSelectedGroupId = null;
       staffSelectedJobId = null;
       if (param) staffSubTab = param;
-    } else if (['overview', 'audit', 'users', 'roles', 'coins'].includes(route)) {
+    } else if (['overview', 'reports', 'audit', 'users', 'roles', 'coins'].includes(route)) {
       if (isAdmin(user)) {
         currentView = 'staff';
         staffSubTab = route;
