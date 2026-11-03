@@ -1645,6 +1645,13 @@ function signUpHTML() {
           </div>
         </div>
 
+        <!-- Referral code input (optional - +50 bonus coins) -->
+        <div class="auth-field stagger-5" style="margin-top:14px;">
+          <label class="auth-label" for="su-refcode">Referral code (optional — get +50 bonus coins)</label>
+          <input class="input signup-input" type="text" id="su-refcode" placeholder="e.g. HT4421" maxlength="10" autocomplete="off" style="text-transform:uppercase;">
+          <div id="su-refcode-msg" style="display:none; font-size:12px; margin-top:4px;"></div>
+        </div>
+
         <!-- Primary Action: Solid Green #16A34A -->
         <button class="btn btn-green w-full stagger-5" id="su-btn" style="margin-top:20px;">Create account</button>
       </form>
@@ -1752,6 +1759,13 @@ function googleCompleteHTML() {
               </div>
             </div>
           </div>
+        </div>
+
+        <!-- Referral code input (optional - +50 bonus coins) -->
+        <div class="auth-field" style="margin-top:14px;">
+          <label class="auth-label" for="gc-refcode">Referral code (optional — get +50 bonus coins)</label>
+          <input class="input signup-input" type="text" id="gc-refcode" placeholder="e.g. HT4421" maxlength="10" autocomplete="off" style="text-transform:uppercase;">
+          <div id="gc-refcode-msg" style="display:none; font-size:12px; margin-top:4px;"></div>
         </div>
 
         <!-- Primary Action: Solid Green #16A34A -->
@@ -2083,6 +2097,45 @@ function attachAuthEvents() {
   // Check your inbox buttons
   document.getElementById('inbox-resend-btn')?.addEventListener('click', doInboxResend);
   document.getElementById('inbox-continue-btn')?.addEventListener('click', doInboxContinue);
+
+  // Referral code URL auto-fill and live validation
+  function initReferralInput(inputId, msgId) {
+    const inp = document.getElementById(inputId);
+    const msg = document.getElementById(msgId);
+    if (!inp) return;
+    try {
+      const hashMatch = (window.location.hash || '').match(/[?&]ref=([A-Za-z0-9_-]+)/i);
+      const searchMatch = (window.location.search || '').match(/[?&]ref=([A-Za-z0-9_-]+)/i);
+      const urlRef = hashMatch ? hashMatch[1] : (searchMatch ? searchMatch[1] : '');
+      if (urlRef && !inp.value) inp.value = urlRef.toUpperCase();
+    } catch(e) {}
+
+    const checkCode = () => {
+      inp.value = inp.value.toUpperCase();
+      const code = inp.value.trim();
+      if (!code) {
+        if (msg) msg.style.display = 'none';
+        return;
+      }
+      if (window.API && typeof API.validateReferralCode === 'function') {
+        const check = API.validateReferralCode(code);
+        if (msg) {
+          msg.style.display = 'block';
+          if (check.ok) {
+            msg.style.color = '#16A34A';
+            msg.textContent = 'Valid referral from ' + check.referrer.displayName + ' (+50 bonus coins)';
+          } else {
+            msg.style.color = '#EF4444';
+            msg.textContent = check.error || 'Invalid referral code';
+          }
+        }
+      }
+    };
+    inp.addEventListener('input', checkCode);
+    if (inp.value) checkCode();
+  }
+  initReferralInput('su-refcode', 'su-refcode-msg');
+  initReferralInput('gc-refcode', 'gc-refcode-msg');
 }
 
 function showMsg(containerId, text, type = 'error') {
@@ -2204,6 +2257,19 @@ async function doSignUp() {
     });
     await syncFirebaseRole(result.user, user);
 
+    const suRefCode = document.getElementById('su-refcode')?.value.trim().toUpperCase();
+    if (suRefCode && window.API && typeof API.applyReferralCode === 'function') {
+      try {
+        const refRes = await API.applyReferralCode(user.id, suRefCode);
+        if (refRes.ok) {
+          user.coins = refRes.newUserCoins;
+          saveState();
+        }
+      } catch(e) {
+        console.warn('Referral apply error:', e);
+      }
+    }
+
     if (signupResumeFile) {
       if (!STATE.driveFiles) STATE.driveFiles = [];
       STATE.driveFiles.push({
@@ -2274,6 +2340,19 @@ async function doGoogleFinish() {
       photo: firebaseGoogleUser.photoURL || null
     });
     await syncFirebaseRole(firebaseGoogleUser, user);
+
+    const gcRefCode = document.getElementById('gc-refcode')?.value.trim().toUpperCase();
+    if (gcRefCode && window.API && typeof API.applyReferralCode === 'function') {
+      try {
+        const refRes = await API.applyReferralCode(user.id, gcRefCode);
+        if (refRes.ok) {
+          user.coins = refRes.newUserCoins;
+          saveState();
+        }
+      } catch(e) {
+        console.warn('Google referral apply error:', e);
+      }
+    }
 
     if (signupResumeFile) {
       if (!STATE.driveFiles) STATE.driveFiles = [];
@@ -2568,7 +2647,7 @@ function renderSuperAdminApp(app) {
   if (!user) { renderAuth(app); return; }
 
   // Valid views for super-admin: overview | groups | jobs | trainings | audit | users | roles | coins | me | profile | post_training
-  if (!['overview', 'groups', 'jobs', 'trainings', 'audit', 'users', 'roles', 'coins', 'me', 'profile', 'post_training'].includes(staffSubTab)) {
+  if (!['overview', 'groups', 'jobs', 'trainings', 'audit', 'reports', 'users', 'roles', 'coins', 'me', 'profile', 'post_training'].includes(staffSubTab)) {
     staffSubTab = 'overview';
   }
 
@@ -2613,6 +2692,10 @@ function renderSuperAdminApp(app) {
       </button>
 
       <!-- Desktop-only extra staff sub-items -->
+      <button class="rail-btn ${staffSubTab === 'reports' ? 'active' : ''}" data-staff-view="reports" aria-label="Reports">
+        <span style="font-size:16px;">🚩</span>
+        <span class="rail-label">Reports</span>
+      </button>
       <button class="rail-btn rail-desktop-only ${staffSubTab === 'audit' ? 'active' : ''}" data-staff-view="audit" aria-label="Audit log">
         ${ICONS.log}
         <span class="rail-label">Audit</span>
@@ -2697,6 +2780,7 @@ function renderSuperAdminView() {
     if (staffSubTab === 'overview')          renderStaffOverviewView(mount);
     else if (staffSubTab === 'groups')       renderStaffGroupsView(mount);
     else if (staffSubTab === 'jobs')         renderStaffJobsView(mount);
+    else if (staffSubTab === 'reports')     renderStaffReportsView(mount);
     else if (staffSubTab === 'audit')       renderStaffAuditView(mount);
     else if (staffSubTab === 'users')       renderSuperAdminUsersView(mount);
     else if (staffSubTab === 'roles')       renderSuperAdminRolesView(mount);
@@ -3389,10 +3473,13 @@ function renderJobDetail(pane, jid) {
         <button class="btn btn-ghost" id="simulate-inactivity-btn" style="font-size:12px">Simulate 26 quiet days</button>
       ` : existingApp ? `
         <span class="badge badge-green">Applied (${existingApp.status})</span>
+        <button class="btn btn-ghost" id="job-report-btn" style="min-height:44px; font-size:13px; color:var(--bad);">🚩 Report</button>
       ` : !isAvailable ? `
         <span class="badge badge-neutral">${job.closed ? 'Applications closed' : 'Currently filled — may reopen'}</span>
+        <button class="btn btn-ghost" id="job-report-btn" style="min-height:44px; font-size:13px; color:var(--bad);">🚩 Report</button>
       ` : `
         <button class="btn btn-apply" id="job-apply-now-btn" style="padding:10px 24px">Apply now</button>
+        <button class="btn btn-ghost" id="job-report-btn" style="min-height:44px; font-size:13px; color:var(--bad);">🚩 Report</button>
       `}
     </div>
   </div>`;
@@ -3406,6 +3493,15 @@ function renderJobDetail(pane, jid) {
 
   document.getElementById('job-apply-now-btn')?.addEventListener('click', () => {
     applyToJob(jid);
+  });
+
+  document.getElementById('job-report-btn')?.addEventListener('click', () => {
+    showReportModal({
+      targetType: 'job',
+      targetId: jid,
+      jobId: jid,
+      reportedUserId: job.posterId
+    });
   });
 
   document.getElementById('simulate-inactivity-btn')?.addEventListener('click', () => {
@@ -3871,6 +3967,9 @@ function renderChatView(main) {
         <div style="font-weight:700">${escHtml(otherHandle)}</div>
         <div class="text-xs text-muted">Re: ${escHtml(job.title)}</div>
       </div>
+      <button class="btn-icon" id="chat-report-btn" aria-label="Report conversation" title="Report conversation" style="margin-left:auto; min-width:44px; min-height:44px; font-size:16px;">
+        🚩
+      </button>
     </div>
 
     <div class="chat-messages" id="chat-messages-container">
@@ -3894,6 +3993,15 @@ function renderChatView(main) {
 
   const msgContainer = document.getElementById('chat-messages-container');
   if (msgContainer) msgContainer.scrollTop = msgContainer.scrollHeight;
+
+  document.getElementById('chat-report-btn')?.addEventListener('click', () => {
+    showReportModal({
+      targetType: 'chat',
+      jobId,
+      applicationId,
+      reportedUserId: otherUserId
+    });
+  });
 
   document.getElementById('chat-back-btn')?.addEventListener('click', () => {
     currentView = isPoster ? 'postings' : 'applications';
@@ -4064,7 +4172,7 @@ function renderAdminStaffView(main) {
   }
 
   // Ensure default subtab is permitted
-  if (!['overview', 'groups', 'jobs', 'audit', 'users', 'roles', 'coins'].includes(staffSubTab)) {
+  if (!['overview', 'groups', 'jobs', 'audit', 'reports', 'users', 'roles', 'coins'].includes(staffSubTab)) {
     staffSubTab = 'overview';
   }
 
@@ -4075,6 +4183,7 @@ function renderAdminStaffView(main) {
       <button class="staff-tab-btn ${staffSubTab === 'overview' ? 'active' : ''}" data-admin-sub="overview">${ICONS.overview} Overview</button>
       <button class="staff-tab-btn ${staffSubTab === 'groups' ? 'active' : ''}" data-admin-sub="groups">${ICONS.users} Groups</button>
       <button class="staff-tab-btn ${staffSubTab === 'jobs' ? 'active' : ''}" data-admin-sub="jobs">${ICONS.briefcase} Jobs</button>
+      <button class="staff-tab-btn ${staffSubTab === 'reports' ? 'active' : ''}" data-admin-sub="reports">🚩 Reports</button>
       <button class="staff-tab-btn ${staffSubTab === 'audit' ? 'active' : ''}" data-admin-sub="audit">${ICONS.log} Audit log</button>
       <!-- Locked for Admin -->
       <button class="staff-tab-btn locked ${staffSubTab === 'users' ? 'active' : ''}" data-admin-sub="users">${ICONS.lock} Users</button>
@@ -4127,6 +4236,8 @@ function renderAdminStaffSubContent() {
       renderStaffJobsView(mount);
     } else if (staffSubTab === 'trainings') {
       renderTrainingsOrDetailView(mount);
+    } else if (staffSubTab === 'reports') {
+      renderStaffReportsView(mount);
     } else if (staffSubTab === 'audit') {
       renderStaffAuditView(mount);
     }
@@ -4540,6 +4651,182 @@ function staffRemoveJobPrompt(jid, onDone) {
 }
 
 // 4. Staff Audit Log: time, who, action, details
+// ═══════════════════════════════════════════════════════════════════════════════
+// STAFF MODERATION: REPORTS VIEW (PART 3)
+// Shared by Admin and Super-Admin
+// ═══════════════════════════════════════════════════════════════════════════════
+async function renderStaffReportsView(mount) {
+  mount.innerHTML = '<div style="padding:40px; text-align:center; color:var(--muted);">Loading reports...</div>';
+
+  let reports = [];
+  if (window.API && typeof API.getReports === 'function') {
+    const res = await API.getReports();
+    if (res.ok) reports = res.reports || [];
+  }
+
+  let currentFilter = 'all';
+
+  function draw() {
+    const openCount = reports.filter(r => r.status === 'open').length;
+    const filtered = currentFilter === 'all'
+      ? reports
+      : reports.filter(r => r.status === currentFilter);
+
+    mount.innerHTML = `
+      <div style="max-width:1000px; margin:0 auto; width:100%; box-sizing:border-box;">
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; flex-wrap:wrap; gap:10px;">
+          <div>
+            <h2 style="font-size:20px; font-weight:800; color:var(--text); margin:0;">Staff Moderation — Reports</h2>
+            <div style="font-size:12px; color:var(--muted); margin-top:2px;">
+              Review user-flagged chats and job postings (${openCount} open)
+            </div>
+          </div>
+
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="btn btn-sm ${currentFilter === 'all' ? 'btn-primary' : 'btn-ghost'}" id="rf-all">All (${reports.length})</button>
+            <button class="btn btn-sm ${currentFilter === 'open' ? 'btn-primary' : 'btn-ghost'}" id="rf-open">Open (${openCount})</button>
+            <button class="btn btn-sm ${currentFilter === 'resolved' ? 'btn-primary' : 'btn-ghost'}" id="rf-resolved">Resolved</button>
+            <button class="btn btn-sm ${currentFilter === 'dismissed' ? 'btn-primary' : 'btn-ghost'}" id="rf-dismissed">Dismissed</button>
+          </div>
+        </div>
+
+        <div class="reports-list-wrap">
+          ${filtered.length === 0 ? `
+            <div style="text-align:center; padding:60px 20px; color:var(--muted); font-size:14px; background:var(--surface); border:1px solid var(--border); border-radius:12px;">
+              No ${currentFilter === 'all' ? '' : currentFilter} reports found.
+            </div>
+          ` : filtered.map(r => `
+            <div class="report-card ${r.status === 'open' ? 'is-open' : ''}" data-rid="${r.id}">
+              <div class="report-card-top">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="report-badge ${r.status}">${r.status}</span>
+                  <span style="font-weight:700; color:var(--text); font-size:14px;">
+                    ${r.targetType === 'chat' ? '💬 Chat Report' : '💼 Job Posting Report'}
+                  </span>
+                  <span style="font-size:12px; color:var(--muted);">ID: ${r.id.slice(0, 10)}</span>
+                </div>
+                <div style="font-size:11px; color:var(--muted);">
+                  ${new Date(r.createdAt).toLocaleString()}
+                </div>
+              </div>
+
+              <div style="font-size:13px; color:var(--text);">
+                <strong>Category:</strong> <span style="color:#EF4444; font-weight:600;">${escHtml(r.category)}</span>
+              </div>
+
+              ${r.details ? `
+                <div style="font-size:12px; color:var(--muted); background:var(--surface2); padding:8px 12px; border-radius:8px;">
+                  "${escHtml(r.details)}"
+                </div>
+              ` : ''}
+
+              <div style="font-size:12px; color:var(--muted); display:flex; gap:16px; flex-wrap:wrap;">
+                <span><strong>Reporter:</strong> ${escHtml(r.reporterEmail || r.reporterId)}</span>
+                ${r.jobId ? `<span><strong>Job ID:</strong> ${escHtml(r.jobId)}</span>` : ''}
+                ${r.applicationId ? `<span><strong>App ID:</strong> ${escHtml(r.applicationId)}</span>` : ''}
+              </div>
+
+              ${r.chatSnapshot && r.chatSnapshot.length > 0 ? `
+                <div>
+                  <div style="font-size:11px; font-weight:700; color:var(--muted); margin-bottom:4px;">Captured Chat Messages (last ${r.chatSnapshot.length}):</div>
+                  <div class="report-snapshot-box">
+                    ${r.chatSnapshot.map(m => `
+                      <div style="margin-bottom:4px;">
+                        <span style="font-weight:700; color:var(--primary);">${escHtml(m.senderId)}:</span>
+                        <span>${escHtml(m.text)}</span>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
+              ` : ''}
+
+              ${r.status === 'open' ? `
+                <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:8px; flex-wrap:wrap;">
+                  <button class="btn btn-sm btn-ghost report-dismiss-btn" data-id="${r.id}" style="font-size:12px;">Dismiss</button>
+                  <button class="btn btn-sm btn-primary report-resolve-btn" data-id="${r.id}" data-type="${r.targetType}" style="font-size:12px;">Resolve Report</button>
+                </div>
+              ` : `
+                <div style="font-size:11px; color:var(--muted); margin-top:4px; border-top:1px dashed var(--border); padding-top:6px;">
+                  Resolved by ${escHtml(r.resolvedBy || 'staff')} on ${r.resolvedAt ? new Date(r.resolvedAt).toLocaleString() : 'N/A'}${r.resolverNote ? ' — Note: ' + escHtml(r.resolverNote) : ''}
+                </div>
+              `}
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+
+    mount.querySelector('#rf-all')?.addEventListener('click', () => { currentFilter = 'all'; draw(); });
+    mount.querySelector('#rf-open')?.addEventListener('click', () => { currentFilter = 'open'; draw(); });
+    mount.querySelector('#rf-resolved')?.addEventListener('click', () => { currentFilter = 'resolved'; draw(); });
+    mount.querySelector('#rf-dismissed')?.addEventListener('click', () => { currentFilter = 'dismissed'; draw(); });
+
+    mount.querySelectorAll('.report-dismiss-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const rid = btn.dataset.id;
+        if (window.API && typeof API.resolveReport === 'function') {
+          const res = await API.resolveReport(rid, { resolution: 'dismissed', note: 'Dismissed by staff' });
+          if (res.ok) {
+            toast('Report dismissed', 'success');
+            renderStaffReportsView(mount);
+          }
+        }
+      });
+    });
+
+    mount.querySelectorAll('.report-resolve-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const rid = btn.dataset.id;
+        const targetType = btn.dataset.type;
+        const isJob = (targetType === 'job');
+
+        showModal({
+          title: 'Resolve Report',
+          body: `
+            <div style="font-size:13px; color:var(--muted); margin-bottom:14px;">
+              Enter a resolution note for the audit log and reporter notification.
+            </div>
+            <div style="margin-bottom:12px;">
+              <label style="display:block; font-size:12px; font-weight:700; color:var(--text); margin-bottom:4px;">Resolution Note</label>
+              <input type="text" id="report-resolve-note" class="input" placeholder="e.g. Issue resolved / action taken" style="width:100%; box-sizing:border-box;">
+            </div>
+            ${isJob ? `
+              <div>
+                <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer;">
+                  <input type="checkbox" id="report-remove-job-chk" checked style="width:16px; height:16px;">
+                  <span>Remove reported job posting from catalog</span>
+                </label>
+              </div>
+            ` : ''}
+          `,
+          actions: [
+            { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' },
+            {
+              id: 'resolve',
+              label: 'Confirm Resolve',
+              cls: 'btn-primary',
+              fn: async () => {
+                const note = document.getElementById('report-resolve-note')?.value.trim();
+                const removeTargetJob = Boolean(document.getElementById('report-remove-job-chk')?.checked);
+                if (window.API && typeof API.resolveReport === 'function') {
+                  const res = await API.resolveReport(rid, { resolution: 'resolved', note: note || 'Resolved by staff', removeTargetJob });
+                  if (res.ok) {
+                    toast('Report resolved successfully', 'success');
+                    renderStaffReportsView(mount);
+                  } else {
+                    toast(res.error || 'Failed to resolve report', 'error');
+                  }
+                }
+              }
+            }
+          ]
+        });
+      });
+    });
+  }
+
+  draw();
+}
 function renderStaffAuditView(mount) {
   const log = (STATE.auditLog || []).slice(0, 100);
 
@@ -5082,6 +5369,8 @@ function renderProfileView(main) {
           ` : ''}
         </div>
 
+        ${!isSA ? renderReferAndEarnCard(user) : ''}
+
         ${isEditing ? `
           <!-- Edit Profile Form Card -->
           <div class="profile-card">
@@ -5199,6 +5488,8 @@ function renderProfileView(main) {
       currentView = 'me';
       navigateTo('#/me');
     });
+
+    bindReferCardEvents(user);
 
     document.getElementById('profile-edit-btn')?.addEventListener('click', () => {
       isEditing = true;
@@ -6949,6 +7240,168 @@ function renderMyLearningCardHTML(t, user) {
 }
 
 // ── 8. ME VIEW (USER HUB) ────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════
+// REFER & EARN PROGRAM (PART 2)
+// ═══════════════════════════════════════════════════════════════════════════════
+function renderReferAndEarnCard(user) {
+  if (!user || isSuperAdmin(user)) return '';
+  const code = user.referralCode || ('HT' + (user.handle || '0000').slice(-4).toUpperCase());
+  const refCount = user.referralCount || 0;
+  const coinsEarned = refCount * 50;
+
+  return `
+  <div class="refer-card" id="refer-and-earn-card">
+    <div class="refer-card-header">
+      <div class="refer-card-title">
+        ${ICONS.coin}
+        <span>Refer & Earn</span>
+        <span class="refer-badge">+50 COINS</span>
+      </div>
+      <div style="font-size:12px; color:var(--muted);">Invite fellow trainers</div>
+    </div>
+    <div style="font-size:13px; color:var(--muted); line-height:1.5;">
+      Share your unique referral code. When a trainer signs up with your code, they get <strong>+50 bonus coins</strong> (100 total welcome coins), and you earn <strong>50 coins</strong>!
+    </div>
+    
+    <div class="refer-code-box">
+      <div style="display:flex; flex-direction:column;">
+        <span style="font-size:10px; font-weight:700; color:var(--muted); text-transform:uppercase;">Your Referral Code</span>
+        <span class="refer-code-val" id="refer-code-display">${escHtml(code)}</span>
+      </div>
+      <div style="display:flex; gap:8px; margin-left:auto; flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm btn-primary" id="refer-copy-code-btn" style="padding:6px 14px; font-size:12px;">
+          Copy Code
+        </button>
+        <button type="button" class="btn btn-sm btn-ghost" id="refer-copy-link-btn" style="padding:6px 14px; font-size:12px;">
+          Copy Link
+        </button>
+      </div>
+    </div>
+
+    <div class="refer-stats-row">
+      <div class="refer-stat-cell">
+        <div class="refer-stat-num" id="refer-count-num">${refCount}</div>
+        <div class="refer-stat-lbl">Trainers Referred</div>
+      </div>
+      <div class="refer-stat-cell">
+        <div class="refer-stat-num" style="color:#16A34A;" id="refer-coins-num">+${coinsEarned}</div>
+        <div class="refer-stat-lbl">Coins Earned</div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function bindReferCardEvents(user) {
+  if (!user || isSuperAdmin(user)) return;
+  const code = user.referralCode || ('HT' + (user.handle || '0000').slice(-4).toUpperCase());
+
+  document.getElementById('refer-copy-code-btn')?.addEventListener('click', () => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(code);
+    }
+    toast("Referral code " + code + " copied to clipboard!", "success");
+  });
+
+  document.getElementById('refer-copy-link-btn')?.addEventListener('click', () => {
+    const link = window.location.origin + window.location.pathname + "#/auth/signup?ref=" + code;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(link);
+    }
+    toast("Referral link copied to clipboard!", "success");
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// REPORT SYSTEM MODAL (PART 3)
+// ═══════════════════════════════════════════════════════════════════════════════
+function showReportModal({ targetType, targetId, jobId, applicationId, reportedUserId }) {
+  const isChat = (targetType === 'chat');
+  const title = isChat ? 'Report Conversation' : 'Report Job Posting';
+
+  const bodyHtml = `
+    <div style="font-size:13px; color:var(--muted); margin-bottom:14px; line-height:1.5;">
+      ${isChat 
+        ? 'Reports are reviewed confidentially by our moderation team. The last 10 messages in this thread will be saved to help our review.' 
+        : 'Please report postings that contain fraudulent information, suspicious contact requests, or violate community policies.'}
+    </div>
+
+    <div style="margin-bottom:12px;">
+      <label style="display:block; font-size:12px; font-weight:700; color:var(--text); margin-bottom:4px;">
+        Reason for Report <span style="color:#EF4444;">*</span>
+      </label>
+      <select id="report-category-select" class="input" style="width:100%; box-sizing:border-box;">
+        <option value="">-- Select a reason --</option>
+        <option value="Spam or unwanted advertising">Spam or unwanted advertising</option>
+        <option value="Harassment or abusive conduct">Harassment or abusive conduct</option>
+        <option value="Payment fraud or scam">Payment fraud or scam</option>
+        <option value="Misleading job description">Misleading job description</option>
+        <option value="Other community violation">Other community violation</option>
+      </select>
+    </div>
+
+    <div style="margin-bottom:12px;">
+      <label style="display:block; font-size:12px; font-weight:700; color:var(--text); margin-bottom:4px;">
+        Additional Details (optional)
+      </label>
+      <textarea id="report-details-input" class="input" rows="3" placeholder="Provide extra details to help staff investigate..." style="width:100%; box-sizing:border-box;"></textarea>
+    </div>
+
+    ${isChat ? `
+      <div style="margin-bottom:8px;">
+        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer;">
+          <input type="checkbox" id="report-mute-chk" style="width:16px; height:16px;">
+          <span>Mute this conversation (prevent new messages)</span>
+        </label>
+      </div>
+    ` : ''}
+  `;
+
+  showModal({
+    title,
+    body: bodyHtml,
+    actions: [
+      { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' },
+      {
+        id: 'submit',
+        label: 'Submit Report',
+        cls: 'btn-bad',
+        fn: async () => {
+          const cat = document.getElementById('report-category-select')?.value;
+          const det = document.getElementById('report-details-input')?.value.trim();
+          const mute = Boolean(document.getElementById('report-mute-chk')?.checked);
+
+          if (!cat) {
+            toast('Please select a reason for the report', 'error');
+            return false;
+          }
+
+          if (window.API && typeof API.submitReport === 'function') {
+            const res = await API.submitReport({
+              targetType,
+              targetId,
+              jobId,
+              applicationId,
+              reportedUserId,
+              category: cat,
+              details: det,
+              muteThread: mute
+            });
+
+            if (res.ok) {
+              toast('Report submitted. Our moderation team will review it.', 'success');
+              if (isChat && mute) {
+                const mainEl = document.getElementById('main') || document.querySelector('.main-content');
+                if (mainEl && currentView === 'chat') renderChatView(mainEl);
+              }
+            } else {
+              toast(res.error || 'Failed to submit report', 'error');
+            }
+          }
+        }
+      }
+    ]
+  });
+}
 function renderMeView(main) {
   const user = me();
   const userIsAdmin = isAdmin(user);
@@ -6984,6 +7437,9 @@ function renderMeView(main) {
       </div>
 
       ${!isSuperAdmin(user) ? `
+      <!-- Refer & Earn Card (User & Admin Only) -->
+      ${renderReferAndEarnCard(user)}
+
       <!-- Quick Nav Sections -->
       <div class="me-nav-card">
         <button class="me-nav-item" id="me-nav-profile">
@@ -7082,6 +7538,8 @@ function renderMeView(main) {
   `;
 
   // Attach Me handlers
+  bindReferCardEvents(user);
+
   document.getElementById('me-kyc-start-btn')?.addEventListener('click', () => {
     showKycEnrollSheet('t1');
   });
@@ -8168,6 +8626,101 @@ window.selfTest = async function() {
     assert('Super-admin profile displays staff verification explanation line', document.body.innerText.includes('Staff accounts are verified by the owner team.'));
     assert('Super-admin profile has Super-admin role badge', Boolean(document.querySelector('.role-pill.superadmin')));
     assert('Super-admin profile has Theme toggle and Sign out', Boolean(document.getElementById('profile-sa-theme-btn')) && Boolean(document.getElementById('profile-sa-signout-btn')));
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 9. RESPONSIVE ZERO-OVERFLOW & BOUNDS VERIFICATION (PART 1)
+    // ═════════════════════════════════════════════════════════════════════════
+    const bodyEl = document.body;
+    assert('Zero horizontal overflow on body (scrollWidth <= clientWidth + 2)', bodyEl.scrollWidth <= (window.innerWidth || document.documentElement.clientWidth) + 2);
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 10. REFERRAL PROGRAM SYSTEM VERIFICATION (PART 2)
+    // ═════════════════════════════════════════════════════════════════════════
+    // A. Validation
+    const validRef = API.validateReferralCode('HT0873');
+    assert('Valid referral code HT0873 validates correctly', validRef.ok && validRef.referrer.displayName === 'Demo User');
+
+    const invalidRef = API.validateReferralCode('INVALID99');
+    assert('Invalid referral code is rejected', !invalidRef.ok);
+
+    // B. Super-Admin Exclusion
+    const saRefStats = await API.getMyReferralStats('u_superadmin');
+    assert('Super-admin has no referral stats or code', !saRefStats.ok && saRefStats.error.includes('Super-admin'));
+
+    // C. User Referral Stats
+    const userRefStats = await API.getMyReferralStats('u1');
+    assert('User u1 has valid referral code HT0873', userRefStats.ok && userRefStats.code === 'HT0873');
+
+    // D. Self-referral rejection
+    const selfRefRes = await API.applyReferralCode('u1', 'HT0873');
+    assert('Self-referral is rejected by server', !selfRefRes.ok && selfRefRes.error.includes('own referral code'));
+
+    // E. Valid Referral Application Flow
+    const testUserRes = await API.switchTestUser('user');
+    const u2StatsBefore = await API.getMyReferralStats('u2');
+    const u1CoinsBefore = (await API.getWallet('u1')).coins;
+    
+    // Apply code HT4421 (u2) to u1
+    const applyRes = await API.applyReferralCode('u1', 'HT4421');
+    assert('Valid referral code applied successfully', applyRes.ok);
+    assert('New user received +50 bonus coins', applyRes.newUserCoins === u1CoinsBefore + 50);
+
+    const u2StatsAfter = await API.getMyReferralStats('u2');
+    assert('Referrer referral count incremented', u2StatsAfter.referralCount === (u2StatsBefore.referralCount || 0) + 1);
+
+    // F. Re-apply rejection
+    const repeatApply = await API.applyReferralCode('u1', 'HT0210');
+    assert('Cannot apply referral code twice to same user', !repeatApply.ok && repeatApply.error.includes('already used'));
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 11. REPORT SYSTEM VERIFICATION (PART 3)
+    // ═════════════════════════════════════════════════════════════════════════
+    // A. Normal user cannot view reports
+    await API.switchTestUser('user');
+    const userReportsRes = await API.getReports();
+    assert('Normal user access denied for getReports', !userReportsRes.ok && userReportsRes.error.includes('staff privileges'));
+
+    // B. Submit Chat Report
+    const chatReportRes = await API.submitReport({
+      targetType: 'chat',
+      jobId: 'j1',
+      applicationId: 'a1',
+      reportedUserId: 'u2',
+      category: 'Spam or unwanted advertising',
+      details: 'Sending unwanted repeated messages',
+      muteThread: true
+    });
+    assert('Chat report submitted successfully', chatReportRes.ok && chatReportRes.report.status === 'open');
+    assert('Chat report captured snapshot', chatReportRes.report.chatSnapshot !== null);
+
+    // C. Submit Job Report
+    const jobReportRes = await API.submitReport({
+      targetType: 'job',
+      targetId: 'j2',
+      jobId: 'j2',
+      reportedUserId: 'u2',
+      category: 'Misleading job description',
+      details: 'Job title does not match duties'
+    });
+    assert('Job report submitted successfully', jobReportRes.ok && jobReportRes.report.status === 'open');
+
+    // D. Staff can retrieve reports
+    await API.switchTestUser('admin');
+    const staffReportsRes = await API.getReports();
+    assert('Staff can retrieve all reports', staffReportsRes.ok && staffReportsRes.reports.length >= 2);
+
+    // E. Staff resolves report
+    const reportToResolve = chatReportRes.report.id;
+    const resolveRes = await API.resolveReport(reportToResolve, {
+      resolution: 'resolved',
+      note: 'Investigated and user warned'
+    });
+    assert('Staff can resolve report with note', resolveRes.ok && resolveRes.report.status === 'resolved');
+
+    // F. Audit log contains report action
+    const auditRes = await API.getAuditLog();
+    const hasReportAudit = auditRes.ok && auditRes.log.some(l => l.action.startsWith('report_'));
+    assert('Report actions logged to Audit log', hasReportAudit);
 
   } catch(err) {
     console.error('Test execution exception:', err);

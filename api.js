@@ -49,6 +49,9 @@
         kycVerified: false,
         role: 'user',
         photo: null,
+        referralCode: 'HT0873',
+        referredBy: null,
+        referralCount: 0,
         createdAt: now - 7 * day
       },
       {
@@ -64,6 +67,9 @@
         kycVerified: true,
         role: 'admin',
         photo: null,
+        referralCode: 'HTADM1',
+        referredBy: null,
+        referralCount: 0,
         createdAt: now - 10 * day
       },
       {
@@ -94,6 +100,9 @@
         kycVerified: true,
         role: 'user',
         photo: null,
+        referralCode: 'HT4421',
+        referredBy: null,
+        referralCount: 0,
         createdAt: now - 14 * day
       },
       {
@@ -109,6 +118,9 @@
         kycVerified: true,
         role: 'user',
         photo: null,
+        referralCode: 'HT0210',
+        referredBy: null,
+        referralCount: 0,
         createdAt: now - 10 * day
       },
       {
@@ -124,6 +136,9 @@
         kycVerified: true,
         role: 'user',
         photo: null,
+        referralCode: 'HT7731',
+        referredBy: null,
+        referralCount: 0,
         createdAt: now - 5 * day
       }
     ];
@@ -515,6 +530,8 @@
       { id: 'n1', userId: 'u1', title: 'Welcome to HireTrainers!', message: 'Explore groups, discover jobs, and register for top-tier live trainings.', time: now - 7 * day, read: false, type: 'welcome' }
     ];
 
+    const reports = [];
+
     return {
       users,
       groups,
@@ -526,7 +543,8 @@
       ledger,
       auditLog,
       driveFiles,
-      notifications
+      notifications,
+      reports
     };
   }
 
@@ -1102,7 +1120,113 @@
       });
 
       return { ok: true, user: clone(target) };
+    },
+
+    // ── Referral System ─────────────────────────────────────────────────────────────────
+
+    validateReferralCode(code) {
+      if (!code || typeof code !== 'string') return { ok: false, error: 'Invalid referral code.' };
+      const upperCode = code.trim().toUpperCase();
+      const referrer = DB.users.find(u => u.referralCode === upperCode);
+      if (!referrer) return { ok: false, error: 'Referral code not found.' };
+      return { ok: true, referrer: { id: referrer.id, displayName: referrer.displayName, handle: referrer.handle } };
+    },
+
+    async applyReferralCode(newUserId, code) {
+      await delay(150);
+      if (!code || typeof code !== 'string') return { ok: false, error: 'Invalid referral code.' };
+      const upperCode = code.trim().toUpperCase();
+      const newUser = DB.users.find(u => u.id === newUserId);
+      if (!newUser) return { ok: false, error: 'New user not found.' };
+      if (newUser.referredBy) return { ok: false, error: 'You have already used a referral code.' };
+      if (newUser.role === 'super-admin') return { ok: false, error: 'Super-admin cannot use referral codes.' };
+      if (newUser.referralCode === upperCode) return { ok: false, error: 'You cannot use your own referral code.' };
+      const referrer = DB.users.find(u => u.referralCode === upperCode);
+      if (!referrer) return { ok: false, error: 'Referral code not found.' };
+      if (referrer.role === 'super-admin') return { ok: false, error: 'Invalid referral code.' };
+      const now = Date.now();
+      referrer.coins = (referrer.coins || 0) + 50;
+      referrer.referralCount = (referrer.referralCount || 0) + 1;
+      DB.ledger.push({ id: uid(), userId: referrer.id, type: 'referral', amount: 50, note: 'Referral bonus: ' + newUser.displayName + ' joined', at: now });
+      newUser.coins = (newUser.coins || 0) + 50;
+      newUser.referredBy = referrer.id;
+      DB.ledger.push({ id: uid(), userId: newUser.id, type: 'referral', amount: 50, note: 'Referral bonus for using code ' + upperCode, at: now });
+      DB.notifications.push({ id: uid(), userId: referrer.id, title: 'Referral reward!', message: newUser.displayName + ' joined using your referral code. You earned 50 coins!', time: now, read: false, type: 'referral' });
+      DB.auditLog.unshift({ id: uid(), time: now, who: newUser.email, action: 'referral_applied', detail: newUser.displayName + ' used code ' + upperCode + ' (referrer: ' + referrer.email + ')' });
+      return { ok: true, referrerCoins: referrer.coins, newUserCoins: newUser.coins };
+    },
+
+    async getMyReferralStats(userId) {
+      await delay(100);
+      const targetId = userId || currentUserId;
+      if (!targetId) return { ok: false, error: 'Authentication required.' };
+      const user = DB.users.find(u => u.id === targetId);
+      if (!user) return { ok: false, error: 'User not found.' };
+      if (user.role === 'super-admin') return { ok: false, error: 'Super-admin has no referral code.' };
+      return { ok: true, code: user.referralCode || null, referralCount: user.referralCount || 0, coinsEarned: (user.referralCount || 0) * 50 };
+    },
+
+    // ── Report System ─────────────────────────────────────────────────────────────────
+
+    async submitReport({ targetType, targetId, jobId, applicationId, reportedUserId, category, details, muteThread }) {
+      await delay(200);
+      if (!currentUserId) return { ok: false, error: 'Authentication required.' };
+      const reporter = DB.users.find(u => u.id === currentUserId);
+      if (!reporter) return { ok: false, error: 'User not found.' };
+      if (!targetType || !category) return { ok: false, error: 'targetType and category are required.' };
+      const now = Date.now();
+      let chatSnapshot = null;
+      if (targetType === 'chat' && jobId && applicationId) {
+        const allMsgs = DB.messages || [];
+        chatSnapshot = allMsgs.filter(m => m.jobId === jobId && m.applicationId === applicationId).sort((a, b) => a.sentAt - b.sentAt).slice(-10).map(m => ({ senderId: m.senderId, text: m.text, sentAt: m.sentAt }));
+      }
+      if (muteThread && jobId && applicationId) {
+        const app = DB.applications.find(a => a.id === applicationId);
+        if (app) app.mutedByReport = true;
+      }
+      const report = { id: uid(), reporterId: currentUserId, reporterEmail: reporter.email, targetType, targetId: targetId || null, jobId: jobId || null, applicationId: applicationId || null, reportedUserId: reportedUserId || null, category, details: details || '', chatSnapshot, status: 'open', resolution: null, resolvedBy: null, resolvedAt: null, resolverNote: null, createdAt: now };
+      if (!DB.reports) DB.reports = [];
+      DB.reports.unshift(report);
+      DB.auditLog.unshift({ id: uid(), time: now, who: reporter.email, action: 'report_submitted', detail: 'Reported ' + targetType + ' (' + (targetId || jobId || 'N/A') + '): ' + category });
+      return { ok: true, report: clone(report) };
+    },
+
+    async getReports() {
+      await delay(120);
+      if (!currentUserId) return { ok: false, error: 'Authentication required.' };
+      const user = DB.users.find(u => u.id === currentUserId);
+      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) return { ok: false, error: 'Access denied: staff privileges required.' };
+      return { ok: true, reports: clone(DB.reports || []) };
+    },
+
+    async resolveReport(reportId, { resolution, note, removeTargetJob } = {}) {
+      await delay(200);
+      if (!currentUserId) return { ok: false, error: 'Authentication required.' };
+      const user = DB.users.find(u => u.id === currentUserId);
+      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) return { ok: false, error: 'Access denied: staff privileges required.' };
+      if (!DB.reports) DB.reports = [];
+      const report = DB.reports.find(r => r.id === reportId);
+      if (!report) return { ok: false, error: 'Report not found.' };
+      if (report.status !== 'open') return { ok: false, error: 'Report is already resolved or dismissed.' };
+      const now = Date.now();
+      report.status = resolution || 'resolved';
+      report.resolvedBy = currentUserId;
+      report.resolvedAt = now;
+      report.resolverNote = note || '';
+      if (removeTargetJob && report.jobId) {
+        const job = DB.jobs.find(j => j.id === report.jobId);
+        if (job) {
+          job.removed = true;
+          job.chatReadOnlyAt = now;
+          job.chatDeleteAfter = now + 90 * 86400000;
+          DB.auditLog.unshift({ id: uid(), time: now, who: user.email, action: 'job_removed_via_report', detail: 'Job ' + job.title + ' removed by ' + user.email + ' via report ' + reportId });
+        }
+      }
+      DB.auditLog.unshift({ id: uid(), time: now, who: user.email, action: 'report_' + report.status, detail: 'Report ' + reportId + ' marked ' + report.status + ' by ' + user.email + '. Note: ' + (note || 'none') });
+      DB.notifications.push({ id: uid(), userId: report.reporterId, title: 'Your report was reviewed', message: 'Your report has been ' + report.status + '.' + (note ? ' Note: ' + note : ''), time: now, read: false, type: 'report' });
+      return { ok: true, report: clone(report) };
     }
+
   };
 
   window.API = API;
