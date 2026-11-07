@@ -4258,3 +4258,139 @@ svg:not(.brand-logo):not(.hero-banner svg):not(.auth-brand-logo) {
 .btn-bad:hover {
   background: #DC2626 !important;
 }
+
+
+/* ═══════════════════════════════════════════════════════════════════════════════
+   REGISTER — two pages (auth.js): stepper, confirm-password match, page-2 header
+   ═══════════════════════════════════════════════════════════════════════════════ */
+.signup-steps {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+.signup-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+.signup-step-dot {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  border: 1.5px solid var(--border);
+  background: var(--surface2);
+  color: var(--muted);
+  transition: background 200ms ease, border-color 200ms ease, color 200ms ease;
+}
+.signup-step-dot svg { width: 13px; height: 13px; }
+.signup-step.active { color: var(--text); }
+.signup-step.active .signup-step-dot {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-primary, #fff);
+}
+.signup-step.done .signup-step-dot {
+  background: var(--ok-bg);
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.signup-step-line {
+  flex: 1;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--border);
+  transition: background 200ms ease;
+}
+.signup-step-line.done { background: var(--ok); }
+
+.pw-match {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.pw-match.ok  { display: flex; color: #16A34A; }
+.pw-match.bad { display: flex; color: #EF4444; }
+.pw-match svg { width: 14px; height: 14px; flex-shrink: 0; }
+.input.input-ok  { border-color: #16A34A !important; }
+.input.input-bad { border-color: #EF4444 !important; }
+
+.signup-who {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  margin-bottom: 18px;
+}
+.signup-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 800;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.signup-who-edit {
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.signup-who .google-profile-email { flex-wrap: wrap; word-break: break-all; }
+.optional-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-left: 6px;
+}
+
+/* Aadhaar doorway on register page 2 (disabled, "coming soon") */
+.aadhaar-btn {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 6px;
+  text-align: left;
+}
+.aadhaar-btn-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+}
+.aadhaar-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.aadhaar-btn-sub {
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--muted);
+}
