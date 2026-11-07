@@ -440,7 +440,7 @@ input, textarea, select { font-family: inherit; color: var(--text); }
 .chip {
   display: inline-flex;
   align-items: center;
-  padding: 4px 12px;
+  padding: 5px 12px;
   border-radius: var(--radius-chip);
   font-size: 12px;
   font-weight: 500;
@@ -448,6 +448,9 @@ input, textarea, select { font-family: inherit; color: var(--text); }
   background: var(--neutral-chip);
   color: var(--muted);
   transition: all 0.12s;
+  cursor: pointer;
+  white-space: nowrap;
+  min-height: 28px;
 }
 .chip.active {
   background: var(--primary);
@@ -567,11 +570,16 @@ textarea.input { resize: none; }
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 9px 18px;
+  padding: 8px 16px;
   border-radius: var(--radius-btn);
   font-size: 13px;
   font-weight: 600;
-  transition: opacity 0.15s, filter 0.15s, background 0.15s;
+  transition: opacity 0.15s ease, filter 0.15s ease, background 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+  cursor: pointer;
+  user-select: none;
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 .btn svg {
   width: 15px;
@@ -579,17 +587,18 @@ textarea.input { resize: none; }
   flex-shrink: 0;
 }
 .btn-sm {
-  padding: 6px 14px;
+  padding: 5px 12px;
   font-size: 12px;
-  gap: 6px;
+  gap: 5px;
   border-radius: 8px;
+  min-height: 30px;
 }
 .btn-sm svg {
   width: 14px;
   height: 14px;
 }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.btn-primary { background: var(--primary); color: var(--on-primary); }
+.btn-primary { background: var(--primary); color: var(--on-primary); border: none; }
 .btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
 .btn-ghost { background: var(--surface2); border: 1px solid var(--border); color: var(--text); }
 .btn-ghost:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
@@ -600,6 +609,7 @@ textarea.input { resize: none; }
   background: var(--apply);
   color: #ffffff;
   font-weight: 700;
+  border: none;
 }
 [data-theme="dark"] .btn-apply {
   color: #0c1017;
@@ -612,6 +622,7 @@ textarea.input { resize: none; }
   background: var(--apply);
   color: #ffffff;
   font-weight: 700;
+  border: none;
 }
 [data-theme="dark"] #job-apply-now-btn {
   color: #0c1017;
@@ -621,7 +632,7 @@ textarea.input { resize: none; }
 }
 
 .btn-round {
-  width: 40px; height: 40px;
+  width: 38px; height: 38px;
   border-radius: 50%;
   background: var(--primary);
   color: var(--on-primary);
@@ -629,11 +640,14 @@ textarea.input { resize: none; }
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  border: none;
+  cursor: pointer;
   box-shadow: var(--shadow);
-  transition: transform 0.12s, filter 0.12s;
+  transition: transform 0.12s ease, filter 0.12s ease, box-shadow 0.15s ease;
 }
 .btn-round svg { width: 18px; height: 18px; }
-.btn-round:hover:not(:disabled) { filter: brightness(1.08); transform: scale(1.03); }
+.btn-round:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+.btn-round:active:not(:disabled) { transform: scale(0.93); }
 
 /* Floating Action Button (FAB) on My Postings */
 .fab-post {
@@ -848,14 +862,23 @@ textarea.input { resize: none; }
   position: relative;
   flex: 1;
 }
+.composer-title-wrap input.input {
+  padding-right: 74px !important;
+  text-overflow: ellipsis;
+}
 .composer-required {
   position: absolute;
-  right: 12px;
+  right: 10px;
   top: 50%;
   transform: translateY(-50%);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
   color: var(--primary);
+  background: var(--primary-soft);
+  padding: 2px 7px;
+  border-radius: 999px;
   pointer-events: none;
 }
 #composer-form-link, .link-utility {
@@ -1411,6 +1434,10 @@ textarea.input { resize: none; }
     height: 100%;
     border-radius: 8px;
     gap: 3px;
+    transition: transform 0.1s ease, color 0.15s ease, background 0.15s ease;
+  }
+  .rail-btn:active {
+    transform: scale(0.92);
   }
   .rail-btn .rail-label {
     display: block;
@@ -2026,22 +2053,23 @@ textarea.input { resize: none; }
 
 /* Primary Green "Go" Action Button (#16A34A) */
 .btn-green {
-  width: 100%;
-  height: 52px;
-  background: #16A34A;
-  color: #ffffff !important;
-  font-size: 15px;
-  font-weight: 700;
-  border-radius: 14px;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
+  padding: 8px 18px;
+  height: auto;
+  min-height: 36px;
+  background: #16A34A;
+  color: #ffffff !important;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: var(--radius-btn);
   cursor: pointer;
   border: none;
-  box-shadow: 0 2px 6px rgba(22, 163, 74, 0.3);
+  box-shadow: 0 1px 4px rgba(22, 163, 74, 0.25);
   transition: filter 0.15s, transform 0.12s, box-shadow 0.15s;
-  margin-top: 20px;
+  white-space: nowrap;
 }
 .btn-green:hover:not(:disabled) {
   filter: brightness(1.08);
@@ -2218,7 +2246,7 @@ textarea.input { resize: none; }
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px 16px;
+  padding: 8px 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   position: sticky;
@@ -2231,7 +2259,7 @@ textarea.input { resize: none; }
   border: 1px solid var(--border);
   border-radius: var(--radius-chip);
   padding: 3px;
-  gap: 4px;
+  gap: 2px;
   max-width: 100%;
 }
 .jobs-segment-btn {
@@ -2239,17 +2267,17 @@ textarea.input { resize: none; }
   background: transparent;
   color: var(--muted);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 6px 16px;
+  padding: 5px 14px;
   border-radius: var(--radius-chip);
   cursor: pointer;
   transition: all 180ms ease;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   white-space: nowrap;
-  min-height: 36px;
+  min-height: 30px;
 }
 .jobs-segment-btn:hover {
   color: var(--text);
@@ -2328,11 +2356,12 @@ textarea.input { resize: none; }
 .trainings-filter-chips {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   overflow-x: auto;
-  padding-bottom: 2px;
+  padding: 2px 0 4px;
   max-width: 100%;
   scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
 .trainings-filter-chips::-webkit-scrollbar {
   display: none;
@@ -2342,18 +2371,26 @@ textarea.input { resize: none; }
   background: var(--surface);
   color: var(--muted);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  padding: 6px 14px;
-  border-radius: var(--radius-chip);
+  padding: 4px 12px;
+  border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
   transition: all 150ms ease;
-  min-height: 32px;
+  min-height: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
 }
 .training-filter-chip:hover {
   color: var(--text);
   border-color: var(--text);
+}
+.training-filter-chip:active {
+  transform: scale(0.95);
 }
 .training-filter-chip.active {
   background: var(--text);
@@ -2428,10 +2465,11 @@ textarea.input { resize: none; }
   flex-shrink: 0;
 }
 
-/* Photo container with 4:5 aspect ratio */
+/* Photo container with balanced 16:9 banner aspect ratio (capped so content & buttons are visible) */
 .training-photo-wrap {
   width: 100%;
-  aspect-ratio: 4 / 5;
+  aspect-ratio: 16 / 9;
+  max-height: clamp(90px, 14vw, 140px);
   border-radius: 12px;
   overflow: hidden;
   background: var(--surface2);
@@ -2651,27 +2689,31 @@ textarea.input { resize: none; }
 
 /* LinkedIn action button */
 .btn-linkedin {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-radius: var(--radius-input);
-  background: #0A66C2;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 5px !important;
+  padding: 6px 10px !important;
+  border-radius: var(--radius-btn) !important;
+  background: #0A66C2 !important;
   color: #ffffff !important;
-  font-size: 12px;
-  font-weight: 600;
-  text-decoration: none;
-  border: none;
-  cursor: pointer;
-  margin-bottom: 10px;
-  transition: opacity 150ms ease;
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 36px;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  text-decoration: none !important;
+  border: none !important;
+  cursor: pointer !important;
+  transition: opacity 150ms ease, transform 100ms ease, filter 150ms ease !important;
+  box-sizing: border-box !important;
+  min-height: 34px !important;
+  height: 34px !important;
+  flex: 1 1 0 !important;
+  white-space: nowrap !important;
 }
 .btn-linkedin:hover {
-  opacity: 0.9;
+  filter: brightness(1.1) !important;
+}
+.btn-linkedin:active {
+  transform: scale(0.96) !important;
 }
 .btn-linkedin svg {
   width: 14px !important;
@@ -2679,51 +2721,71 @@ textarea.input { resize: none; }
   max-width: 14px !important;
   max-height: 14px !important;
   flex-shrink: 0 !important;
-  fill: currentColor;
+  fill: currentColor !important;
 }
 
 /* Card Button Group pinned to bottom */
 .training-card-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: auto;
-  padding-top: 6px;
-  width: 100%;
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  margin-top: auto !important;
+  padding-top: 10px !important;
+  width: 100% !important;
+  flex-wrap: nowrap !important;
+  box-sizing: border-box !important;
 }
 .training-card-actions .btn-ghost,
 .btn-desc-card {
-  flex: 1;
-  min-height: 38px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 8px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  border-radius: var(--radius-input);
-  background: var(--surface2);
-  border: 1px solid var(--border);
-  color: var(--text);
-  text-align: center;
+  flex: 1 1 0 !important;
+  min-height: 34px !important;
+  height: 34px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 6px 10px !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  border-radius: var(--radius-btn) !important;
+  background: var(--surface2) !important;
+  border: 1px solid var(--border) !important;
+  color: var(--text) !important;
+  text-align: center !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  box-sizing: border-box !important;
+  transition: border-color 150ms ease, color 150ms ease, transform 100ms ease !important;
+}
+.btn-desc-card:hover {
+  border-color: var(--primary) !important;
+  color: var(--primary) !important;
+}
+.btn-desc-card:active {
+  transform: scale(0.96) !important;
 }
 .btn-enroll,
 .btn-enroll-card {
   background: #16A34A !important;
   color: #ffffff !important;
-  font-weight: 700;
-  border: none;
-  border-radius: var(--radius-input);
-  padding: 8px 14px;
-  font-size: 13px;
-  cursor: pointer;
-  transition: background 150ms ease, transform 100ms ease;
-  min-height: 38px;
-  flex: 1;
-  text-align: center;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  font-weight: 700 !important;
+  border: none !important;
+  border-radius: var(--radius-btn) !important;
+  padding: 6px 10px !important;
+  font-size: 11.5px !important;
+  cursor: pointer !important;
+  transition: background 150ms ease, transform 100ms ease, filter 150ms ease !important;
+  min-height: 34px !important;
+  height: 34px !important;
+  flex: 1 1 0 !important;
+  text-align: center !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  box-sizing: border-box !important;
 }
 .btn-enroll:hover,
 .btn-enroll-card:hover {
@@ -2731,23 +2793,25 @@ textarea.input { resize: none; }
 }
 .btn-enroll:active,
 .btn-enroll-card:active {
-  transform: scale(0.98);
+  transform: scale(0.96) !important;
 }
 .badge-enrolled {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  background: rgba(22, 163, 74, 0.14);
-  color: #16A34A;
-  border: 1px solid rgba(22, 163, 74, 0.3);
-  font-size: 12px;
-  font-weight: 700;
-  padding: 6px 12px;
-  border-radius: var(--radius-chip);
-  white-space: nowrap;
-  flex: 1;
-  min-height: 38px;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 4px !important;
+  background: rgba(22, 163, 74, 0.14) !important;
+  color: #16A34A !important;
+  border: 1px solid rgba(22, 163, 74, 0.3) !important;
+  font-size: 11.5px !important;
+  font-weight: 700 !important;
+  padding: 6px 10px !important;
+  border-radius: var(--radius-btn) !important;
+  white-space: nowrap !important;
+  flex: 1 1 0 !important;
+  min-height: 34px !important;
+  height: 34px !important;
+  box-sizing: border-box !important;
 }
 .badge-enrolled svg {
   width: 14px !important;
@@ -2760,34 +2824,42 @@ textarea.input { resize: none; }
   background: var(--surface2) !important;
   color: var(--muted) !important;
   border: 1px solid var(--border) !important;
-  border-radius: var(--radius-input);
-  padding: 8px 14px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: not-allowed;
-  opacity: 0.7;
-  flex: 1;
-  min-height: 38px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  border-radius: var(--radius-btn) !important;
+  padding: 6px 10px !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  cursor: not-allowed !important;
+  opacity: 0.7 !important;
+  flex: 1 1 0 !important;
+  min-height: 34px !important;
+  height: 34px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  white-space: nowrap !important;
+  box-sizing: border-box !important;
+}
+
+@media (max-width: 420px) {
+  .btn-linkedin .btn-linkedin-text {
+    display: none !important;
+  }
+  .training-card-actions .btn-linkedin {
+    flex: 0 0 34px !important;
+    width: 34px !important;
+    padding: 0 !important;
+  }
 }
 
 /* Left Rail on Mobile: exactly 5 tabs (hide desktop-only items) */
 @media (max-width: 599px) {
   .training-photo-wrap {
-    max-height: 160px;
-    height: 160px;
+    aspect-ratio: 16 / 9;
+    max-height: 95px;
+    height: auto;
   }
   .rail-desktop-only {
     display: none !important;
-  }
-  .btn-desc-card,
-  .btn-enroll-card,
-  .btn-sold-out {
-    padding: 6px 6px;
-    font-size: 11px;
-    min-height: 34px;
   }
   .training-price-line {
     font-size: 14px;
@@ -3681,18 +3753,6 @@ textarea.input { resize: none; }
 }
 
 
-/* Accessibility: 48px minimum touch targets on mobile & focus visible rings */
-@media (max-width: 599px) {
-  .btn-enroll,
-  .btn-desc-card,
-  .btn-sold-out,
-  .btn-linkedin,
-  .jobs-segment-btn,
-  .training-filter-chip {
-    min-height: 48px !important;
-  }
-}
-
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
@@ -4024,51 +4084,70 @@ h2, .section-title, .inbox-title {
   font-size: clamp(1.05rem, 2.5vw, 1.25rem) !important;
 }
 
-/* Strict fluid bounds on all inline SVGs - never collapse, never exceed 32px */
+/* Fluid bounds on inline SVGs — never collapse below 14px, never exceed 24px outside of explicit overrides */
 svg:not(.brand-logo):not(.hero-banner svg):not(.auth-brand-logo) {
-  max-width: 32px !important;
-  max-height: 32px !important;
-  width: clamp(16px, 2vw, 20px);
-  height: clamp(16px, 2vw, 20px);
+  max-width: 24px;
+  max-height: 24px;
+  width: auto;
+  height: auto;
   flex-shrink: 0;
 }
+/* Rail & topbar icons get their own explicit size (overrides above) */
+.rail-btn svg     { width: 20px !important; height: 20px !important; max-width: 20px !important; max-height: 20px !important; }
+.btn svg          { width: 15px !important; height: 15px !important; max-width: 15px !important; max-height: 15px !important; }
+.btn-sm svg       { width: 14px !important; height: 14px !important; max-width: 14px !important; max-height: 14px !important; }
+.btn-round svg    { width: 18px !important; height: 18px !important; max-width: 18px !important; max-height: 18px !important; }
+.topbar-icon-btn svg { width: 18px !important; height: 18px !important; }
 
-/* Minimum 44x44px touch targets on mobile / touch viewports */
+/* Minimum touch targets on mobile / touch viewports without inflating compact buttons */
 @media (max-width: 768px) {
-  .btn, .btn-icon, .btn-round, .tab-item, .nav-item, .chip, .card-menu-btn, .rail-btn, .staff-tab-btn {
-    min-height: 44px;
-    min-width: 44px;
+  .btn:not(.btn-sm):not(.btn-desc-card):not(.btn-enroll-card):not(.btn-linkedin):not(.btn-sold-out):not(.refer-action-btn):not(#jobs-post-btn):not(.card-actions-btn),
+  .btn-icon, .tab-item, .nav-item, .card-menu-btn, .rail-btn, .staff-tab-btn {
+    min-height: 42px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
+  .btn-round {
+    width: 38px !important;
+    height: 38px !important;
+    min-width: 38px !important;
+    min-height: 38px !important;
+  }
   .training-back-btn, #job-detail-back, #chat-back-btn {
-    min-height: 44px;
+    min-height: 40px;
     display: inline-flex;
     align-items: center;
   }
+  /* Chips & filter pills stay compact and sleek like navigation bar options */
+  .chip, .training-filter-chip { min-height: 28px !important; height: 28px !important; min-width: unset; }
+  .jobs-segment-btn { min-height: 28px !important; height: 28px !important; min-width: unset; }
+  .btn-sm, #jobs-post-btn, .refer-action-btn { min-height: 30px !important; min-width: unset; }
+  .training-card-actions > * { min-height: 34px !important; height: 34px !important; min-width: unset !important; }
 }
 
-/* Trainer photos & image thumbnails - responsive aspect ratio & object-fit */
-.trainer-photo-wrap, .training-card-banner, .training-card-img {
+/* Trainer photos & image thumbnails - responsive aspect ratio & object-fit capped to 16:9 */
+.training-photo-wrap, .trainer-photo-wrap, .training-card-banner, .training-card-img {
   aspect-ratio: 16 / 9;
   object-fit: cover;
-  max-height: clamp(140px, 22vw, 200px);
+  max-height: clamp(90px, 14vw, 140px);
   width: 100%;
   border-radius: 12px;
 }
 
-/* Card buttons wrap gracefully and never clip */
+/* Card buttons: horizontal row, equal flex, no overflow */
 .training-card-actions {
   display: flex !important;
-  flex-wrap: wrap !important;
-  gap: 8px !important;
-  align-items: center;
+  flex-wrap: nowrap !important;
+  gap: 6px !important;
+  align-items: stretch !important;
   width: 100%;
 }
 .training-card-actions > * {
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Fluid Modals: Bottom sheet on mobile (<600px), centered dialog on >=600px */
@@ -4131,31 +4210,32 @@ svg:not(.brand-logo):not(.hero-banner svg):not(.auth-brand-logo) {
 .refer-badge {
   background: #16A34A;
   color: #FFFFFF;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-  padding: 3px 9px;
+  padding: 2px 8px;
   border-radius: 999px;
   letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 .refer-code-box {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   background: var(--surface);
   border: 1.5px dashed var(--primary);
-  border-radius: 12px;
-  padding: 10px 14px;
-  margin: 12px 0;
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin: 10px 0;
   flex-wrap: wrap;
 }
 .refer-code-val {
   font-family: monospace;
-  font-size: 18px;
+  font-size: clamp(14px, 3vw, 16px);
   font-weight: 800;
   letter-spacing: 2px;
   color: var(--primary);
   flex: 1;
-  min-width: 100px;
+  min-width: 80px;
 }
 .refer-stats-row {
   display: grid;

@@ -2080,7 +2080,7 @@ function renderJobsView(main) {
     <div class="list-pane-header" style="flex-direction:column;align-items:stretch;gap:10px">
       <div style="display:flex;align-items:center;justify-content:space-between">
         <span class="list-pane-title">Jobs</span>
-        <button class="btn btn-primary" id="jobs-post-btn" style="font-size:12px;padding:5px 12px">${ICONS.plus} Post</button>
+        <button class="btn btn-sm btn-primary" id="jobs-post-btn" style="min-height:30px; min-width:unset; padding:5px 12px; font-size:12px;">${ICONS.plus} Post</button>
       </div>
       <div class="search-wrap">
         ${ICONS.search}
@@ -4819,16 +4819,15 @@ function renderTrainingCardHTML(t, user) {
         </span>
       </div>
 
-      <!-- 9. LinkedIn Button -->
-      ${t.trainer?.linkedinUrl ? `
-        <a href="${escHtml(t.trainer.linkedinUrl)}" target="_blank" rel="noopener noreferrer" class="btn-linkedin" onclick="event.stopPropagation();">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="width:14px; height:14px; flex-shrink:0;"><path d="M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.79-1.75-1.764s.784-1.764 1.75-1.764 1.75.79 1.75 1.764-.783 1.764-1.75 1.764zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z"/></svg>
-          <span>LinkedIn</span>
-        </a>
-      ` : ''}
-
-      <!-- 10. Action buttons pinned to bottom -->
+      <!-- 9. Action buttons pinned to bottom in a single sleek row -->
       <div class="training-card-actions">
+        ${t.trainer?.linkedinUrl ? `
+          <a href="${escHtml(t.trainer.linkedinUrl)}" target="_blank" rel="noopener noreferrer" class="btn-linkedin" onclick="event.stopPropagation();" title="LinkedIn Profile" aria-label="LinkedIn Profile">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="width:14px; height:14px; flex-shrink:0;"><path d="M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.79-1.75-1.764s.784-1.764 1.75-1.764 1.75.79 1.75 1.764-.783 1.764-1.75 1.764zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z"/></svg>
+            <span class="btn-linkedin-text">LinkedIn</span>
+          </a>
+        ` : ''}
+
         <button class="btn btn-ghost btn-desc-card" data-id="${t.id}">Description</button>
 
         ${enrolled ? `
@@ -5978,15 +5977,15 @@ function renderReferAndEarnCard(user) {
     </div>
     
     <div class="refer-code-box">
-      <div style="display:flex; flex-direction:column;">
-        <span style="font-size:10px; font-weight:700; color:var(--muted); text-transform:uppercase;">Your Referral Code</span>
+      <div style="display:flex; flex-direction:column; flex:1; min-width:0;">
+        <span style="font-size:10px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:0.05em;">Your Referral Code</span>
         <span class="refer-code-val" id="refer-code-display">${escHtml(code)}</span>
       </div>
-      <div style="display:flex; gap:8px; margin-left:auto; flex-wrap:wrap;">
-        <button type="button" class="btn btn-sm btn-primary" id="refer-copy-code-btn" style="padding:6px 14px; font-size:12px;">
+      <div style="display:flex; gap:6px; flex-shrink:0;">
+        <button type="button" class="btn btn-sm btn-primary" id="refer-copy-code-btn" style="padding:5px 11px; font-size:11px; min-height:30px; min-width:unset;">
           Copy Code
         </button>
-        <button type="button" class="btn btn-sm btn-ghost" id="refer-copy-link-btn" style="padding:6px 14px; font-size:12px;">
+        <button type="button" class="btn btn-sm btn-ghost" id="refer-copy-link-btn" style="padding:5px 11px; font-size:11px; min-height:30px; min-width:unset;">
           Copy Link
         </button>
       </div>
@@ -6009,18 +6008,26 @@ function bindReferCardEvents(user) {
   if (!user || isSuperAdmin(user)) return;
   const code = user.referralCode || ('HT' + (user.handle || '0000').slice(-4).toUpperCase());
 
-  document.getElementById('refer-copy-code-btn')?.addEventListener('click', () => {
+  document.getElementById('refer-copy-code-btn')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(code);
     }
+    const origHTML = btn.innerHTML;
+    btn.innerHTML = `${ICONS.check} Copied!`;
+    setTimeout(() => { btn.innerHTML = origHTML; }, 1500);
     toast("Referral code " + code + " copied to clipboard!", "success");
   });
 
-  document.getElementById('refer-copy-link-btn')?.addEventListener('click', () => {
+  document.getElementById('refer-copy-link-btn')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
     const link = window.location.origin + window.location.pathname + "#/auth/signup?ref=" + code;
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(link);
     }
+    const origHTML = btn.innerHTML;
+    btn.innerHTML = `${ICONS.check} Copied!`;
+    setTimeout(() => { btn.innerHTML = origHTML; }, 1500);
     toast("Referral link copied to clipboard!", "success");
   });
 }
