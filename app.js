@@ -36,9 +36,9 @@ async function syncStateFromApi() {
     API.getJobs(),
     API.getGroups()
   ]);
-  if (trainings && trainings.length > 0) STATE.trainings = trainings;
-  if (jobs && jobs.length > 0) STATE.jobs = jobs;
-  if (groups && groups.length > 0) STATE.groups = groups;
+  if (Array.isArray(trainings)) STATE.trainings = trainings;
+  if (Array.isArray(jobs)) STATE.jobs = jobs;
+  if (Array.isArray(groups)) STATE.groups = groups;
 }
 
 
@@ -92,7 +92,7 @@ async function syncStateFromApi() {
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const REJECTED_LABEL    = 'Rejected';
-const COIN_NEW_USER     = 50;
+const COIN_NEW_USER     = 0;
 const COIN_POST_COST    = 1;
 const POST_MAX_CHARS    = 2000;
 const PHOTO_MAX_BYTES   = 300 * 1024;        // 300 KB
@@ -113,13 +113,10 @@ function makeTrainerAvatarSvg(initials, bg = '#1e293b', fg = '#94a3b8') {
 
 
 
-// ── Pre-kept Seed Accounts ───────────────────────────────────────────────────
+// ── Initial empty state ──────────────────────────────────────────────────────
 const SEED = {
   users: [],
-  groups: [
-    { id: 'g1', name: 'Technical',     type: 'technical' },
-    { id: 'g2', name: 'Non-Technical', type: 'non-technical' },
-  ],
+  groups: [],
   jobs: [],
   applications: [],
   driveFiles: [],
@@ -127,237 +124,11 @@ const SEED = {
   notifications: [],
   ledger: [],
   pendingActions: [],
-  
-  trainings: [
-    {
-      id: 't1',
-      title: 'AWS and DevOps Mastery',
-      summary: 'Master enterprise Kubernetes, EKS, Terraform, and zero-downtime CI/CD pipelines on AWS.',
-      description: 'An intensive live hands-on seminar designed for cloud engineers and backend developers looking to master production AWS DevOps. We build multi-region cloud infrastructures from scratch using Terraform, deploy production-ready Kubernetes clusters with AWS EKS, automate GitOps deployments using ArgoCD, and architect resilient CI/CD pipelines with Jenkins and GitHub Actions. All exercises run live in simulated and real cloud sandboxes.',
-      outcomes: [
-        'Design and provision enterprise AWS infrastructure using modular Terraform',
-        'Deploy, monitor, and scale production Kubernetes workloads on Amazon EKS',
-        'Implement secure GitOps release pipelines with ArgoCD and Jenkins',
-        'Establish zero-downtime rolling updates, canary releases, and automated rollbacks',
-        'Enforce security best practices, IAM least privilege, and container vulnerability scanning'
-      ],
-      audience: 'Cloud engineers, DevOps practitioners, backend engineers, and systems administrators with basic Linux and cloud familiarity.',
-      prerequisites: 'Basic understanding of Linux command line, networking concepts, and familiarity with any cloud provider.',
-      demoUrl: 'dQw4w9WgXcQ',
-      trainer: {
-        name: 'Aarav Deshmukh',
-        role: 'Senior AWS DevOps Engineer',
-        company: 'CloudScale Systems',
-        years: '8+',
-        bio: 'Specializes in enterprise Kubernetes deployments, zero-downtime CI/CD pipelines, and multi-region infrastructure as code on AWS. Has trained over 1,200 engineers worldwide.',
-        skills: ['AWS', 'EKS', 'Terraform', 'Kubernetes', 'ArgoCD', 'Jenkins', 'CI/CD'],
-        linkedinUrl: 'https://www.linkedin.com/in/aarav-deshmukh-cloud',
-        photoUrl: ''
-      },
-      sessions: [
-        { title: 'Infrastructure as Code with Terraform & VPC', date: '2026-11-08', startAt: Date.now() + 2 * 86400000, endAt: Date.now() + 2 * 86400000 + 2 * 3600000, startStr: '19:00', endStr: '21:00', topics: ['AWS Networking Deep Dive', 'Terraform State Management', 'Multi-AZ VPC Architecture'] },
-        { title: 'Kubernetes Core & EKS Architecture', date: '2026-11-10', startAt: Date.now() + 4 * 86400000, endAt: Date.now() + 4 * 86400000 + 2 * 3600000, startStr: '19:00', endStr: '21:00', topics: ['EKS Control Plane Setup', 'Worker Node Groups', 'Ingress Controllers & Helm'] },
-        { title: 'GitOps Continuous Delivery with ArgoCD', date: '2026-11-15', startAt: Date.now() + 9 * 86400000, endAt: Date.now() + 9 * 86400000 + 2 * 3600000, startStr: '19:00', endStr: '21:00', topics: ['ArgoCD Deployment Architecture', 'Canary Rollouts', 'Sync Waves & Hooks'] },
-        { title: 'Production Observability, Security & Scaling', date: '2026-11-17', startAt: Date.now() + 11 * 86400000, endAt: Date.now() + 11 * 86400000 + 2 * 3600000, startStr: '19:00', endStr: '21:00', topics: ['Prometheus & Grafana Alerting', 'AWS IAM IRSA', 'Horizontal Pod Autoscaling'] }
-      ],
-      priceInr: 4999,
-      seats: 25,
-      enrolledCount: 18,
-      enrolBy: '2026-11-07',
-      refundPolicy: 'Full refund if requested at least 48 hours before Session 1. Recordings provided for all live sessions.',
-      status: 'published',
-      createdBy: null
-    },
-    {
-      id: 't2',
-      title: 'Applied AI: Python to GenAI',
-      summary: 'Production RAG architectures, LLM fine-tuning, vector databases, and real-time inference pipelines.',
-      description: 'A deep-dive masterclass for developers ready to advance from traditional Python machine learning to modern Generative AI engineering. Covers transformer architectures, LangChain and LlamaIndex orchestrations, hybrid search vector embeddings (Pinecone, Qdrant), PEFT/LoRA fine-tuning, and robust prompt evaluation frameworks.',
-      outcomes: [
-        'Build production-grade Retrieval-Augmented Generation (RAG) pipelines with hybrid search',
-        'Fine-tune open-weight LLMs (Llama 3, Mistral) using LoRA and QLoRA',
-        'Implement semantic caching, guardrails, and deterministic tool-calling agents',
-        'Deploy low-latency inference services with vLLM and Triton on GPU instances'
-      ],
-      audience: 'Software engineers, data scientists, and ML practitioners seeking hands-on generative AI system design.',
-      prerequisites: 'Proficiency in Python and basic familiarity with neural networks or NLP fundamentals.',
-      demoUrl: 'aircAruvnKk',
-      trainer: {
-        name: 'Dr. Kavit Mehta',
-        role: 'AI Lead & LLM Architect',
-        company: 'Synthetix Labs',
-        years: '4+',
-        bio: 'Hands-on AI researcher and architect building enterprise generative AI platforms. Specializes in efficient model adaptation, RAG systems, and hallucination reduction.',
-        skills: ['Python', 'TensorFlow', 'PyTorch', 'NLP', 'Computer Vision', 'GenAI'],
-        linkedinUrl: 'https://www.linkedin.com/in/kavit-mehta-ai',
-        photoUrl: ''
-      },
-      sessions: [
-        { title: 'Modern Transformers & LLM Fundamentals', date: '2026-11-12', startAt: Date.now() + 4 * 86400000, endAt: Date.now() + 4 * 86400000 + 2.5 * 3600000, startStr: '18:30', endStr: '21:00', topics: ['Attention Mechanisms', 'Tokenization', 'Context Window Dynamics'] },
-        { title: 'Advanced RAG with Hybrid Embeddings', date: '2026-11-14', startAt: Date.now() + 6 * 86400000, endAt: Date.now() + 6 * 86400000 + 2.5 * 3600000, startStr: '18:30', endStr: '21:00', topics: ['Sparse vs Dense Vectors', 'Chunking Strategies', 'Rerankers'] },
-        { title: 'Fine-Tuning with LoRA & Evaluation', date: '2026-11-19', startAt: Date.now() + 11 * 86400000, endAt: Date.now() + 11 * 86400000 + 2.5 * 3600000, startStr: '18:30', endStr: '21:00', topics: ['Parameter-Efficient Tuning', 'Quantization (4-bit/8-bit)', 'Ragas Benchmarking'] }
-      ],
-      priceInr: 7499,
-      seats: 30,
-      enrolledCount: 24,
-      enrolBy: '2026-11-11',
-      refundPolicy: 'Full refund eligible up to 48 hours before commencement. All session notebooks included.',
-      status: 'published',
-      createdBy: null
-    },
-    {
-      id: 't3',
-      title: 'Full-Stack System Design & Microservices',
-      summary: 'Architecting high-throughput distributed systems, event streams with Kafka, and caching at scale.',
-      description: 'A free community masterclass exploring real-world distributed architectures. We dissect large-scale platforms handling 100k+ transactions per second, covering database sharding, event-driven microservices with Apache Kafka, Redis caching topologies, and circuit breaker fault-tolerance patterns.',
-      outcomes: [
-        'Design resilient microservices architectures avoiding single points of failure',
-        'Model high-volume event streams with Kafka partitions and consumer groups',
-        'Implement write-through, write-behind, and cache stampede prevention using Redis',
-        'Analyze distributed consistency tradeoffs with CAP and PACELC theorems'
-      ],
-      audience: 'Mid to senior software engineers, tech leads, and candidates preparing for system design interviews.',
-      prerequisites: 'Foundational knowledge of relational databases and RESTful API architecture.',
-      demoUrl: 'dQw4w9WgXcQ',
-      trainer: {
-        name: 'Rohit Bansal',
-        role: 'Principal Systems Architect',
-        company: 'FinTech Scale Corp',
-        years: '11+',
-        bio: 'Architected distributed payment engines processing millions of transactions daily. Passionate about real-world consistency, resilient message queues, and performance profiling.',
-        skills: ['System Design', 'Microservices', 'Kafka', 'Redis', 'PostgreSQL', 'Docker'],
-        linkedinUrl: 'https://www.linkedin.com/in/rohit-bansal-arch',
-        photoUrl: ''
-      },
-      sessions: [
-        { title: 'Distributed Fundamentals & Microservice Decomposition', date: '2026-11-16', startAt: Date.now() + 6 * 86400000, endAt: Date.now() + 6 * 86400000 + 2 * 3600000, startStr: '20:00', endStr: '22:00', topics: ['Domain-Driven Design Boundaries', 'Synchronous vs Asynchronous Communication', 'API Gateway Patterns'] },
-        { title: 'Event-Driven Architectures with Apache Kafka', date: '2026-11-18', startAt: Date.now() + 8 * 86400000, endAt: Date.now() + 8 * 86400000 + 2 * 3600000, startStr: '20:00', endStr: '22:00', topics: ['Kafka Consumer Groups', 'Idempotent Producers', 'Dead Letter Queues'] }
-      ],
-      priceInr: 0,
-      seats: 100,
-      enrolledCount: 82,
-      enrolBy: '2026-11-15',
-      refundPolicy: 'Free enrolment. Access to live sessions and community Q&A.',
-      status: 'published',
-      createdBy: null
-    },
-    {
-      id: 't4',
-      title: 'High-Performance React & Next.js Architecture',
-      summary: 'Master Next.js App Router, React Server Components, bundle optimization, and Web Vitals.',
-      description: 'An intensive workshop on building ultra-fast React and Next.js applications at enterprise scale. Covers streaming SSR, Server Actions, granular client/server composition boundaries, bundle tree-shaking, and achieving 100/100 Core Web Vitals.',
-      outcomes: [
-        'Leverage React Server Components (RSC) and streaming SSR effectively',
-        'Optimize Core Web Vitals (LCP, INP, CLS) for enterprise web apps',
-        'Architect modular design systems using Tailwind CSS and Radix UI primitives'
-      ],
-      audience: 'Frontend developers and full-stack engineers with at least 1 year of React experience.',
-      prerequisites: 'Comfortable with modern JavaScript, ES modules, and React hooks.',
-      demoUrl: 'aircAruvnKk',
-      trainer: {
-        name: 'Sneha Varadarajan',
-        role: 'Staff Frontend Engineer',
-        company: 'Veloce Technologies',
-        years: '7+',
-        bio: 'Frontend performance specialist and design systems maintainer. Known for shaving seconds off page load times for high-traffic SaaS products.',
-        skills: ['React', 'Next.js', 'TypeScript', 'Performance', 'Tailwind CSS', 'Architecture'],
-        linkedinUrl: 'https://www.linkedin.com/in/sneha-varad-frontend',
-        photoUrl: ''
-      },
-      sessions: [
-        { title: 'Next.js App Router & Server Components', date: '2026-11-09', startAt: Date.now() + 1 * 86400000, endAt: Date.now() + 1 * 86400000 + 2 * 3600000, startStr: '19:00', endStr: '21:00', topics: ['RSC vs Client Components', 'Streaming with Suspense', 'Server Actions'] }
-      ],
-      priceInr: 1999,
-      seats: 20,
-      enrolledCount: 20,
-      enrolBy: '2026-11-08',
-      refundPolicy: 'Standard 48-hour refund policy before session kickoff.',
-      status: 'published',
-      createdBy: null
-    },
-    {
-      id: 't5',
-      title: 'Practical Kubernetes & Service Mesh',
-      summary: 'Hands-on Istio service mesh, Cilium eBPF networking, mutual TLS, and traffic shaping.',
-      description: 'Deep-dive into microservice communication, observability, and security inside Kubernetes using Istio and Cilium. Includes session recordings from past modules and live upcoming deep dives.',
-      outcomes: [
-        'Deploy Istio service mesh with Envoy sidecar and ambient mesh models',
-        'Enforce zero-trust mutual TLS (mTLS) across all pod-to-pod traffic',
-        'Implement canary deployments and weighted routing with VirtualServices'
-      ],
-      audience: 'Platform engineers, SREs, and cloud infrastructure specialists.',
-      prerequisites: 'Working knowledge of Kubernetes pods, services, and deployments.',
-      demoUrl: 'dQw4w9WgXcQ',
-      trainer: {
-        name: 'Vikram Singhania',
-        role: 'Lead Cloud Infrastructure Engineer',
-        company: 'InfraMesh Global',
-        years: '9+',
-        bio: 'Production Kubernetes and cloud networking architect. Mentored hundreds of platform teams migrating to service mesh topologies.',
-        skills: ['Kubernetes', 'Istio', 'eBPF', 'Envoy', 'Golang', 'Helm'],
-        linkedinUrl: 'https://www.linkedin.com/in/vikram-singhania-k8s',
-        photoUrl: ''
-      },
-      sessions: [
-        { title: 'Core Kubernetes Networking Review (Completed)', date: '2026-10-15', startAt: Date.now() - 5 * 86400000, endAt: Date.now() - 5 * 86400000 + 2 * 3600000, startStr: '19:00', endStr: '21:00', topics: ['CNI plugins', 'Kube-proxy deep dive', 'NetworkPolicies'] },
-        { title: 'Istio Service Mesh & Zero-Trust mTLS', date: '2026-11-13', startAt: Date.now() + 3 * 86400000, endAt: Date.now() + 3 * 86400000 + 2 * 3600000, startStr: '19:00', endStr: '21:00', topics: ['mTLS Strict Mode', 'AuthorizationPolicies', 'Telemetry & Kiali'] }
-      ],
-      priceInr: 2999,
-      seats: 40,
-      enrolledCount: 38,
-      enrolBy: '2026-11-12',
-      refundPolicy: 'Full refund available up to 48 hours prior to live modules.',
-      status: 'published',
-      createdBy: null
-    },
-    {
-      id: 't6',
-      title: 'Data Engineering with Apache Spark & Databricks',
-      summary: 'Petabyte-scale data pipelines, Delta Lake ACID transactions, and automated dbt transforms.',
-      description: 'Learn modern Lakehouse architecture on Databricks with Apache Spark. Build reliable, performant batch and streaming ingestion pipelines with Delta Lake, optimize shuffle partitions, and automate data transformations with dbt and Apache Airflow.',
-      outcomes: [
-        'Build scalable PySpark transformations using DataFrames and Spark SQL',
-        'Implement Delta Lake ACID transactions, time travel, and change data feed (CDF)',
-        'Optimize Spark jobs with adaptive query execution (AQE) and dynamic partitioning'
-      ],
-      audience: 'Data engineers, software engineers transitioning to data, and BI developers.',
-      prerequisites: 'Basic Python and SQL query writing experience.',
-      demoUrl: 'aircAruvnKk',
-      trainer: {
-        name: 'Ananya Mukherjee',
-        role: 'Data Platform Architect',
-        company: 'DataPulse Analytics',
-        years: '6+',
-        bio: 'Designs petabyte-scale lakehouse platforms using Delta Lake, PySpark, and orchestrated dbt pipelines across multi-cloud environments.',
-        skills: ['Apache Spark', 'Databricks', 'Delta Lake', 'Python', 'dbt', 'Airflow'],
-        linkedinUrl: 'https://www.linkedin.com/in/ananya-mukherjee-data',
-        photoUrl: ''
-      },
-      sessions: [
-        { title: 'Spark Architecture & PySpark Foundations', date: '2026-11-14', startAt: Date.now() + 5 * 86400000, endAt: Date.now() + 5 * 86400000 + 2 * 3600000, startStr: '10:00', endStr: '12:00', topics: ['Spark Execution Engine', 'DataFrames & Datasets', 'Memory Management'] },
-        { title: 'Delta Lake & Lakehouse Patterns', date: '2026-11-21', startAt: Date.now() + 12 * 86400000, endAt: Date.now() + 12 * 86400000 + 2 * 3600000, startStr: '10:00', endStr: '12:00', topics: ['ACID Logging', 'Compaction (OPTIMIZE)', 'Time Travel Queries'] }
-      ],
-      priceInr: 4999,
-      seats: 25,
-      enrolledCount: 12,
-      enrolBy: '2026-11-13',
-      refundPolicy: 'Full refund eligible up to 48 hours before session 1 kickoff.',
-      status: 'published',
-      createdBy: null
-    }
-  ],
-  privateLinks: {
-    t1: 'https://meet.google.com/aws-devops-mastery-live',
-    t2: 'https://meet.google.com/genai-applied-live',
-    t3: 'https://meet.google.com/system-design-free-live',
-    t4: 'https://meet.google.com/react-next-arch-live',
-    t5: 'https://meet.google.com/k8s-mesh-workshop-live',
-    t6: 'https://meet.google.com/spark-databricks-live'
-  },
+  trainings: [],
+  privateLinks: {},
   enrollments: {},
   auditLog: []
 };
-
 // ── Application State ─────────────────────────────────────────────────────────
 let STATE = {};
 let currentUserId = null;
@@ -396,25 +167,16 @@ function loadState() {
 
 function ensureSeedAccounts() {
   if (!STATE.users) STATE.users = [];
+  if (!STATE.groups) STATE.groups = [];
+  if (!STATE.jobs) STATE.jobs = [];
+  if (!STATE.trainings) STATE.trainings = [];
+  if (!STATE.privateLinks) STATE.privateLinks = {};
+  if (!STATE.enrollments) STATE.enrollments = {};
   if (!STATE.auditLog) STATE.auditLog = [];
   if (!STATE.pendingActions) STATE.pendingActions = [];
   if (!STATE.notifications) STATE.notifications = [];
   if (!STATE.messages) STATE.messages = [];
   if (!STATE.ledger) STATE.ledger = [];
-
-  if (!STATE.trainings || STATE.trainings.length === 0) {
-    STATE.trainings = JSON.parse(JSON.stringify(SEED.trainings || []));
-  } else {
-    STATE.trainings.forEach(t => {
-      if (t.trainer && t.trainer.photoUrl && t.trainer.photoUrl.startsWith('data:image/svg+xml')) {
-        t.trainer.photoUrl = '';
-      }
-    });
-  }
-  if (!STATE.privateLinks || Object.keys(STATE.privateLinks).length === 0) {
-    STATE.privateLinks = JSON.parse(JSON.stringify(SEED.privateLinks || {}));
-  }
-  if (!STATE.enrollments) STATE.enrollments = {};
 }
 
 function resetToSeed() {
@@ -886,7 +648,7 @@ function showWalletSheet() {
           <div class="wallet-balance-lbl">Available balance</div>
           <div class="wallet-balance-val">${user.coins} coins</div>
         </div>
-        <button class="btn btn-primary" id="wallet-buy-btn" style="font-size:12px;padding:6px 14px">Buy coins</button>
+        <button class="btn btn-primary" id="wallet-buy-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2.5vw, 14px);">Buy coins</button>
       </div>
       <div class="section-title">Recent transactions (last 5)</div>
       <div style="margin-bottom:12px">${ledgerHtml}</div>
@@ -924,50 +686,14 @@ function showOutOfCoinsModal() {
 }
 
 function showBuyCoinsModal() {
-  const packs = [
-    { coins: 10,  price: '₹99 (placeholder)' },
-    { coins: 50,  price: '₹399 (placeholder)' },
-    { coins: 100, price: '₹699 (placeholder)' },
-  ];
-
-  const packsHtml = packs.map((p, i) => `
-    <div class="coin-pack">
-      <div>
-        <div class="coin-pack-info">${p.coins} coins</div>
-        <div class="coin-pack-price">${p.price}</div>
-      </div>
-      <button class="btn btn-primary buy-pack-btn" data-index="${i}" style="font-size:12px;padding:6px 14px">Buy</button>
-    </div>`).join('');
-
   showModal({
     title: 'Buy coins',
-    body: `Select a coin pack to add to your balance:<br><br>${packsHtml}`,
+    body: 'Coin packages are not configured yet.',
     actions: [
       { id: 'close', label: 'Close', cls: 'btn-ghost' }
     ]
   });
 
-  document.querySelectorAll('.buy-pack-btn').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const idx = parseInt(btn.dataset.index, 10);
-      const pack = packs[idx];
-      const user = me();
-      if (!user) return;
-      if (window.API) {
-        const res = await API.purchaseCoins(user.id, pack.coins);
-        if (res.ok) {
-          user.coins = res.coins;
-          STATE.ledger = res.ledger;
-        }
-      } else {
-        user.coins = (user.coins || 0) + pack.coins;
-      }
-      document.querySelector('.modal-overlay')?.remove();
-      updateCoinDisplay();
-      toast(`Successfully purchased ${pack.coins} coins!`, 'success');
-      render();
-    });
-  });
 }
 
 // ── Render Entrypoint ─────────────────────────────────────────────────────────
@@ -982,7 +708,7 @@ function isEnrolled(trainingId, userId) {
 function getTrainingPrivateLink(trainingId, userId) {
   // STRICT RULE: Session link is read ONLY when user enrollment status is "paid"
   if (!isEnrolled(trainingId, userId)) return null;
-  return (STATE.privateLinks && STATE.privateLinks[trainingId]) || 'https://meet.google.com/ht-training-room';
+  return (STATE.privateLinks && STATE.privateLinks[trainingId]) || null;
 }
 
 function formatISTDate(timestamp) {
@@ -1175,9 +901,27 @@ window.addEventListener('hashchange', handleHashRoute);
 
 
 
+function updateImmersiveMode() {
+  const isImmersiveFeed = (currentView === 'groups' && Boolean(selectedGroupId)) || 
+                          (currentView === 'groups' && Boolean(staffSelectedGroupId)) ||
+                          (currentView === 'chat' && Boolean(chatContext));
+
+  const isDetailScreen = !isImmersiveFeed && (
+    (Boolean(selectedJobId) && (currentView === 'jobs' || currentView === 'postings' || currentView === 'applications')) ||
+    (Boolean(selectedPostingId) && currentView === 'postings') ||
+    (Boolean(selectedAppId) && currentView === 'applications') ||
+    (Boolean(selectedTrainingId) && (currentView === 'trainings' || staffSubTab === 'trainings')) ||
+    (Boolean(staffSelectedJobId) && staffSubTab === 'jobs')
+  );
+
+  document.body.classList.toggle('in-immersive-feed', isImmersiveFeed);
+  document.body.classList.toggle('in-detail-screen', isDetailScreen);
+}
+
 function render() {
   const appEl = document.getElementById('app');
   if (!appEl) return;
+  updateImmersiveMode();
 
   try {
     runLifecycleTriggers();
@@ -1260,11 +1004,6 @@ function renderUserApp(app) {
       <button class="topbar-btn" id="topbar-theme-toggle" aria-label="Toggle theme">
         ${currentTheme === 'dark' ? ICONS.sun : ICONS.moon}
       </button>
-
-      <!-- Avatar Profile Button -->
-      <button class="topbar-btn topbar-avatar-btn" id="topbar-avatar-btn" aria-label="Profile" title="Profile" style="padding:0; width:34px; height:34px; border-radius:50%; font-size:12px; font-weight:800; border:1px solid var(--border); overflow:hidden; display:flex; align-items:center; justify-content:center; cursor:pointer;">
-        ${user.photo ? `<img src="${user.photo}" alt="Avatar" style="width:100%; height:100%; object-fit:cover;">` : (user.displayName || 'HT').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase()}
-      </button>
     </div>
   </header>
 
@@ -1311,7 +1050,7 @@ function renderUserApp(app) {
 
       <!-- Tab 5: Me (Mobile bottom bar has Me, Desktop has Profile/Me) -->
       <button class="rail-btn ${currentView === 'me' || currentView === 'profile' ? 'active' : ''}" data-view="me" aria-label="Me">
-        ${ICONS.user}
+        ${user.photo ? `<img src="${escHtml(user.photo)}" alt="Me" class="rail-avatar-img">` : ICONS.user}
         <span class="rail-label">Me</span>
       </button>
     </nav>
@@ -1327,9 +1066,6 @@ function renderUserApp(app) {
   document.getElementById('topbar-coin-chip')?.addEventListener('click', showWalletSheet);
   document.getElementById('topbar-bell-btn')?.addEventListener('click', toggleNotificationsSlideover);
   document.getElementById('topbar-theme-toggle')?.addEventListener('click', toggleTheme);
-  document.getElementById('topbar-avatar-btn')?.addEventListener('click', () => {
-    navigateTo('#/me/profile');
-  });
 
   // Attach Rail Nav Events
   app.querySelectorAll('.rail-btn[data-view]').forEach(btn => {
@@ -1404,9 +1140,9 @@ function renderSuperAdminApp(app) {
         ${currentTheme === 'dark' ? ICONS.sun : ICONS.moon}
       </button>
 
-      <button class="role-pill superadmin" id="superadmin-topbar-profile" style="font-size:12px;padding:3px 10px;border:none;cursor:pointer;" title="Staff Profile">Super-admin</button>
+      <span class="role-pill superadmin" style="font-size:clamp(10px, 1.8vw, 11px); padding:clamp(2px, 0.6vw, 3px) clamp(6px, 1.5vw, 8px);">Super-admin</span>
 
-      <button class="btn btn-ghost" id="superadmin-topbar-signout" style="font-size:12px;padding:5px 12px">Sign out</button>
+      <button class="btn btn-ghost" id="superadmin-topbar-signout" style="font-size:clamp(11.5px, 2vw, 12px); padding:clamp(4px, 1vw, 5px) clamp(8px, 2vw, 12px);">Sign out</button>
     </div>
   </header>
 
@@ -1457,7 +1193,7 @@ function renderSuperAdminApp(app) {
 
       <!-- Tab 5: Me (Mobile bottom bar has Me, Desktop has Profile/Me) -->
       <button class="rail-btn ${staffSubTab === 'me' || staffSubTab === 'profile' ? 'active' : ''}" data-staff-view="me" aria-label="Me">
-        ${ICONS.user}
+        ${user.photo ? `<img src="${escHtml(user.photo)}" alt="Me" class="rail-avatar-img">` : ICONS.user}
         <span class="rail-label">Me</span>
       </button>
     </nav>
@@ -1470,12 +1206,6 @@ function renderSuperAdminApp(app) {
 
   // Attach Top Bar Events
   document.getElementById('topbar-theme-toggle')?.addEventListener('click', toggleTheme);
-  document.getElementById('topbar-avatar-btn')?.addEventListener('click', () => {
-    navigateTo('#/me/profile');
-  });
-  document.getElementById('superadmin-topbar-profile')?.addEventListener('click', () => {
-    navigateTo('#/me/profile');
-  });
   document.getElementById('superadmin-topbar-signout')?.addEventListener('click', doSignOut);
 
   // Attach Rail Nav Events
@@ -1631,6 +1361,7 @@ function renderGroupsView(main) {
   main.querySelectorAll('.list-row[data-gid]').forEach(row => {
     row.addEventListener('click', () => {
       selectedGroupId = row.dataset.gid;
+      updateImmersiveMode();
       renderGroupsView(main);
     });
   });
@@ -1645,6 +1376,7 @@ function renderNormalGroupFeed(pane, gid) {
     pane.innerHTML = `<div class="detail-empty">${ICONS.users}<span>Select a group to view posts</span></div>`;
     return;
   }
+  updateImmersiveMode();
 
   const jobs = (STATE.jobs || []).filter(j => j.groupId === gid && !j.removed);
   const user = me();
@@ -1692,18 +1424,19 @@ function renderNormalGroupFeed(pane, gid) {
   }).join('');
 
   pane.innerHTML = `
-  <div class="back-btn" id="group-feed-back">${ICONS.back} Back to groups</div>
-  <div class="group-detail-header" style="padding:14px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;background:var(--surface)">
-    <div style="display:flex;align-items:center;gap:10px">
-      <div class="avatar ${group.type === 'technical' ? 'avatar-primary' : 'avatar-jade'}" style="width:34px;height:34px">
+  <div class="group-detail-header" style="padding:10px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;background:var(--surface)">
+    <div style="display:flex;align-items:center;gap:8px;min-width:0">
+      <button class="chat-inline-back-btn" id="group-feed-back" aria-label="Back to groups" title="Back to groups">
+        ${ICONS.back}
+      </button>
+      <div class="avatar ${group.type === 'technical' ? 'avatar-primary' : 'avatar-jade'}" style="width:32px;height:32px;flex-shrink:0;">
         ${group.type === 'technical' ? ICONS.code : ICONS.presentation}
       </div>
-      <div>
-        <div style="font-size:16px;font-weight:700">${escHtml(group.name)}</div>
-        <div class="text-xs text-muted">${jobs.length} postings</div>
+      <div style="min-width:0">
+        <div style="font-size:15px;font-weight:700;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);">${escHtml(group.name)}</div>
+        <div class="text-xs text-muted" style="line-height:1.2;">${jobs.length} postings · 1 coin per post</div>
       </div>
     </div>
-    <div class="text-xs text-muted">1 coin per post</div>
   </div>
 
   <div class="group-feed" id="group-feed-container">
@@ -1711,19 +1444,21 @@ function renderNormalGroupFeed(pane, gid) {
   </div>
 
   <div class="composer">
-    <div class="composer-row">
-      <div class="composer-title-wrap">
-        <input class="input" type="text" id="composer-title" placeholder="Job title (e.g. React Native Trainer)">
-        <span class="composer-required">required</span>
+    <div class="composer-inner">
+      <div class="composer-row">
+        <div class="composer-title-wrap">
+          <input class="input" type="text" id="composer-title" placeholder="Job title (e.g. React Native Trainer)">
+          <span class="composer-required" aria-hidden="true" title="Required">*</span>
+        </div>
       </div>
-    </div>
-    <div class="composer-row">
-      <textarea class="input" id="composer-template" rows="2" placeholder="Paste your job template or requirements…"></textarea>
-      <button class="btn-round" id="composer-send-btn" aria-label="Send job posting">${ICONS.send}</button>
-    </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-top:2px">
-      <a href="#" id="composer-form-link" class="link-utility">Use the form instead</a>
-      <span class="text-muted text-xs">Cost: 1 coin</span>
+      <div class="composer-row">
+        <textarea class="input" id="composer-template" rows="1" placeholder="Type your job requirements"></textarea>
+        <button class="btn-round" id="composer-send-btn" aria-label="Send job posting">${ICONS.send}</button>
+      </div>
+      <div class="composer-footer">
+        <a href="#" id="composer-form-link" class="link-utility">Use the form instead</a>
+        <span class="text-muted text-xs">Cost: 1 coin</span>
+      </div>
     </div>
   </div>`;
 
@@ -1735,6 +1470,7 @@ function renderNormalGroupFeed(pane, gid) {
     pane.classList.remove('open');
     document.querySelectorAll('#groups-detail-pane').forEach(el => el.classList.remove('open'));
     document.querySelectorAll('.list-row.selected').forEach(r => r.classList.remove('selected'));
+    updateImmersiveMode();
   });
 
   pane.querySelectorAll('.apply-link').forEach(link => {
@@ -1758,10 +1494,10 @@ function renderNormalGroupFeed(pane, gid) {
       groupId: gid,
       title,
       postType: 'template',
-      template: template || 'Trainer requirements: ' + title,
-      location: 'Remote',
+      template: template || '',
+      location: '',
       skills: [],
-      spotsTotal: 1,
+      spotsTotal: 0,
       pay: '',
       endDate: ''
     });
@@ -1802,9 +1538,9 @@ function createJobPost(jobData, options = {}) {
     posterId: user.id,
     groupId: jobData.groupId,
     title: jobData.title,
-    location: jobData.location || 'Remote',
+    location: jobData.location || '',
     skills: jobData.skills || [],
-    spotsTotal: jobData.spotsTotal || 1,
+    spotsTotal: jobData.spotsTotal || 0,
     spotsFilled: 0,
     postType: jobData.postType || 'form',
     template: jobData.template || '',
@@ -1826,7 +1562,7 @@ function createJobPost(jobData, options = {}) {
   return newJob;
 }
 
-function openJobFormModal(defaultGroupId = 'g1') {
+function openJobFormModal(defaultGroupId = null) {
   const groups = STATE.groups || [];
   const groupOptions = groups.map(g => `<option value="${g.id}" ${g.id === defaultGroupId ? 'selected' : ''}>${escHtml(g.name)} (${g.type})</option>`).join('');
 
@@ -1852,7 +1588,7 @@ function openJobFormModal(defaultGroupId = 'g1') {
         </div>
         <div>
           <label class="auth-label">Total spots</label>
-          <input class="input" type="number" id="fm-spots" value="1" min="1" max="50">
+          <input class="input" type="number" id="fm-spots" min="1" max="50" placeholder="Number of openings">
         </div>
         <div>
           <label class="auth-label">Pay / Rate (optional)</label>
@@ -1869,10 +1605,10 @@ function openJobFormModal(defaultGroupId = 'g1') {
           const title = document.getElementById('fm-title')?.value.trim();
           if (!title) { toast('Job title is required', 'error'); return; }
           const gid = document.getElementById('fm-group')?.value;
-          const location = document.getElementById('fm-location')?.value.trim() || 'Remote';
+          const location = document.getElementById('fm-location')?.value.trim() || '';
           const skillsRaw = document.getElementById('fm-skills')?.value || '';
           const skills = skillsRaw.split(',').map(s => s.trim()).filter(Boolean);
-          const spotsTotal = parseInt(document.getElementById('fm-spots')?.value, 10) || 1;
+          const spotsTotal = parseInt(document.getElementById('fm-spots')?.value, 10) || 0;
           const pay = document.getElementById('fm-pay')?.value.trim();
 
           createJobPost({
@@ -1934,7 +1670,7 @@ function applyToJob(jid, options = {}) {
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
           <span style="font-size:13px;font-weight:600">Select a resume from Drive:</span>
           <!-- Only round '+' button to add from device -->
-          <button class="btn-round" id="apply-modal-add-btn" style="width:32px;height:32px" aria-label="Add file from device" title="Add file from device">
+          <button class="btn-round" id="apply-modal-add-btn" style="width:clamp(32px, 5.5vw, 36px); height:clamp(32px, 5.5vw, 36px);" aria-label="Add file from device" title="Add file from device">
             ${ICONS.plus}
           </button>
         </div>
@@ -2077,16 +1813,16 @@ function renderJobsView(main) {
 
   main.innerHTML = `
   <div class="list-pane">
-    <div class="list-pane-header" style="flex-direction:column;align-items:stretch;gap:10px">
-      <div style="display:flex;align-items:center;justify-content:space-between">
+    <div class="list-pane-header jobs-pane-header">
+      <div class="jobs-title-row">
         <span class="list-pane-title">Jobs</span>
-        <button class="btn btn-sm btn-primary" id="jobs-post-btn" style="min-height:30px; min-width:unset; padding:5px 12px; font-size:12px;">${ICONS.plus} Post</button>
+        <button class="btn btn-sm btn-primary" id="jobs-post-btn">${ICONS.plus} Post</button>
       </div>
-      <div class="search-wrap">
+      <div class="search-wrap jobs-search-wrap">
         ${ICONS.search}
         <input class="input" type="text" id="job-search-input" placeholder="Search trainers, skills, locations…" value="${escHtml(jobSearch)}">
       </div>
-      <div style="display:flex;gap:6px">
+      <div class="jobs-filter-row">
         <button class="chip ${jobFilter === 'all' ? 'active' : ''}" data-filter="all">All</button>
         <button class="chip ${jobFilter === 'technical' ? 'active' : ''}" data-filter="technical">Technical</button>
         <button class="chip ${jobFilter === 'non-technical' ? 'active' : ''}" data-filter="non-technical">Non-technical</button>
@@ -2131,6 +1867,7 @@ function renderJobDetail(pane, jid) {
     pane.innerHTML = `<div class="detail-empty">${ICONS.briefcase}<span>Select a job posting to view details</span></div>`;
     return;
   }
+  updateImmersiveMode();
 
   const group = (STATE.groups || []).find(g => g.id === job.groupId);
   const poster = getUser(job.posterId);
@@ -2143,9 +1880,13 @@ function renderJobDetail(pane, jid) {
   const existingApp = (STATE.applications || []).find(a => a.jobId === jid && a.applicantId === user.id);
 
   pane.innerHTML = `
-  <div class="back-btn" id="job-detail-back">${ICONS.back} Back to jobs list</div>
   <div class="detail-header">
-    <div class="detail-title">${escHtml(job.title)}</div>
+    <div style="display:flex;align-items:center;gap:6px;min-width:0;margin-bottom:4px;">
+      <button class="chat-inline-back-btn" id="job-detail-back" aria-label="Back to jobs list" title="Back to jobs list">
+        ${ICONS.back}
+      </button>
+      <div class="detail-title" style="margin:0;">${escHtml(job.title)}</div>
+    </div>
     <div class="detail-meta">
       ${escHtml(group?.name || 'Group')} · Posted ${timeAgo(job.createdAt)} · ${job.spotsFilled} of ${job.spotsTotal} spots filled
     </div>
@@ -2184,16 +1925,16 @@ function renderJobDetail(pane, jid) {
     <div style="margin-top:30px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
       ${isMine ? `
         <span class="badge badge-accent">Your posting</span>
-        <button class="btn btn-ghost" id="simulate-inactivity-btn" style="font-size:12px">Simulate 26 quiet days</button>
+        <button class="btn btn-ghost" id="simulate-inactivity-btn" style="font-size:clamp(11.5px, 2vw, 12px);">Simulate 26 quiet days</button>
       ` : existingApp ? `
         <span class="badge badge-green">Applied (${existingApp.status})</span>
-        <button class="btn btn-ghost" id="job-report-btn" style="min-height:44px; font-size:13px; color:var(--bad);">🚩 Report</button>
+        <button class="btn btn-ghost" id="job-report-btn" style="min-height:clamp(38px, 5.5vw, 44px); padding:clamp(6px, 1.5vw, 8px) clamp(14px, 3vw, 20px); font-size:clamp(12px, 2vw, 13px); color:var(--bad);">🚩 Report</button>
       ` : !isAvailable ? `
         <span class="badge badge-neutral">${job.closed ? 'Applications closed' : 'Currently filled — may reopen'}</span>
-        <button class="btn btn-ghost" id="job-report-btn" style="min-height:44px; font-size:13px; color:var(--bad);">🚩 Report</button>
+        <button class="btn btn-ghost" id="job-report-btn" style="min-height:clamp(38px, 5.5vw, 44px); padding:clamp(6px, 1.5vw, 8px) clamp(14px, 3vw, 20px); font-size:clamp(12px, 2vw, 13px); color:var(--bad);">🚩 Report</button>
       ` : `
-        <button class="btn btn-apply" id="job-apply-now-btn" style="padding:10px 24px">Apply now</button>
-        <button class="btn btn-ghost" id="job-report-btn" style="min-height:44px; font-size:13px; color:var(--bad);">🚩 Report</button>
+        <button class="btn btn-apply" id="job-apply-now-btn" style="min-height:clamp(38px, 5.5vw, 44px); padding:clamp(8px, 1.8vw, 10px) clamp(16px, 3.5vw, 24px); font-size:clamp(12.5px, 2vw, 13.5px);">Apply now</button>
+        <button class="btn btn-ghost" id="job-report-btn" style="min-height:clamp(38px, 5.5vw, 44px); padding:clamp(6px, 1.5vw, 8px) clamp(14px, 3vw, 20px); font-size:clamp(12px, 2vw, 13px); color:var(--bad);">🚩 Report</button>
       `}
     </div>
   </div>`;
@@ -2203,6 +1944,7 @@ function renderJobDetail(pane, jid) {
     pane.classList.remove('open');
     document.querySelectorAll('#jobs-detail-pane').forEach(el => el.classList.remove('open'));
     document.querySelectorAll('.list-row.selected').forEach(r => r.classList.remove('selected'));
+    updateImmersiveMode();
   });
 
   document.getElementById('job-apply-now-btn')?.addEventListener('click', () => {
@@ -2297,6 +2039,7 @@ function renderPostingDetail(pane, pid) {
     pane.innerHTML = `<div class="detail-empty">${ICONS.message}<span>Select a posting to view applicants</span></div>`;
     return;
   }
+  updateImmersiveMode();
 
   const apps = (STATE.applications || []).filter(a => a.jobId === pid);
   const remainingDays = Math.ceil(daysRemaining(job.lastActivity || job.createdAt));
@@ -2336,18 +2079,22 @@ function renderPostingDetail(pane, pid) {
         ` : isRejected ? `
           <span class="badge badge-bad">${REJECTED_LABEL}</span>
         ` : `
-          <button class="btn btn-ghost accept-app-btn" data-aid="${a.id}" ${isFull ? 'disabled' : ''} style="font-size:11px;padding:4px 10px">Accept</button>
-          <button class="btn btn-danger reject-app-btn" data-aid="${a.id}" style="font-size:11px;padding:4px 10px">${REJECTED_LABEL}</button>
+          <button class="btn btn-sm btn-ghost accept-app-btn" data-aid="${a.id}" ${isFull ? 'disabled' : ''} style="font-size:clamp(11px, 1.8vw, 12px); padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 10px);">Accept</button>
+          <button class="btn btn-sm btn-danger reject-app-btn" data-aid="${a.id}" style="font-size:clamp(11px, 1.8vw, 12px); padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 10px);">${REJECTED_LABEL}</button>
         `}
-        <button class="btn btn-ghost open-chat-btn" data-aid="${a.id}" data-jid="${job.id}" style="font-size:11px;padding:4px 10px">Chat</button>
+        <button class="btn btn-sm btn-ghost open-chat-btn" data-aid="${a.id}" data-jid="${job.id}" style="font-size:clamp(11px, 1.8vw, 12px); padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 10px);">Chat</button>
       </div>
     </div>`;
   }).join('');
 
   pane.innerHTML = `
-  <div class="back-btn" id="posting-detail-back">${ICONS.back} Back to postings list</div>
   <div class="detail-header">
-    <div class="detail-title">${escHtml(job.title)}</div>
+    <div style="display:flex;align-items:center;gap:6px;min-width:0;margin-bottom:4px;">
+      <button class="chat-inline-back-btn" id="posting-detail-back" aria-label="Back to postings list" title="Back to postings list">
+        ${ICONS.back}
+      </button>
+      <div class="detail-title" style="margin:0;">${escHtml(job.title)}</div>
+    </div>
     <div class="detail-meta">${job.spotsFilled} of ${job.spotsTotal} spots filled</div>
     <div class="countdown ${isLowActivity ? 'warn' : ''}" style="margin-top:4px">
       ${remainingDays} days remaining before auto-removal
@@ -2361,8 +2108,8 @@ function renderPostingDetail(pane, pid) {
     </div>
 
     <div style="display:flex;gap:10px;flex-wrap:wrap">
-      ${!job.closed ? `<button class="btn btn-ghost" id="close-job-btn" style="font-size:12px">Close job</button>` : ''}
-      <button class="btn btn-danger" id="delete-job-btn" style="font-size:12px">Remove job</button>
+      ${!job.closed ? `<button class="btn btn-ghost" id="close-job-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">Close job</button>` : ''}
+      <button class="btn btn-danger" id="delete-job-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">Remove job</button>
     </div>
   </div>`;
 
@@ -2371,6 +2118,7 @@ function renderPostingDetail(pane, pid) {
     pane.classList.remove('open');
     document.querySelectorAll('#postings-detail-pane').forEach(el => el.classList.remove('open'));
     document.querySelectorAll('.list-row.selected').forEach(r => r.classList.remove('selected'));
+    updateImmersiveMode();
   });
 
   pane.querySelectorAll('.accept-app-btn').forEach(btn => {
@@ -2526,6 +2274,7 @@ function renderApplicationDetail(pane, aid) {
     pane.innerHTML = `<div class="detail-empty">${ICONS.send}<span>Select an application to view status</span></div>`;
     return;
   }
+  updateImmersiveMode();
 
   const job = (STATE.jobs || []).find(j => j.id === app.jobId);
   const file = app.fileId ? (STATE.driveFiles || []).find(f => f.id === app.fileId) : null;
@@ -2536,20 +2285,24 @@ function renderApplicationDetail(pane, aid) {
   const canWithdraw = isUnderReview || isAccepted;
 
   pane.innerHTML = `
-  <div class="back-btn" id="app-detail-back">${ICONS.back} Back to applications</div>
   <div class="detail-header">
-    <div class="detail-title">${escHtml(job?.title || 'Job posting')}</div>
+    <div style="display:flex;align-items:center;gap:6px;min-width:0;margin-bottom:4px;">
+      <button class="chat-inline-back-btn" id="app-detail-back" aria-label="Back to applications" title="Back to applications">
+        ${ICONS.back}
+      </button>
+      <div class="detail-title" style="margin:0;">${escHtml(job?.title || 'Job posting')}</div>
+    </div>
     <div class="detail-meta">Applied ${timeAgo(app.appliedAt)}</div>
   </div>
 
   <div class="detail-body">
     <div class="section-title">Application status</div>
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:24px">
-        <span class="badge ${isAccepted ? 'badge-green' : (isRejected || isWithdrawn) ? 'badge-bad' : 'badge-warn'}" style="font-size:13px;padding:4px 12px">
+        <span class="badge ${isAccepted ? 'badge-green' : (isRejected || isWithdrawn) ? 'badge-bad' : 'badge-warn'}" style="font-size:clamp(12px, 2vw, 13px); padding:clamp(4px, 1vw, 6px) clamp(10px, 2vw, 14px);">
         ${app.status}
       </span>
        ${canWithdraw ? `
-        <button class="btn btn-ghost" id="withdraw-app-btn" style="font-size:12px;padding:4px 12px;color:var(--bad);border-color:var(--bad)">Withdraw application</button>
+        <button class="btn btn-ghost" id="withdraw-app-btn" style="font-size:clamp(11.5px, 2vw, 12px); padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px); color:var(--bad); border-color:var(--bad);">Withdraw application</button>
       ` : ''}
     </div>
 
@@ -2580,6 +2333,7 @@ function renderApplicationDetail(pane, aid) {
     pane.classList.remove('open');
     document.querySelectorAll('#app-detail-pane').forEach(el => el.classList.remove('open'));
     document.querySelectorAll('.list-row.selected').forEach(r => r.classList.remove('selected'));
+    updateImmersiveMode();
   });
 
   document.getElementById('withdraw-app-btn')?.addEventListener('click', () => {
@@ -2681,7 +2435,7 @@ function renderChatView(main) {
         <div style="font-weight:700">${escHtml(otherHandle)}</div>
         <div class="text-xs text-muted">Re: ${escHtml(job.title)}</div>
       </div>
-      <button class="btn-icon" id="chat-report-btn" aria-label="Report conversation" title="Report conversation" style="margin-left:auto; min-width:44px; min-height:44px; font-size:16px;">
+      <button class="btn-icon" id="chat-report-btn" aria-label="Report conversation" title="Report conversation" style="margin-left:auto; min-width:clamp(38px, 6vw, 44px); min-height:clamp(38px, 6vw, 44px); font-size:clamp(14px, 2.5vw, 16px); display:inline-flex; align-items:center; justify-content:center;">
         🚩
       </button>
     </div>
@@ -2719,6 +2473,7 @@ function renderChatView(main) {
 
   document.getElementById('chat-back-btn')?.addEventListener('click', () => {
     currentView = isPoster ? 'postings' : 'applications';
+    chatContext = null;
     render();
   });
 
@@ -2802,7 +2557,7 @@ function renderDriveView(main) {
                 <div style="font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(f.name)}</div>
                 <div class="text-xs text-muted">${fmtFileSize(f.size)} · ${meta}</div>
               </div>
-              <button class="btn btn-ghost delete-file-btn" data-fid="${f.id}" style="font-size:11px;padding:4px 10px;color:var(--bad)">Delete</button>
+              <button class="btn btn-sm btn-ghost delete-file-btn" data-fid="${f.id}" style="font-size:clamp(11px, 1.8vw, 12px); padding:clamp(3px, 0.8vw, 5px) clamp(8px, 1.8vw, 10px); color:var(--bad);">Delete</button>
             </div>`;
           }).join('')}
     </div>
@@ -3061,14 +2816,11 @@ function renderStaffGroupsView(mount) {
     }).join('');
 
     mount.innerHTML = `
-    <div style="margin-bottom:16px">
-      <button class="btn btn-ghost" id="staff-group-back-btn" style="font-size:12px;padding:6px 12px;gap:6px">
-        ${ICONS.back} Back to groups list
-      </button>
-    </div>
-
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:12px">
-      <div style="display:flex;align-items:center;gap:10px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:8px">
+      <div style="display:flex;align-items:center;gap:8px">
+        <button class="chat-inline-back-btn" id="staff-group-back-btn" aria-label="Back to groups list" title="Back to groups list">
+          ${ICONS.back}
+        </button>
         <span class="list-pane-title">${escHtml(group.name)}</span>
         <span class="chip">${escHtml(group.type)}</span>
         <span class="text-xs text-muted">${groupJobs.length} postings · Read-only moderation view</span>
@@ -3082,6 +2834,7 @@ function renderStaffGroupsView(mount) {
 
     document.getElementById('staff-group-back-btn')?.addEventListener('click', () => {
       staffSelectedGroupId = null;
+      updateImmersiveMode();
       renderStaffGroupsView(mount);
     });
 
@@ -3097,7 +2850,7 @@ function renderStaffGroupsView(mount) {
   mount.innerHTML = `
   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
     <span class="list-pane-title">Groups</span>
-    <button class="btn btn-primary" id="staff-new-group-btn" style="font-size:12px;padding:6px 14px">
+    <button class="btn btn-sm btn-primary" id="staff-new-group-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2.5vw, 14px);">
       ${ICONS.plus} New group
     </button>
   </div>
@@ -3124,6 +2877,7 @@ function renderStaffGroupsView(mount) {
   mount.querySelectorAll('.staff-group-row-item').forEach(row => {
     row.addEventListener('click', () => {
       staffSelectedGroupId = row.dataset.gid;
+      updateImmersiveMode();
       renderStaffGroupsView(mount);
     });
   });
@@ -3280,7 +3034,7 @@ function renderStaffJobsView(mount) {
           ${filtered.map(j => `
           <tr class="staff-job-tr ${j.id === staffSelectedJobId ? 'selected' : ''}" data-jid="${j.id}" style="cursor:pointer">
             <td style="font-weight:600;color:var(--text)">${escHtml(j.title)}</td>
-            <td><span class="chip">${escHtml(j.groupId === 'g1' ? 'Technical' : 'Non-Technical')}</span></td>
+            <td><span class="chip">${escHtml((STATE.groups || []).find(group => group.id === j.groupId)?.name || '—')}</span></td>
             <td style="color:var(--muted)">${escHtml(j.location || 'Remote')}</td>
             <td style="color:var(--muted);font-size:12px">${timeAgo(j.createdAt)}</td>
           </tr>`).join('')}
@@ -3506,8 +3260,8 @@ async function renderStaffReportsView(mount) {
             </div>
             ${isJob ? `
               <div>
-                <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer;">
-                  <input type="checkbox" id="report-remove-job-chk" checked style="width:16px; height:16px;">
+                <label style="display:flex; align-items:center; gap:8px; font-size:clamp(11px, 2vw, 12px); cursor:pointer;">
+                  <input type="checkbox" id="report-remove-job-chk" checked style="width:clamp(15px, 2.5vw, 18px); height:clamp(15px, 2.5vw, 18px); cursor:pointer;">
                   <span>Remove reported job posting from catalog</span>
                 </label>
               </div>
@@ -3587,7 +3341,7 @@ function renderSuperAdminUsersView(mount) {
             <td><span class="role-pill ${roleClass}">${roleLabel}</span></td>
             <td><span class="badge ${u.verified ? 'badge-green' : 'badge-neutral'}">${u.verified ? 'Verified' : 'Unverified'}</span></td>
             <td style="text-align:right">
-              <button class="btn btn-danger staff-del-user-btn" data-uid="${u.id}" style="font-size:11px;padding:4px 10px">Delete user</button>
+              <button class="btn btn-sm btn-danger staff-del-user-btn" data-uid="${u.id}" style="font-size:clamp(11px, 1.8vw, 12px); padding:clamp(3px, 0.8vw, 5px) clamp(8px, 1.8vw, 10px);">Delete user</button>
             </td>
           </tr>`;
         }).join('')}
@@ -4011,13 +3765,12 @@ function renderProfileView(main) {
   if (isSA) {
     main.innerHTML = `
       <div class="profile-view-wrap">
-        <!-- Back Navigation Button -->
-        <button class="training-back-btn" id="profile-back-btn" style="margin-bottom:16px;">
-          ${ICONS.back}
-          <span>Back</span>
-        </button>
-
-        <div class="list-pane-title" style="margin-bottom:16px;">Staff Profile</div>
+        <div style="display:flex; align-items:center; gap:8px; margin-bottom:16px;">
+          <button class="chat-inline-back-btn" id="profile-back-btn" aria-label="Back" title="Back">
+            ${ICONS.back}
+          </button>
+          <div class="list-pane-title" style="margin-bottom:0;">Staff Profile</div>
+        </div>
 
         <div class="profile-card">
           <div class="profile-avatar-row">
@@ -4070,16 +3823,15 @@ function renderProfileView(main) {
   function renderContent() {
     main.innerHTML = `
       <div class="profile-view-wrap">
-        <!-- Back Navigation Button -->
-        <button class="training-back-btn" id="profile-back-btn" style="margin-bottom:16px;">
-          ${ICONS.back}
-          <span>Back</span>
-        </button>
-
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
-          <div class="list-pane-title" style="margin-bottom:0;">Profile</div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <button class="chat-inline-back-btn" id="profile-back-btn" aria-label="Back" title="Back">
+              ${ICONS.back}
+            </button>
+            <div class="list-pane-title" style="margin-bottom:0;">Profile</div>
+          </div>
           ${!isEditing ? `
-            <button class="btn btn-sm btn-ghost" id="profile-edit-btn" style="font-size:12px; font-weight:700;">Edit Profile</button>
+            <button class="btn btn-sm btn-ghost" id="profile-edit-btn" style="font-size:clamp(11.5px, 2vw, 12px); font-weight:700; padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px);">Edit Profile</button>
           ` : ''}
         </div>
 
@@ -4128,7 +3880,7 @@ function renderProfileView(main) {
                 <div style="font-size:12px; color:var(--text); margin-top:4px; font-weight:600;">Phone: ${escHtml(maskPhone(user.phone))}</div>
 
                 ${userIsAdmin ? `
-                  <button class="btn btn-ghost" id="profile-staff-btn" style="margin-top:10px; font-size:12px; color:var(--primary); padding:4px 10px; display:inline-flex; align-items:center; gap:6px;">
+                  <button class="btn btn-sm btn-ghost" id="profile-staff-btn" style="margin-top:10px; font-size:clamp(11.5px, 2vw, 12.5px); color:var(--primary); padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px); display:inline-flex; align-items:center; gap:6px;">
                     ${ICONS.shield}
                     <span>Staff Moderation & Tools</span>
                   </button>
@@ -4146,7 +3898,7 @@ function renderProfileView(main) {
               </div>
             </div>
             ${kycStatus === 'Not verified' ? `
-              <button class="btn btn-sm btn-primary" id="profile-verify-kyc-btn" style="padding:6px 14px; font-size:12px;">Verify now</button>
+              <button class="btn btn-sm btn-primary" id="profile-verify-kyc-btn" style="padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2.5vw, 14px); font-size:clamp(11.5px, 2vw, 12.5px);">Verify now</button>
             ` : ''}
           </div>
 
@@ -4159,7 +3911,7 @@ function renderProfileView(main) {
                 <span>${user.coins || 0} Coins</span>
               </div>
             </div>
-            <button class="btn btn-primary" id="profile-buy-coins-btn" style="padding:6px 14px; font-size:12px;">Buy coins</button>
+            <button class="btn btn-sm btn-primary" id="profile-buy-coins-btn" style="padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2.5vw, 14px); font-size:clamp(11.5px, 2vw, 12.5px);">Buy coins</button>
           </div>
 
           <!-- My Enrolments Card -->
@@ -4170,7 +3922,7 @@ function renderProfileView(main) {
                 ${enrolCount} course${enrolCount === 1 ? '' : 's'} enrolled
               </div>
             </div>
-            <button class="btn btn-ghost" id="profile-view-learning-btn" style="padding:6px 12px; font-size:12px;">View Learning</button>
+            <button class="btn btn-sm btn-ghost" id="profile-view-learning-btn" style="padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2.5vw, 14px); font-size:clamp(11.5px, 2vw, 12.5px);">View Learning</button>
           </div>
 
           <!-- Settings & Actions Card -->
@@ -4191,7 +3943,7 @@ function renderProfileView(main) {
             <div style="font-size:12px; color:var(--muted); margin-bottom:12px; line-height:1.4;">
               Permanently delete your account. Postings, applications, uploaded files, and coin balance will be erased.
             </div>
-            <button class="btn btn-danger" id="profile-delete-acct-btn" style="font-size:13px; padding:8px 16px;">Delete account</button>
+            <button class="btn btn-danger" id="profile-delete-acct-btn" style="font-size:clamp(12px, 2vw, 13px); padding:clamp(6px, 1.5vw, 8px) clamp(12px, 2.5vw, 16px);">Delete account</button>
           </div>
         `}
       </div>
@@ -4365,7 +4117,7 @@ function renderKycView(main) {
         <input class="input" id="kyc-phone" placeholder="+91 98765 43210">
       </div>
       <div>
-        <label class="auth-label">Government ID Number (Mock)</label>
+        <label class="auth-label">Government ID Number</label>
         <input class="input" id="kyc-id" placeholder="XXXX-XXXX-XXXX">
       </div>
       <button class="btn btn-primary" id="kyc-submit-btn" style="margin-top:6px">Complete verification</button>
@@ -4399,15 +4151,7 @@ function renderKycView(main) {
 document.addEventListener('DOMContentLoaded', async () => {
   initTheme();
   loadState();
-  if (window.API) {
-    if (API.isTestMode()) {
-      const currentUser = await API.getCurrentUser();
-      if (!currentUser) {
-        await API.switchTestUser('user');
-      }
-      await syncStateFromApi();
-    }
-  }
+  if (window.API) await syncStateFromApi();
   if (window.location.hash) {
     handleHashRoute();
   } else {
@@ -4527,7 +4271,7 @@ function renderTrainingsView(main) {
           </div>
 
           ${userIsStaff ? `
-            <button class="btn btn-primary" id="btn-create-training" style="display:inline-flex; align-items:center; gap:6px; min-height:36px; padding:6px 14px; font-size:13px;">
+            <button class="btn btn-sm btn-primary" id="btn-create-training" style="display:inline-flex; align-items:center; gap:6px; min-height:clamp(30px, 4.5vw, 36px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2.5vw, 14px); font-size:clamp(12px, 2vw, 13px);">
               ${ICONS.plus}
               <span>New training</span>
             </button>
@@ -4620,16 +4364,37 @@ function renderTrainingsView(main) {
       </div>
     `;
 
-    // Attach card event listeners
-    mount.querySelectorAll('.btn-desc-card').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const tid = btn.dataset.id;
-        navigateTo('#/trainings/' + tid);
+    // Attach card event listeners: clicking anywhere on the card opens description/detail view
+    mount.querySelectorAll('.training-card[data-id]').forEach(card => {
+      card.addEventListener('click', (e) => {
+        // Exclude explicit action buttons (Enroll, LinkedIn, Card Menu for staff, etc.)
+        if (e.target.closest('.btn-enroll-card') || 
+            e.target.closest('.btn-linkedin') || 
+            e.target.closest('.card-menu-btn') ||
+            e.target.closest('.badge-enrolled') ||
+            e.target.closest('.btn-sold-out')) {
+          return;
+        }
+        const tid = card.dataset.id;
+        if (tid) navigateTo('#/trainings/' + tid);
+      });
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (e.target.closest('.btn-enroll-card') || 
+              e.target.closest('.btn-linkedin') || 
+              e.target.closest('.card-menu-btn')) {
+            return;
+          }
+          e.preventDefault();
+          const tid = card.dataset.id;
+          if (tid) navigateTo('#/trainings/' + tid);
+        }
       });
     });
 
     mount.querySelectorAll('.btn-enroll-card').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         const tid = btn.dataset.id;
         startEnrollFlow(tid);
       });
@@ -4675,14 +4440,14 @@ function showLearnerPreviewModal(training) {
       </div>
       <div style="font-size:16px; font-weight:800; color:var(--text); margin-bottom:4px;">${escHtml(training.title)}</div>
       <div style="font-size:13px; font-weight:600; color:var(--primary); margin-bottom:4px;">${escHtml(training.trainer?.name || 'Instructor')} · ${escHtml(training.trainer?.role || 'Lead Trainer')}</div>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">${escHtml(training.trainer?.company || 'Industry Expert')} · ${escHtml(training.trainer?.years || '5+')} Yrs Exp</div>
+      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">${escHtml(training.trainer?.company || 'Industry Expert')} · ${escHtml(training.trainer?.years || '')} Yrs Exp</div>
       <div style="font-size:12px; color:var(--text); line-height:1.5; margin-bottom:12px;">${escHtml(training.trainer?.bio || training.summary || '')}</div>
       <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:14px;">
         ${skills.map(s => `<span class="training-skill-chip">${escHtml(s)}</span>`).join('')}
       </div>
       <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 14px; background:var(--surface2); border:1px solid var(--border); border-radius:10px;">
         <span style="font-size:18px; font-weight:800; color:var(--text);">${priceDisplay}</span>
-        <button class="btn btn-green" style="padding:6px 16px; font-size:13px;" onclick="toast('Enrollment action simulated in preview mode', 'info')">Enroll</button>
+        <button class="btn btn-green" style="padding:clamp(6px, 1.5vw, 8px) clamp(12px, 3vw, 16px); font-size:clamp(12px, 2vw, 13px); min-height:clamp(32px, 5vw, 36px);" onclick="toast('Enrollment action simulated in preview mode', 'info')">Enroll</button>
       </div>
     </div>`,
     actions: [
@@ -4764,7 +4529,7 @@ function renderTrainingCardHTML(t, user) {
   const hasPhoto = Boolean(t.trainer?.photoUrl && !t.trainer.photoUrl.startsWith('data:image/svg+xml'));
 
   return `
-    <div class="training-card ${t.status === 'hidden' ? 'is-hidden' : ''}" data-id="${t.id}">
+    <div class="training-card ${t.status === 'hidden' ? 'is-hidden' : ''}" data-id="${t.id}" role="button" tabindex="0" aria-label="${escHtml(t.title)}">
       <!-- 1. Photo Container with grey tile placeholder -->
       <div class="training-photo-wrap">
         ${hasPhoto ? `
@@ -4796,7 +4561,7 @@ function renderTrainingCardHTML(t, user) {
       <div class="training-trainer-role">${escHtml(t.trainer?.role || 'Lead Trainer')}</div>
 
       <!-- 4. Company and Experience -->
-      <div class="training-trainer-company">${escHtml(t.trainer?.company || 'Industry Expert')} · ${escHtml(t.trainer?.years || '5+')} Yrs Exp</div>
+      <div class="training-trainer-company">${escHtml(t.trainer?.company || 'Industry Expert')} · ${escHtml(t.trainer?.years || '')} Yrs Exp</div>
 
       <!-- 5. Bio (clamped 3 lines) -->
       <div class="training-card-bio">${escHtml(t.trainer?.bio || t.summary || '')}</div>
@@ -4828,14 +4593,12 @@ function renderTrainingCardHTML(t, user) {
           </a>
         ` : ''}
 
-        <button class="btn btn-ghost btn-desc-card" data-id="${t.id}">Description</button>
-
         ${enrolled ? `
-          <span class="badge-enrolled"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px; height:14px; flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg> Enrolled</span>
+          <span class="badge-enrolled" onclick="event.stopPropagation();"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px; height:14px; flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg> Enrolled</span>
         ` : isSoldOut ? `
-          <button class="btn-sold-out" disabled>Sold out</button>
+          <button class="btn-sold-out" onclick="event.stopPropagation();" disabled>Sold out</button>
         ` : !isSuperAdmin(user) ? `
-          <button class="btn-enroll btn-enroll-card" data-id="${t.id}">Enroll</button>
+          <button class="btn-enroll btn-enroll-card" data-id="${t.id}" onclick="event.stopPropagation();">Enroll</button>
         ` : ''}
       </div>
     </div>
@@ -5154,11 +4917,12 @@ function renderTrainingDescriptionView(main, tid) {
     main.innerHTML = `
       <div style="padding:40px; text-align:center;">
         <div style="font-size:18px; font-weight:700; color:var(--text); margin-bottom:8px;">Training not found</div>
-        <button class="btn btn-primary" onclick="selectedTrainingId=null; navigateTo('#/trainings');">Back to Trainings</button>
+        <button class="btn btn-primary" onclick="selectedTrainingId=null; updateImmersiveMode(); navigateTo('#/trainings');">Back to Trainings</button>
       </div>
     `;
     return;
   }
+  updateImmersiveMode();
 
   const enrolled = isEnrolled(training.id, user.id);
   const isCapped = Boolean(training.seats);
@@ -5185,9 +4949,9 @@ function renderTrainingDescriptionView(main, tid) {
             <div class="training-sticky-sub">${training.seats ? `${seatsLeft} seats left` : 'Open enrolment'}</div>
           </div>
           ${isSoldOut ? `
-            <button class="btn btn-sold-out" disabled style="max-width:180px;">Sold out</button>
+            <button class="btn btn-sold-out" disabled style="max-width:min(100%, 180px); min-height:clamp(34px, 5vw, 40px); font-size:clamp(12px, 2vw, 13px); padding:clamp(6px, 1.5vw, 10px) clamp(12px, 3vw, 18px);">Sold out</button>
           ` : `
-            <button class="btn btn-enroll" id="sticky-enroll-btn" style="max-width:180px;">Enroll now</button>
+            <button class="btn btn-enroll" id="sticky-enroll-btn" style="max-width:min(100%, 180px); min-height:clamp(34px, 5vw, 40px); font-size:clamp(12px, 2vw, 13px); padding:clamp(6px, 1.5vw, 10px) clamp(12px, 3vw, 18px);">Enroll now</button>
           `}
         </div>
       `;
@@ -5201,7 +4965,7 @@ function renderTrainingDescriptionView(main, tid) {
             <span class="chip-status-live">Live</span>
             <span style="font-size:13px; font-weight:700; color:var(--text);">Session in progress</span>
           </div>
-          <a href="${escHtml(realLink)}" target="_blank" rel="noopener noreferrer" class="btn btn-green" style="text-decoration:none; display:inline-flex; align-items:center; gap:6px; padding:10px 20px;">
+          <a href="${escHtml(realLink)}" target="_blank" rel="noopener noreferrer" class="btn btn-green" style="text-decoration:none; display:inline-flex; align-items:center; gap:6px; padding:clamp(8px, 1.8vw, 10px) clamp(14px, 3.5vw, 20px); font-size:clamp(12px, 2vw, 13px); min-height:clamp(34px, 5vw, 40px);">
             ${ICONS.externalLink}
             <span>Join session</span>
           </a>
@@ -5212,12 +4976,6 @@ function renderTrainingDescriptionView(main, tid) {
 
   main.innerHTML = `
     <div class="training-detail-wrap">
-      <!-- Back button -->
-      <button class="training-back-btn" id="training-detail-back">
-        ${ICONS.back}
-        <span>Back to Trainings</span>
-      </button>
-
       <!-- Admin Toolbar if Staff -->
       ${userIsStaff ? `
         <div style="display:flex; align-items:center; justify-content:space-between; background:var(--surface2); border:1px solid var(--border); border-radius:12px; padding:10px 16px; margin-bottom:16px;">
@@ -5244,7 +5002,12 @@ function renderTrainingDescriptionView(main, tid) {
             <span class="training-skill-chip" style="font-size:11px;">Live Online Seminar</span>
           </div>
 
-          <h1 class="training-hero-title">${escHtml(training.title)}</h1>
+          <div style="display:flex;align-items:flex-start;gap:8px;margin-bottom:8px">
+            <button class="chat-inline-back-btn" id="training-detail-back" aria-label="Back to Trainings" title="Back to Trainings" style="margin-top:2px;flex-shrink:0;">
+              ${ICONS.back}
+            </button>
+            <h1 class="training-hero-title" style="margin-bottom:0;">${escHtml(training.title)}</h1>
+          </div>
           <div class="training-hero-trainer">Taught by <strong>${escHtml(training.trainer?.name || 'Instructor')}</strong> · ${escHtml(training.trainer?.role || '')} at ${escHtml(training.trainer?.company || '')}</div>
 
           <div class="training-hero-details-row">
@@ -5351,7 +5114,7 @@ function renderTrainingDescriptionView(main, tid) {
           <div style="flex:1;">
             <div style="font-size:18px; font-weight:800; color:var(--text); margin-bottom:2px;">${escHtml(training.trainer?.name || '')}</div>
             <div style="font-size:13px; font-weight:600; color:var(--primary); margin-bottom:4px;">${escHtml(training.trainer?.role || '')} at ${escHtml(training.trainer?.company || '')}</div>
-            <div style="font-size:12px; color:var(--muted); margin-bottom:12px;">${escHtml(training.trainer?.years || '5+')} Years Professional Experience</div>
+            <div style="font-size:12px; color:var(--muted); margin-bottom:12px;">${escHtml(training.trainer?.years || '')} Years Professional Experience</div>
             <p style="font-size:13px; color:var(--text); line-height:1.5; margin-bottom:12px;">${escHtml(training.trainer?.bio || '')}</p>
 
             <div style="display:flex; flex-wrap:wrap; gap:5px; margin-bottom:14px;">
@@ -5359,7 +5122,7 @@ function renderTrainingDescriptionView(main, tid) {
             </div>
 
             ${training.trainer?.linkedinUrl ? `
-              <a href="${escHtml(training.trainer.linkedinUrl)}" target="_blank" rel="noopener noreferrer" class="btn-linkedin" style="max-width:200px;">
+              <a href="${escHtml(training.trainer.linkedinUrl)}" target="_blank" rel="noopener noreferrer" class="btn-linkedin" style="max-width:min(100%, 200px); min-height:clamp(34px, 5vw, 38px); font-size:clamp(12px, 2vw, 13px);">
                 ${ICONS.linkedin}
                 <span>View LinkedIn Profile</span>
               </a>
@@ -5372,10 +5135,10 @@ function renderTrainingDescriptionView(main, tid) {
       <div class="training-sec-block">
         <h2 class="training-sec-title">Course Preview & Demo</h2>
         <div class="video-embed-container">
-          <iframe src="https://www.youtube-nocookie.com/embed/${training.demoUrl || 'dQw4w9WgXcQ'}" title="${escHtml(training.title)} preview video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>
+          <iframe src="https://www.youtube-nocookie.com/embed/${training.demoUrl || ''}" title="${escHtml(training.title)} preview video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>
         </div>
         <div style="margin-top:8px; font-size:13px;">
-          <a href="https://www.youtube.com/watch?v=${training.demoUrl || 'dQw4w9WgXcQ'}" target="_blank" rel="noopener noreferrer" style="color:var(--primary); text-decoration:underline; font-weight:600;">
+          <a href="https://www.youtube.com/watch?v=${training.demoUrl || ''}" target="_blank" rel="noopener noreferrer" style="color:var(--primary); text-decoration:underline; font-weight:600;">
             Watch on YouTube ↗
           </a>
         </div>
@@ -5392,7 +5155,7 @@ function renderTrainingDescriptionView(main, tid) {
             Enroll to unlock your Google Meet session link and join all live seminar sessions.
           </div>
           ${!isSuperAdmin(user) ? `
-            <button type="button" class="btn btn-green" id="locked-card-enroll-btn" style="display:inline-flex; align-items:center; gap:6px; padding:10px 22px;">
+            <button type="button" class="btn btn-green" id="locked-card-enroll-btn" style="display:inline-flex; align-items:center; gap:6px; padding:clamp(8px, 1.8vw, 10px) clamp(14px, 3.5vw, 22px); font-size:clamp(12px, 2.2vw, 14px); min-height:clamp(36px, 5.5vw, 42px);">
               ${ICONS.lock}
               <span>Enroll to unlock your session link</span>
             </button>
@@ -5415,11 +5178,11 @@ function renderTrainingDescriptionView(main, tid) {
           </div>
           <div class="unlocked-link-row">
             <div class="unlocked-link-box">${escHtml(realLink)}</div>
-            <a href="${escHtml(realLink)}" target="_blank" rel="noopener noreferrer" class="btn btn-green" style="display:inline-flex; align-items:center; gap:6px; text-decoration:none; padding:10px 18px;">
+            <a href="${escHtml(realLink)}" target="_blank" rel="noopener noreferrer" class="btn btn-green" style="display:inline-flex; align-items:center; gap:6px; text-decoration:none; padding:clamp(8px, 1.8vw, 10px) clamp(12px, 3vw, 18px); font-size:clamp(12px, 2vw, 13px); min-height:clamp(34px, 5vw, 40px);">
               ${ICONS.externalLink}
               <span>Join session</span>
             </a>
-            <button type="button" class="btn btn-ghost" id="copy-session-link-btn" data-link="${escHtml(realLink)}" style="display:inline-flex; align-items:center; gap:6px; padding:10px 14px;">
+            <button type="button" class="btn btn-ghost" id="copy-session-link-btn" data-link="${escHtml(realLink)}" style="display:inline-flex; align-items:center; gap:6px; padding:clamp(8px, 1.8vw, 10px) clamp(10px, 2.5vw, 14px); font-size:clamp(12px, 2vw, 13px); min-height:clamp(34px, 5vw, 40px);">
               ${ICONS.copy}
               <span>Copy link</span>
             </button>
@@ -5485,6 +5248,7 @@ function renderTrainingDescriptionView(main, tid) {
   // Attach back button
   document.getElementById('training-detail-back')?.addEventListener('click', () => {
     selectedTrainingId = null;
+    updateImmersiveMode();
     navigateTo('#/trainings');
   });
 
@@ -5549,7 +5313,7 @@ function startEnrollFlow(trainingId) {
   }
 
   // Step 2: KYC Gate Check
-  // Demo user starts unverified; admin accounts count as verified.
+  // Verification status comes from the connected data source.
   const isKycOk = Boolean(user.verified || user.kycVerified || isAdmin(user));
   if (!isKycOk) {
     showKycEnrollSheet(trainingId);
@@ -5581,7 +5345,7 @@ function showKycEnrollSheet(trainingId) {
         To maintain a trusted community of professional trainers and verified learners, we verify your identity before enrolling in live online seminars.
       </div>
       <div id="kyc-action-area">
-        <button class="btn btn-green w-full" id="kyc-sheet-verify-btn" style="min-height:46px;">
+        <button class="btn btn-green w-full" id="kyc-sheet-verify-btn" style="min-height:clamp(40px, 6vw, 46px); font-size:clamp(13px, 2.2vw, 14px);">
           Verify with Aadhaar / PAN
         </button>
         <div style="text-align:center; margin-top:12px;">
@@ -5678,7 +5442,7 @@ function showPaymentEnrollSheet(training) {
       </div>
 
       <div id="payment-sheet-action-area">
-        <button class="btn btn-green w-full" id="btn-pay-now-primary" style="min-height:46px; font-size:14px; margin-bottom:14px;">
+        <button class="btn btn-green w-full" id="btn-pay-now-primary" style="min-height:clamp(40px, 6vw, 46px); font-size:clamp(13px, 2.2vw, 14px); margin-bottom:14px;">
           Pay ₹${training.priceInr.toLocaleString('en-IN')}
         </button>
 
@@ -5686,9 +5450,9 @@ function showPaymentEnrollSheet(training) {
         <div class="simulated-payment-panel">
           <div class="simulated-payment-title">Simulated Payment Gateway (Prototype)</div>
           <div class="simulated-payment-btns">
-            <button class="btn btn-green" id="sim-pay-succeed-btn" style="flex:1; min-height:38px; font-size:12px;">Succeed</button>
-            <button class="btn btn-ghost" id="sim-pay-fail-btn" style="color:#EF4444; border-color:#EF4444; flex:1; min-height:38px; font-size:12px;">Fail</button>
-            <button class="btn btn-ghost" id="sim-pay-cancel-btn" style="flex:1; min-height:38px; font-size:12px;">Cancel</button>
+            <button class="btn btn-green" id="sim-pay-succeed-btn" style="flex:1; min-height:clamp(34px, 5vw, 38px); font-size:clamp(11.5px, 2vw, 12.5px);">Succeed</button>
+            <button class="btn btn-ghost" id="sim-pay-fail-btn" style="color:#EF4444; border-color:#EF4444; flex:1; min-height:clamp(34px, 5vw, 38px); font-size:clamp(11.5px, 2vw, 12.5px);">Fail</button>
+            <button class="btn btn-ghost" id="sim-pay-cancel-btn" style="flex:1; min-height:clamp(34px, 5vw, 38px); font-size:clamp(11.5px, 2vw, 12.5px);">Cancel</button>
           </div>
         </div>
       </div>
@@ -5768,26 +5532,37 @@ function renderMyLearningView(main) {
   // Paid trainings for current user
   const paidTrainings = (STATE.trainings || []).filter(t => isEnrolled(t.id, user.id));
 
-  // Filter: Upcoming | Completed
+  // Filter: Upcoming | Ongoing | Completed
   const now = Date.now();
   let displayed = paidTrainings.filter(t => {
     const next = getNextUpcomingSession(t);
+    const isOngoing = (t.sessions || []).some(s => {
+      const start = s.startAt;
+      const end = s.endAt || (start + 2 * 3600000);
+      return now >= start && now <= end;
+    });
     const hasUpcoming = next && (next.endAt || next.startAt + 2 * 3600000) > now;
-    if (learningFilter === 'upcoming') return hasUpcoming;
-    return !hasUpcoming; // completed
+    if (learningFilter === 'ongoing') {
+      return isOngoing || t.status === 'ongoing';
+    } else if (learningFilter === 'completed') {
+      return (!hasUpcoming && !isOngoing) || t.status === 'completed';
+    } else { // 'upcoming'
+      return hasUpcoming && !isOngoing;
+    }
   });
 
   main.innerHTML = `
     <div class="mylearning-container">
-      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:18px;">
-        <div>
-          <h1 style="font-size:22px; font-weight:800; color:var(--text); margin-bottom:4px;">My Learning</h1>
-          <div style="font-size:13px; color:var(--muted);">Access your enrolled courses, live session links, and schedules.</div>
-        </div>
+      <div class="mylearning-header">
+        <h1 class="mylearning-title">My Learning</h1>
+        <p class="mylearning-desc">Access your enrolled courses, live session links, and schedules.</p>
+      </div>
 
-        <div class="trainings-filter-chips">
-          <button class="training-filter-chip ${learningFilter === 'upcoming' ? 'active' : ''}" data-lfilter="upcoming">Upcoming</button>
-          <button class="training-filter-chip ${learningFilter === 'completed' ? 'active' : ''}" data-lfilter="completed">Completed</button>
+      <div class="mylearning-tabs-wrap">
+        <div class="mylearning-tabs-scroll" role="tablist" aria-label="Learning filters">
+          <button class="training-filter-chip ${learningFilter === 'upcoming' ? 'active' : ''}" data-lfilter="upcoming" role="tab" aria-selected="${learningFilter === 'upcoming'}">Upcoming</button>
+          <button class="training-filter-chip ${learningFilter === 'ongoing' ? 'active' : ''}" data-lfilter="ongoing" role="tab" aria-selected="${learningFilter === 'ongoing'}">Ongoing</button>
+          <button class="training-filter-chip ${learningFilter === 'completed' ? 'active' : ''}" data-lfilter="completed" role="tab" aria-selected="${learningFilter === 'completed'}">Completed</button>
         </div>
       </div>
 
@@ -5799,7 +5574,7 @@ function renderMyLearningView(main) {
             <div style="font-size:13px; color:var(--muted); max-width:320px; margin:0 auto 18px;">
               Explore live seminars by expert trainers and take your cloud & AI engineering skills to the next level.
             </div>
-            <button class="btn btn-primary" id="btn-browse-trainings-empty">Browse Trainings</button>
+            <button class="btn btn-primary btn-sm" id="btn-browse-trainings-empty">Browse Trainings</button>
           </div>
         ` : displayed.map(t => renderMyLearningCardHTML(t, user)).join('')}
       </div>
@@ -5958,9 +5733,10 @@ function renderMyLearningCardHTML(t, user) {
 // ═══════════════════════════════════════════════════════════════════════════════
 function renderReferAndEarnCard(user) {
   if (!user || isSuperAdmin(user)) return '';
-  const code = user.referralCode || ('HT' + (user.handle || '0000').slice(-4).toUpperCase());
+  const code = user.referralCode;
+  if (!code) return '';
   const refCount = user.referralCount || 0;
-  const coinsEarned = refCount * 50;
+  const coinsEarned = 0;
 
   return `
   <div class="refer-card" id="refer-and-earn-card">
@@ -5968,12 +5744,11 @@ function renderReferAndEarnCard(user) {
       <div class="refer-card-title">
         ${ICONS.coin}
         <span>Refer & Earn</span>
-        <span class="refer-badge">+50 COINS</span>
       </div>
       <div style="font-size:12px; color:var(--muted);">Invite fellow trainers</div>
     </div>
     <div style="font-size:13px; color:var(--muted); line-height:1.5;">
-      Share your unique referral code. When a trainer signs up with your code, they get <strong>+50 bonus coins</strong> (100 total welcome coins), and you earn <strong>50 coins</strong>!
+      Share your unique referral code. Referral rewards are configured by the connected data source.
     </div>
     
     <div class="refer-code-box">
@@ -5982,10 +5757,10 @@ function renderReferAndEarnCard(user) {
         <span class="refer-code-val" id="refer-code-display">${escHtml(code)}</span>
       </div>
       <div style="display:flex; gap:6px; flex-shrink:0;">
-        <button type="button" class="btn btn-sm btn-primary" id="refer-copy-code-btn" style="padding:5px 11px; font-size:11px; min-height:30px; min-width:unset;">
+        <button type="button" class="btn btn-sm btn-primary" id="refer-copy-code-btn" style="padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px); font-size:clamp(11px, 1.8vw, 12px); min-height:clamp(28px, 4vw, 32px); min-width:unset;">
           Copy Code
         </button>
-        <button type="button" class="btn btn-sm btn-ghost" id="refer-copy-link-btn" style="padding:5px 11px; font-size:11px; min-height:30px; min-width:unset;">
+        <button type="button" class="btn btn-sm btn-ghost" id="refer-copy-link-btn" style="padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px); font-size:clamp(11px, 1.8vw, 12px); min-height:clamp(28px, 4vw, 32px); min-width:unset;">
           Copy Link
         </button>
       </div>
@@ -6006,7 +5781,8 @@ function renderReferAndEarnCard(user) {
 
 function bindReferCardEvents(user) {
   if (!user || isSuperAdmin(user)) return;
-  const code = user.referralCode || ('HT' + (user.handle || '0000').slice(-4).toUpperCase());
+  const code = user.referralCode;
+  if (!code) return;
 
   document.getElementById('refer-copy-code-btn')?.addEventListener('click', (e) => {
     const btn = e.currentTarget;
@@ -6069,8 +5845,8 @@ function showReportModal({ targetType, targetId, jobId, applicationId, reportedU
 
     ${isChat ? `
       <div style="margin-bottom:8px;">
-        <label style="display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer;">
-          <input type="checkbox" id="report-mute-chk" style="width:16px; height:16px;">
+        <label style="display:flex; align-items:center; gap:8px; font-size:clamp(11px, 2vw, 12px); cursor:pointer;">
+          <input type="checkbox" id="report-mute-chk" style="width:clamp(15px, 2.5vw, 18px); height:clamp(15px, 2.5vw, 18px); cursor:pointer;">
           <span>Mute this conversation (prevent new messages)</span>
         </label>
       </div>
@@ -6191,29 +5967,29 @@ function renderMeView(main) {
       </div>
 
       <!-- Wallet & Coins Box -->
-      <div class="me-nav-card" style="padding:18px;">
-        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:14px;">
+      <div class="me-nav-card me-wallet-card">
+        <div class="me-wallet-top-row">
           <div>
-            <div style="font-size:11px; font-weight:700; color:var(--muted); text-transform:uppercase;">Wallet Balance</div>
-            <div style="font-size:24px; font-weight:800; color:var(--text); display:flex; align-items:center; gap:6px;">
+            <div class="me-wallet-label">Wallet Balance</div>
+            <div class="me-wallet-balance">
               ${ICONS.coin}
               <span>${user.coins || 0} Coins</span>
             </div>
           </div>
-          <button class="btn btn-primary" id="me-buy-coins-btn" style="padding:6px 14px; font-size:13px;">Buy coins</button>
+          <button class="btn btn-primary btn-sm me-buy-btn" id="me-buy-coins-btn">Buy coins</button>
         </div>
 
-        <div style="font-size:12px; font-weight:700; color:var(--text); margin-bottom:8px;">Recent Transactions</div>
-        <div style="max-height:160px; overflow-y:auto; border:1px solid var(--border); border-radius:10px; background:var(--surface2);">
+        <div class="me-trans-header">Recent Transactions</div>
+        <div class="me-trans-list">
           ${myLedger.length === 0 ? `
-            <div style="padding:14px; text-align:center; color:var(--muted); font-size:12px;">No coin transactions yet</div>
+            <div class="me-trans-empty">No coin transactions yet</div>
           ` : myLedger.map(l => `
-            <div style="display:flex; align-items:center; justify-content:space-between; padding:8px 12px; border-bottom:1px solid var(--border); font-size:12px;">
+            <div class="me-trans-item">
               <div>
-                <div style="font-weight:600; color:var(--text);">${escHtml(l.note || l.type)}</div>
-                <div style="font-size:10px; color:var(--muted);">${formatISTDate(l.at)}</div>
+                <div class="me-trans-title">${escHtml(l.note || l.type)}</div>
+                <div class="me-trans-date">${formatISTDate(l.at)}</div>
               </div>
-              <div style="font-weight:800; color:${l.amount > 0 ? '#16A34A' : 'var(--text)'};">
+              <div class="me-trans-amount ${l.amount > 0 ? 'positive' : ''}">
                 ${l.amount > 0 ? '+' : ''}${l.amount}
               </div>
             </div>
@@ -6235,14 +6011,6 @@ function renderMeView(main) {
           <div class="me-nav-item-left">
             ${currentTheme === 'dark' ? ICONS.sun : ICONS.moon}
             <span>Switch Theme (${currentTheme === 'dark' ? 'Light mode' : 'Dark mode'})</span>
-          </div>
-          <span>&rarr;</span>
-        </button>
-
-        <button class="me-nav-item" id="me-reset-demo-item" style="color:var(--primary);">
-          <div class="me-nav-item-left">
-            ${ICONS.log}
-            <span>Reset Demo Data to Initial Seed</span>
           </div>
           <span>&rarr;</span>
         </button>
@@ -6282,7 +6050,6 @@ function renderMeView(main) {
   });
   document.getElementById('me-buy-coins-btn')?.addEventListener('click', showWalletSheet);
   document.getElementById('me-toggle-theme-item')?.addEventListener('click', toggleTheme);
-  document.getElementById('me-reset-demo-item')?.addEventListener('click', resetDemo);
   document.getElementById('me-signout-item')?.addEventListener('click', doSignOut);
 }
 
@@ -6348,13 +6115,6 @@ function renderSuperAdminMeView(mount) {
           </div>
           <span>&rarr;</span>
         </button>
-        <button class="me-nav-item" id="sa-reset-demo" style="color:var(--primary);">
-          <div class="me-nav-item-left">
-            ${ICONS.log}
-            <span>Reset Demo Data</span>
-          </div>
-          <span>&rarr;</span>
-        </button>
         <button class="me-nav-item" id="sa-signout" style="color:#EF4444;">
           <div class="me-nav-item-left">
             ${ICONS.back}
@@ -6383,7 +6143,6 @@ function renderSuperAdminMeView(mount) {
     navigateTo('#/me/profile');
   });
   document.getElementById('sa-theme-toggle')?.addEventListener('click', toggleTheme);
-  document.getElementById('sa-reset-demo')?.addEventListener('click', resetDemo);
   document.getElementById('sa-signout')?.addEventListener('click', doSignOut);
 }
 
@@ -6399,16 +6158,15 @@ function renderPostTrainingView(main, tid = null) {
 
   main.innerHTML = `
     <div style="flex:1; overflow-y:auto; padding:24px; max-width:800px; margin:0 auto; box-sizing:border-box; width:100%;">
-      <!-- Back button -->
-      <button class="training-back-btn" id="post-training-back-btn">
-        ${ICONS.back}
-        <span>Back to Trainings</span>
-      </button>
-
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:10px;">
-        <div>
-          <h1 style="font-size:22px; font-weight:800; color:var(--text);">${isEditing ? 'Edit Training' : 'Publish New Online Training'}</h1>
-          <div style="font-size:13px; color:var(--muted);">Staff posting costs 0 coins. Create live seminars for members.</div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <button class="chat-inline-back-btn" id="post-training-back-btn" aria-label="Back to Trainings" title="Back to Trainings">
+            ${ICONS.back}
+          </button>
+          <div>
+            <h1 style="font-size:clamp(18px, 3.5vw, 22px); font-weight:800; color:var(--text); margin:0;">${isEditing ? 'Edit Training' : 'Publish New Online Training'}</h1>
+            <div style="font-size:13px; color:var(--muted);">Staff posting costs 0 coins. Create live seminars for members.</div>
+          </div>
         </div>
 
         ${!isEditing ? `
@@ -6426,6 +6184,7 @@ function renderPostTrainingView(main, tid = null) {
   document.getElementById('post-training-back-btn')?.addEventListener('click', () => {
     currentView = 'trainings';
     if (isSuperAdmin(user)) staffSubTab = 'trainings';
+    updateImmersiveMode();
     navigateTo('#/trainings');
   });
 
@@ -6477,7 +6236,7 @@ function renderFormMode(mount, user, existing) {
           </div>
           <div>
             <label class="auth-label" for="tr-years">Years Experience <span class="field-required">*</span></label>
-            <input class="input" type="text" id="tr-years" value="${escHtml(trainer.years || '5+')}" placeholder="e.g. 8+" required>
+            <input class="input" type="text" id="tr-years" value="${escHtml(trainer.years || '')}" placeholder="e.g. 8+" required>
           </div>
         </div>
 
@@ -6528,11 +6287,11 @@ function renderFormMode(mount, user, existing) {
             ${outcomes.map(item => `
               <div style="display:flex; gap:8px;">
                 <input class="input outcome-row-inp" type="text" value="${escHtml(item)}" placeholder="Learning outcome" required>
-                <button type="button" class="btn btn-ghost" onclick="if (document.querySelectorAll('.outcome-row-inp').length > 1) this.parentElement.remove();" style="padding:6px 12px; color:#EF4444;">✕</button>
+                <button type="button" class="btn btn-sm btn-ghost" onclick="if (document.querySelectorAll('.outcome-row-inp').length > 1) this.parentElement.remove();" style="padding:clamp(4px, 1vw, 6px) clamp(8px, 1.8vw, 12px); color:#EF4444;">✕</button>
               </div>
             `).join('')}
           </div>
-          <button type="button" class="btn btn-ghost" id="add-outcome-row-btn" style="font-size:12px; padding:4px 10px;">+ Add learning outcome</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="add-outcome-row-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(4px, 1vw, 6px) clamp(8px, 1.8vw, 12px);">+ Add learning outcome</button>
         </div>
 
         <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:14px; margin-bottom:14px;">
@@ -6548,7 +6307,7 @@ function renderFormMode(mount, user, existing) {
 
         <div>
           <label class="auth-label" for="tr-demo">Demo Video URL (YouTube ID)</label>
-          <input class="input" type="text" id="tr-demo" value="${escHtml(t.demoUrl || 'dQw4w9WgXcQ')}" placeholder="e.g. dQw4w9WgXcQ">
+          <input class="input" type="text" id="tr-demo" value="${escHtml(t.demoUrl || '')}" placeholder="e.g. dQw4w9WgXcQ">
         </div>
       </div>
 
@@ -6560,7 +6319,7 @@ function renderFormMode(mount, user, existing) {
             <div class="session-form-row" style="background:var(--surface2); border:1px solid var(--border); border-radius:12px; padding:12px;">
               <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
                 <span style="font-size:12px; font-weight:700; color:var(--text);">Session</span>
-                <button type="button" class="btn btn-ghost" onclick="if (document.querySelectorAll('.session-form-row').length > 1) this.closest('.session-form-row').remove();" style="padding:2px 8px; font-size:12px; color:#EF4444;">Remove</button>
+                <button type="button" class="btn btn-sm btn-ghost" onclick="if (document.querySelectorAll('.session-form-row').length > 1) this.closest('.session-form-row').remove();" style="padding:clamp(2px, 0.5vw, 4px) clamp(6px, 1.5vw, 8px); font-size:clamp(11px, 1.8vw, 12px); color:#EF4444;">Remove</button>
               </div>
               <div style="display:grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap:8px; margin-bottom:8px;">
                 <input class="input s-title-inp" type="text" value="${escHtml(s.title || '')}" placeholder="Session title" required>
@@ -6572,7 +6331,7 @@ function renderFormMode(mount, user, existing) {
             </div>
           `).join('')}
         </div>
-        <button type="button" class="btn btn-ghost" id="add-session-row-btn" style="font-size:12px; padding:4px 10px;">+ Add session</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="add-session-row-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(4px, 1vw, 6px) clamp(8px, 1.8vw, 12px);">+ Add session</button>
       </div>
 
       <!-- Section 4: Commercials -->
@@ -6604,7 +6363,7 @@ function renderFormMode(mount, user, existing) {
         <h2 class="training-sec-title">5. Private Session Link (Gated) <span class="field-required">*</span></h2>
         <div>
           <label class="auth-label" for="tr-joinlink">Live Meeting Link (must start with https://)</label>
-          <input class="input" type="url" id="tr-joinlink" value="${escHtml(STATE.privateLinks?.[t.id] || 'https://meet.google.com/sample-live-room')}" placeholder="https://meet.google.com/..." required>
+          <input class="input" type="url" id="tr-joinlink" value="${escHtml(STATE.privateLinks?.[t.id] || '')}" placeholder="https://meet.google.com/..." required>
           <div style="font-size:12px; color:var(--muted); margin-top:6px; display:flex; align-items:center; gap:5px;">
             ${ICONS.lock} Only enrolled learners can see this link.
           </div>
@@ -6615,7 +6374,7 @@ function renderFormMode(mount, user, existing) {
       <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-top:20px;">
         <div style="display:flex; align-items:center; gap:10px;">
           <label class="auth-label" for="tr-status" style="margin:0;">Status:</label>
-          <select class="input" id="tr-status" style="padding:6px 12px; width:auto;">
+          <select class="input" id="tr-status" style="padding:clamp(5px, 1.2vw, 7px) clamp(8px, 2vw, 12px); font-size:clamp(12px, 2vw, 13px); width:auto;">
             <option value="published" ${t.status === 'published' ? 'selected' : ''}>Published</option>
             <option value="draft" ${t.status === 'draft' ? 'selected' : ''}>Draft</option>
             <option value="hidden" ${t.status === 'hidden' ? 'selected' : ''}>Hidden</option>
@@ -6650,7 +6409,7 @@ function renderFormMode(mount, user, existing) {
     div.style.cssText = 'display:flex; gap:8px;';
     div.innerHTML = `
       <input class="input outcome-row-inp" type="text" placeholder="Learning outcome" required>
-      <button type="button" class="btn btn-ghost" onclick="this.parentElement.remove();" style="padding:6px 12px; color:#EF4444;">✕</button>
+      <button type="button" class="btn btn-sm btn-ghost" onclick="this.parentElement.remove();" style="padding:clamp(4px, 1vw, 6px) clamp(8px, 1.8vw, 12px); color:#EF4444;">✕</button>
     `;
     wrap.appendChild(div);
   });
@@ -6664,7 +6423,7 @@ function renderFormMode(mount, user, existing) {
     div.innerHTML = `
       <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
         <span style="font-size:12px; font-weight:700; color:var(--text);">Session</span>
-        <button type="button" class="btn btn-ghost" onclick="this.closest('.session-form-row').remove();" style="padding:2px 8px; font-size:12px; color:#EF4444;">Remove</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="this.closest('.session-form-row').remove();" style="padding:clamp(2px, 0.5vw, 4px) clamp(6px, 1.5vw, 8px); font-size:clamp(11px, 1.8vw, 12px); color:#EF4444;">Remove</button>
       </div>
       <div style="display:grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap:8px; margin-bottom:8px;">
         <input class="input s-title-inp" type="text" placeholder="Session title" required>
@@ -6693,7 +6452,7 @@ function renderFormMode(mount, user, existing) {
     const desc = document.getElementById('tr-desc')?.value.trim();
     const audience = document.getElementById('tr-audience')?.value.trim();
     const prereq = document.getElementById('tr-prereq')?.value.trim();
-    const demo = document.getElementById('tr-demo')?.value.trim() || 'dQw4w9WgXcQ';
+    const demo = document.getElementById('tr-demo')?.value.trim() || '';
 
     const outcomeInps = document.querySelectorAll('.outcome-row-inp');
     const outcomeList = Array.from(outcomeInps).map(i => i.value.trim()).filter(Boolean);
@@ -6852,32 +6611,29 @@ function renderFormMode(mount, user, existing) {
 }
 
 function renderPasteTemplateMode(mount, user) {
-  const sampleTemplate = `Trainer: Aarav Deshmukh | Senior AWS DevOps Engineer | CloudScale Systems | 8+
-Bio: Specializes in enterprise Kubernetes deployments, zero-downtime CI/CD pipelines, and multi-region infrastructure as code on AWS.
-Skills: AWS, EKS, Terraform, Kubernetes, ArgoCD, Jenkins, CI/CD
-LinkedIn: https://www.linkedin.com/in/aarav-deshmukh-cloud
-Title: AWS and DevOps Mastery
-Summary: Master enterprise Kubernetes, EKS, Terraform, and zero-downtime CI/CD pipelines on AWS.
-Description: An intensive live hands-on seminar designed for cloud engineers and backend developers looking to master production AWS DevOps.
+  const sampleTemplate = `Trainer: Name | Role | Company | Years
+Bio:
+Skills:
+LinkedIn:
+Title:
+Summary:
+Description:
 Outcomes:
-- Design and provision enterprise AWS infrastructure using modular Terraform
-- Deploy, monitor, and scale production Kubernetes workloads on Amazon EKS
-- Implement secure GitOps release pipelines with ArgoCD and Jenkins
-Audience: Cloud engineers, DevOps practitioners, backend engineers, and systems administrators.
-Prerequisites: Basic understanding of Linux command line, networking concepts, and any cloud provider.
-Demo: dQw4w9WgXcQ
-Session: Infrastructure as Code with Terraform & VPC | 2026-11-20 | 19:00-21:00 | AWS Networking; Terraform State; Multi-AZ VPC
-Session: Kubernetes Core & EKS Architecture | 2026-11-22 | 19:00-21:00 | EKS Control Plane; Node Groups; Ingress
-Price: 4999
-Seats: 25
-Refund: Full refund if requested at least 48 hours before Session 1.
-JoinLink: https://meet.google.com/sample-live-room`;
+- Learning outcome
+Audience:
+Prerequisites:
+Demo:
+Session: Title | YYYY-MM-DD | HH:MM-HH:MM | Topic; Topic
+Price:
+Seats:
+Refund:
+JoinLink:`;
 
   mount.innerHTML = `
     <div class="training-sec-block">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
         <h2 class="training-sec-title" style="margin:0;">Paste Training Template</h2>
-        <button type="button" class="btn btn-ghost" id="copy-template-syntax-btn" style="font-size:12px; padding:4px 10px;">Copy blank template</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="copy-template-syntax-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(4px, 1vw, 6px) clamp(8px, 1.8vw, 12px);">Copy blank template</button>
       </div>
 
       <div style="font-size:12px; color:var(--muted); line-height:1.5; margin-bottom:12px;">
@@ -6953,7 +6709,7 @@ function parseTrainingTemplate(text, user) {
   const outcomes = [];
   let audience = '';
   let prerequisites = '';
-  let demo = 'dQw4w9WgXcQ';
+  let demo = '';
   const sessions = [];
   let price = 0;
   let seats = null;
@@ -7119,344 +6875,3 @@ setInterval(() => {
 }, 60000);
 
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// COMPREHENSIVE CONSOLE SELF-TEST RUNNER (window.selfTest)
-// ═══════════════════════════════════════════════════════════════════════════════
-window.selfTest = async function() {
-  console.log('%c🚀 Starting HireTrainers Comprehensive Self-Test Suite...', 'color:#e3a63a; font-weight:bold; font-size:14px;');
-  
-  const results = [];
-  function assert(title, condition, detail = '') {
-    results.push({ title, pass: Boolean(condition), detail });
-    if (condition) {
-      console.log(`%c[PASS]%c ${title}`, 'color:#16A34A; font-weight:bold;', 'color:inherit;');
-    } else {
-      console.error(`[FAIL] ${title} - ${detail}`);
-    }
-  }
-
-  try {
-    API.setTestMode(true);
-    API.resetTestData();
-
-    // 1. Verify Production Disconnect by default
-    API.setTestMode(false);
-    const prodSignIn = await API.signIn('demo@hiretrainers.app', 'demo1234');
-    assert('Normal sign-in is disconnected without test harness', !prodSignIn.ok && prodSignIn.error === 'Sign-in is not connected yet.');
-    API.setTestMode(true);
-
-    // Screen verification helper
-    function checkCurrentScreen(screenName) {
-      const appEl = document.getElementById('app');
-      const text = appEl ? appEl.innerText.trim() : '';
-      const isBlank = text.length < 20;
-      assert(`Screen [${screenName}] renders non-blank content`, !isBlank, `Text length: ${text.length}`);
-
-      const svgs = Array.from(document.querySelectorAll('svg'));
-      let oversized = [];
-      for (const svg of svgs) {
-        if (svg.closest('.hero-banner') || svg.classList.contains('brand-logo')) continue;
-        const rect = svg.getBoundingClientRect();
-        if (rect.width > 32.5 || rect.height > 32.5) {
-          oversized.push({ w: Math.round(rect.width), h: Math.round(rect.height), html: svg.outerHTML.slice(0, 50) });
-        }
-      }
-      assert(`Screen [${screenName}] SVGs strictly <= 32px (found ${svgs.length} SVGs)`, oversized.length === 0, JSON.stringify(oversized));
-    }
-
-    // 2. User Role Checks
-    await API.switchTestUser('user');
-    await syncStateFromApi();
-    assert('Switched to User role', me() && me().role === 'user');
-
-    const userViews = [
-      { view: 'groups', hash: '#/groups' },
-      { view: 'jobs', hash: '#/jobs/browse' },
-      { view: 'jobs', hash: '#/jobs/applied', seg: 'applied' },
-      { view: 'jobs', hash: '#/jobs/posted', seg: 'posted' },
-      { view: 'trainings', hash: '#/trainings' },
-      { view: 'learning', hash: '#/learning' },
-      { view: 'me', hash: '#/me' }
-    ];
-
-    for (const v of userViews) {
-      window.location.hash = v.hash;
-      handleHashRoute();
-      if (v.seg) jobsSegment = v.seg;
-      render();
-      await fakeDelay(50);
-      checkCurrentScreen(`User:${v.hash}`);
-    }
-
-    // 3. KYC Gating & Enrollment Truth
-    const u = me();
-    assert('User initially unverified', !u.kycVerified && !u.verified);
-    
-    // Attempt enroll in new training before KYC
-    const enrollAttempt = await API.enrollTraining('t2');
-    assert('Unverified user blocked from paid enrollment (server KYC gate)', !enrollAttempt.ok && enrollAttempt.requiresKyc);
-    
-    // Complete KYC
-    const kycRes = await API.verifyKyc(u.id, { docType: 'Aadhaar' });
-    assert('KYC verification succeeds via server API', kycRes.ok && kycRes.user.kycVerified);
-    u.kycVerified = true;
-    u.verified = true;
-
-    // Enroll in t2 after KYC
-    const enrollSuccess = await API.enrollTraining('t2');
-    assert('Verified user successfully enrolls in paid training', enrollSuccess.ok && enrollSuccess.enrollment.status === 'paid');
-
-    // Private link verification
-    const linkRes = await API.getTrainingLink('t2');
-    assert('Private session link unlocked after verified enrollment', linkRes.ok && Boolean(linkRes.link));
-
-    const unenrolledLink = await API.getTrainingLink('t4');
-    assert('Private session link stays locked for unenrolled training', !unenrolledLink.ok);
-
-    // 4. Admin Role Checks
-    await API.switchTestUser('admin');
-    await syncStateFromApi();
-    assert('Switched to Admin role', me() && isAdmin(me()));
-    
-    const adminViews = ['overview', 'groups', 'jobs', 'trainings', 'audit', 'users', 'roles', 'coins'];
-    for (const sub of adminViews) {
-      window.location.hash = `#/staff/${sub}`;
-      handleHashRoute();
-      render();
-      await fakeDelay(50);
-      checkCurrentScreen(`Admin Staff:${sub}`);
-    }
-
-    // 5. Super-Admin Restrictions Enforcement
-    await API.switchTestUser('superadmin');
-    await syncStateFromApi();
-    const sa = me();
-    assert('Switched to Super-Admin role', sa && isSuperAdmin(sa));
-
-    const superViews = ['overview', 'groups', 'jobs', 'trainings', 'audit', 'users', 'roles', 'coins', 'me'];
-    for (const sub of superViews) {
-      window.location.hash = sub === 'me' ? '#/me' : `#/staff/${sub}`;
-      handleHashRoute();
-      render();
-      await fakeDelay(50);
-      checkCurrentScreen(`SuperAdmin:${sub}`);
-
-      assert(`Super-admin has no coin chip on [${sub}]`, !document.getElementById('topbar-coin-chip'));
-      assert(`Super-admin cannot see Enroll button on [${sub}]`, !document.getElementById('sticky-enroll-btn'));
-      assert(`Super-admin cannot see Post a Job button on [${sub}]`, !document.getElementById('post-job-btn'));
-      if (sub === 'me') {
-        assert('Super-admin Me view has no Wallet / Coin balance card', !document.getElementById('me-buy-coins-btn'));
-        assert('Super-admin Me view has no Drive folder button', !document.getElementById('me-nav-drive'));
-      }
-    }
-
-    // 6. Deep Link Direct Routing Check
-    window.location.hash = '#/trainings/t1';
-    handleHashRoute();
-    render();
-    await fakeDelay(80);
-    assert('Deep link #/trainings/t1 resolves to training description', selectedTrainingId === 't1' && document.querySelector('.training-detail-wrap') !== null);
-
-    window.location.hash = '#/trainings';
-    handleHashRoute();
-    render();
-    await fakeDelay(80);
-    assert('Deep link #/trainings resolves to trainings catalog', currentView === 'trainings' && document.querySelector('.trainings-grid') !== null);
-
-    // 7. Training Card "..." Menu & Actions Verification (Part 1)
-    await API.switchTestUser('user');
-    await syncStateFromApi();
-    window.location.hash = '#/trainings';
-    handleHashRoute();
-    render();
-    await fakeDelay(60);
-    assert('Normal user cannot see "..." menu button on training cards', document.querySelectorAll('.card-menu-btn').length === 0);
-
-    const userDupAttempt = await API.duplicateTraining('t1');
-    assert('Server refuses duplicateTraining for normal user', !userDupAttempt.ok && userDupAttempt.error.includes('Not allowed'));
-    const userHideAttempt = await API.toggleHideTraining('t1');
-    assert('Server refuses toggleHideTraining for normal user', !userHideAttempt.ok && userHideAttempt.error.includes('Not allowed'));
-
-    // Admin tests
-    await API.switchTestUser('admin');
-    await syncStateFromApi();
-    window.location.hash = '#/trainings';
-    handleHashRoute();
-    render();
-    await fakeDelay(60);
-    const adminMenuBtns = document.querySelectorAll('.card-menu-btn');
-    assert('Admin can see "..." menu button on training cards', adminMenuBtns.length > 0);
-    assert('Card menu button touch target is at least 44x44px', adminMenuBtns[0].offsetWidth >= 44 && adminMenuBtns[0].offsetHeight >= 44);
-
-    const dupRes = await API.duplicateTraining('t1');
-    assert('Admin can duplicate training to draft', dupRes.ok && dupRes.training.title.startsWith('Copy of ') && dupRes.training.status === 'draft');
-    assert('Duplicate training has 0 enrolments initially', dupRes.training.enrolledCount === 0);
-
-    const countRes = await API.getEnrolledCount('t1');
-    assert('getEnrolledCount returns number only, no learner names', countRes.ok && typeof countRes.count === 'number' && !countRes.learners && !countRes.names);
-
-    const hideRes = await API.toggleHideTraining('t1');
-    assert('Staff can toggle hide/unhide training', hideRes.ok && (hideRes.status === 'hidden' || hideRes.status === 'published'));
-
-    window.location.hash = '#/trainings/t1';
-    handleHashRoute();
-    render();
-    await fakeDelay(60);
-    const detailMenuBtn = document.getElementById('detail-training-menu-btn');
-    assert('Staff sees "..." menu at top of training description page', Boolean(detailMenuBtn));
-    if (detailMenuBtn) {
-      assert('Detail training menu button is at least 44x44px', detailMenuBtn.offsetWidth >= 44 && detailMenuBtn.offsetHeight >= 44);
-    }
-
-    // 8. Profile View Verification for All 3 Roles at route #/me/profile (Part 2)
-    // A. Normal User Profile
-    await API.switchTestUser('user');
-    await syncStateFromApi();
-    window.location.hash = '#/me/profile';
-    handleHashRoute();
-    render();
-    await fakeDelay(60);
-    assert('Route #/me/profile renders for User role', currentView === 'profile');
-    assert('User profile displays masked phone number (+91 98XXXXXX10 format)', document.body.innerText.includes('+91 98XXXXXX10'));
-    assert('User profile displays KYC status badge', Boolean(document.querySelector('.badge-kyc-status')));
-    assert('User profile has Buy coins button', Boolean(document.getElementById('profile-buy-coins-btn')));
-    assert('User profile has My Enrolments count display', document.body.innerText.includes('enrolled'));
-    assert('User profile has Danger Zone and Delete account button', Boolean(document.getElementById('profile-delete-acct-btn')));
-
-    // B. Admin Profile
-    await API.switchTestUser('admin');
-    await syncStateFromApi();
-    window.location.hash = '#/me/profile';
-    handleHashRoute();
-    render();
-    await fakeDelay(60);
-    assert('Route #/me/profile renders for Admin role', currentView === 'profile');
-    assert('Admin profile displays Admin role badge', Boolean(document.querySelector('.role-pill.admin')));
-    assert('Admin profile has Staff Moderation & Tools access entry', Boolean(document.getElementById('profile-staff-btn')));
-
-    // C. Super-Admin Profile
-    await API.switchTestUser('superadmin');
-    await syncStateFromApi();
-    window.location.hash = '#/me/profile';
-    handleHashRoute();
-    render();
-    await fakeDelay(60);
-    assert('Route #/me/profile renders for Super-Admin role', staffSubTab === 'profile');
-    assert('Super-admin profile has no wallet or coin balance card', !document.getElementById('profile-buy-coins-btn'));
-    assert('Super-admin profile has no KYC status badge or verify button', !document.getElementById('profile-verify-kyc-btn'));
-    assert('Super-admin profile displays staff verification explanation line', document.body.innerText.includes('Staff accounts are verified by the owner team.'));
-    assert('Super-admin profile has Super-admin role badge', Boolean(document.querySelector('.role-pill.superadmin')));
-    assert('Super-admin profile has Theme toggle and Sign out', Boolean(document.getElementById('profile-sa-theme-btn')) && Boolean(document.getElementById('profile-sa-signout-btn')));
-
-    // ═════════════════════════════════════════════════════════════════════════
-    // 9. RESPONSIVE ZERO-OVERFLOW & BOUNDS VERIFICATION (PART 1)
-    // ═════════════════════════════════════════════════════════════════════════
-    const bodyEl = document.body;
-    assert('Zero horizontal overflow on body (scrollWidth <= clientWidth + 2)', bodyEl.scrollWidth <= (window.innerWidth || document.documentElement.clientWidth) + 2);
-
-    // ═════════════════════════════════════════════════════════════════════════
-    // 10. REFERRAL PROGRAM SYSTEM VERIFICATION (PART 2)
-    // ═════════════════════════════════════════════════════════════════════════
-    // A. Validation
-    const validRef = API.validateReferralCode('HT0873');
-    assert('Valid referral code HT0873 validates correctly', validRef.ok && validRef.referrer.displayName === 'Demo User');
-
-    const invalidRef = API.validateReferralCode('INVALID99');
-    assert('Invalid referral code is rejected', !invalidRef.ok);
-
-    // B. Super-Admin Exclusion
-    const saRefStats = await API.getMyReferralStats('u_superadmin');
-    assert('Super-admin has no referral stats or code', !saRefStats.ok && saRefStats.error.includes('Super-admin'));
-
-    // C. User Referral Stats
-    const userRefStats = await API.getMyReferralStats('u1');
-    assert('User u1 has valid referral code HT0873', userRefStats.ok && userRefStats.code === 'HT0873');
-
-    // D. Self-referral rejection
-    const selfRefRes = await API.applyReferralCode('u1', 'HT0873');
-    assert('Self-referral is rejected by server', !selfRefRes.ok && selfRefRes.error.includes('own referral code'));
-
-    // E. Valid Referral Application Flow
-    const testUserRes = await API.switchTestUser('user');
-    const u2StatsBefore = await API.getMyReferralStats('u2');
-    const u1CoinsBefore = (await API.getWallet('u1')).coins;
-    
-    // Apply code HT4421 (u2) to u1
-    const applyRes = await API.applyReferralCode('u1', 'HT4421');
-    assert('Valid referral code applied successfully', applyRes.ok);
-    assert('New user received +50 bonus coins', applyRes.newUserCoins === u1CoinsBefore + 50);
-
-    const u2StatsAfter = await API.getMyReferralStats('u2');
-    assert('Referrer referral count incremented', u2StatsAfter.referralCount === (u2StatsBefore.referralCount || 0) + 1);
-
-    // F. Re-apply rejection
-    const repeatApply = await API.applyReferralCode('u1', 'HT0210');
-    assert('Cannot apply referral code twice to same user', !repeatApply.ok && repeatApply.error.includes('already used'));
-
-    // ═════════════════════════════════════════════════════════════════════════
-    // 11. REPORT SYSTEM VERIFICATION (PART 3)
-    // ═════════════════════════════════════════════════════════════════════════
-    // A. Normal user cannot view reports
-    await API.switchTestUser('user');
-    const userReportsRes = await API.getReports();
-    assert('Normal user access denied for getReports', !userReportsRes.ok && userReportsRes.error.includes('staff privileges'));
-
-    // B. Submit Chat Report
-    const chatReportRes = await API.submitReport({
-      targetType: 'chat',
-      jobId: 'j1',
-      applicationId: 'a1',
-      reportedUserId: 'u2',
-      category: 'Spam or unwanted advertising',
-      details: 'Sending unwanted repeated messages',
-      muteThread: true
-    });
-    assert('Chat report submitted successfully', chatReportRes.ok && chatReportRes.report.status === 'open');
-    assert('Chat report captured snapshot', chatReportRes.report.chatSnapshot !== null);
-
-    // C. Submit Job Report
-    const jobReportRes = await API.submitReport({
-      targetType: 'job',
-      targetId: 'j2',
-      jobId: 'j2',
-      reportedUserId: 'u2',
-      category: 'Misleading job description',
-      details: 'Job title does not match duties'
-    });
-    assert('Job report submitted successfully', jobReportRes.ok && jobReportRes.report.status === 'open');
-
-    // D. Staff can retrieve reports
-    await API.switchTestUser('admin');
-    const staffReportsRes = await API.getReports();
-    assert('Staff can retrieve all reports', staffReportsRes.ok && staffReportsRes.reports.length >= 2);
-
-    // E. Staff resolves report
-    const reportToResolve = chatReportRes.report.id;
-    const resolveRes = await API.resolveReport(reportToResolve, {
-      resolution: 'resolved',
-      note: 'Investigated and user warned'
-    });
-    assert('Staff can resolve report with note', resolveRes.ok && resolveRes.report.status === 'resolved');
-
-    // F. Audit log contains report action
-    const auditRes = await API.getAuditLog();
-    const hasReportAudit = auditRes.ok && auditRes.log.some(l => l.action.startsWith('report_'));
-    assert('Report actions logged to Audit log', hasReportAudit);
-
-  } catch(err) {
-    console.error('Test execution exception:', err);
-    assert('Self-test suite ran without runtime exception', false, err.message);
-  }
-
-  // Summary
-  const passed = results.filter(r => r.pass).length;
-  const total = results.length;
-  const allPassed = passed === total;
-
-  console.log('\n======================================================');
-  console.log(`%cHIRETEST RESULTS: ${passed}/${total} PASSED ${allPassed ? '✅' : '❌'}`, `font-size:14px; font-weight:bold; color:${allPassed ? '#16A34A' : '#EF4444'}`);
-  console.table(results);
-  console.log('======================================================\n');
-
-  return { pass: allPassed, passed, total, results };
-};

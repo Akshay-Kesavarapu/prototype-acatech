@@ -1,0 +1,1205 @@
+/* ═══════════════════════════════════════════════════════════════════════════════
+   auth.js — everything about signing in, registering and signing out.
+
+   Loaded by index.html AFTER app.js. It is a classic script (not a module), so it
+   shares globals with app.js. app.js only needs to know these entry points:
+     renderAuth(app)     draws the auth pages (called when nobody is signed in)
+     doSignOut()         signs the user out
+   and these helpers used by the profile / staff screens:
+     getFirebaseAuthModules(), friendlyFirebaseAuthError(error)
+
+   Registration is TWO pages:
+     Page 1 "Account"  : name, email, password, confirm password
+     Page 2 "Profile"  : mobile, Aadhaar doorway (coming soon), resume, referral code
+   "Continue with Google" skips page 1 and lands straight on page 2.
+
+   Things this file uses from app.js: STATE, ICONS, escHtml, toast, uid, me, render,
+   saveState, saveSelf, saveView, resetDemo, isSuperAdmin, navigateTo, showMsg,
+   setLoading, formatting constants (COIN_NEW_USER, UPLOAD_MAX_BYTES) and the view
+   variables (currentUserId, currentView, staffSubTab, selectedTrainingId).
+   ═══════════════════════════════════════════════════════════════════════════════ */
+
+
+/* ───────────────────────── Validators (auth only) ───────────────────────── */
+
+function normalizeIndianPhone(input) {
+  if (!input) return '';
+  let cleaned = String(input).replace(/[\s\-\(\)]/g, '');
+  if (cleaned.startsWith('+91')) cleaned = cleaned.slice(3);
+  else if (cleaned.startsWith('91') && cleaned.length === 12) cleaned = cleaned.slice(2);
+  return cleaned;
+}
+
+function isValidIndianPhone(phone) {
+  return /^[6-9]\d{9}$/.test(normalizeIndianPhone(phone));
+}
+
+function validatePhone(phone) {
+  return isValidIndianPhone(phone);
+}
+
+function validateEmail(e) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+}
+
+function evaluatePassword(p) {
+  const str = p || '';
+  const len = str.length >= 8;
+  const letter = /[a-zA-Z]/.test(str);
+  const number = /[0-9]/.test(str);
+  const special = /[^a-zA-Z0-9]/.test(str);
+
+  let score = 0;
+  if (len) score++;
+  if (letter) score++;
+  if (number) score++;
+  if (str.length >= 10 || (score === 3 && special)) score++;
+
+  let label = 'none';
+  if (str.length === 0) label = 'none';
+  else if (score <= 1) label = 'weak';
+  else if (score <= 2) label = 'okay';
+  else label = 'strong';
+
+  return { len, letter, number, score, label };
+}
+
+function validatePassword(p) {
+  return {
+    len: p.length >= 8,
+    letter: /[a-zA-Z]/.test(p),
+    number: /[0-9]/.test(p)
+  };
+}
+
+function isAllowedResume(file) {
+  return /\.(pdf|jpe?g|png|docx?)$/i.test(file?.name || '');
+}
+
+function formatFileSize(bytes) {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+
+/* ───────────────────────── Firebase helpers ───────────────────────── */
+
+let firebaseGoogleUser = null;
+let firebaseAuthReadyPromise = null;
+
+async function getFirebaseAuthModules() {
+  if (!firebaseAuthReadyPromise) {
+    firebaseAuthReadyPromise = Promise.all([
+      import('./firebase.js'),
+      import('https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js')
+    ]).then(([config, api]) => ({ ...config, ...api }));
+  }
+  return firebaseAuthReadyPromise;
+}
+
+function friendlyFirebaseAuthError(error) {
+  const messages = {
+    'auth/invalid-email': 'Please enter a valid email address.',
+    'auth/invalid-credential': 'Incorrect email or password.',
+    'auth/user-not-found': 'No account found for this email.',
+    'auth/wrong-password': 'Incorrect email or password.',
+    'auth/email-already-in-use': 'This email already has an account. Try signing in instead.',
+    'auth/weak-password': 'Choose a stronger password.',
+    'auth/popup-closed-by-user': 'Google sign-in was cancelled.',
+    'auth/cancelled-popup-request': 'Google sign-in was cancelled.',
+    'auth/popup-blocked': 'Allow popups and try again.',
+    'auth/unauthorized-domain':
+      'Add this website domain in Firebase Authentication settings.',
+    'auth/network-request-failed':
+      'Check your internet connection and try again.',
+    'auth/too-many-requests':
+      'Too many attempts. Please wait and try again.'
+  };
+  return messages[error?.code] ||
+    error?.message ||
+    'Authentication failed. Please try again.';
+}
+
+function findFirebaseProfile(firebaseUser) {
+  if (!firebaseUser?.uid) return null;
+  return (STATE.users || []).find(user => user.id === firebaseUser.uid) || null;
+}
+
+function ensureFirebaseProfile(firebaseUser, details = {}) {
+  if (!firebaseUser?.uid) {
+    throw new Error('Firebase returned an invalid user.');
+  }
+  if (!STATE.users) STATE.users = [];
+
+  let user = findFirebaseProfile(firebaseUser);
+
+  if (!user) {
+    user = {
+      id: firebaseUser.uid,
+      handle: 'user-' + Math.floor(1000 + Math.random() * 9000),
+      displayName:
+        details.name ||
+        firebaseUser.displayName ||
+        (firebaseUser.email || 'New user').split('@')[0],
+      email: (firebaseUser.email || '').toLowerCase(),
+      authProvider: firebaseUser.providerData?.some(
+        provider => provider.providerId === 'google.com'
+      ) ? 'firebase-google' : 'firebase-password',
+      phone: details.phone || firebaseUser.phoneNumber || '',
+      coins: COIN_NEW_USER,
+      verified: !!firebaseUser.emailVerified,
+      kycVerified: false,
+      role: 'user',
+      photo: firebaseUser.photoURL || details.photo || null,
+      createdAt: Date.now()
+    };
+
+    STATE.users.push(user);
+    if (!STATE.ledger) STATE.ledger = [];
+  } else {
+    user.email = (firebaseUser.email || user.email || '').toLowerCase();
+    user.displayName =
+      details.name || firebaseUser.displayName || user.displayName;
+    if (details.phone) user.phone = details.phone;
+    if (firebaseUser.photoURL || details.photo) {
+      user.photo = firebaseUser.photoURL || details.photo;
+    }
+    user.verified = !!firebaseUser.emailVerified || user.verified;
+  }
+
+  saveState();
+  return { user };
+}
+
+/**
+ * Sync the UI profile role from trusted Firebase custom claims.
+ * This controls the UI only; backend/database rules must enforce access.
+ */
+async function syncFirebaseRole(firebaseUser, profile) {
+  const { getIdTokenResult } = await getFirebaseAuthModules();
+
+  // Force-refresh the token so newly assigned claims are fetched.
+  const tokenResult = await getIdTokenResult(firebaseUser, true);
+  const claimRole = tokenResult.claims.role;
+
+  const allowedRoles = ['user', 'admin', 'super-admin'];
+  profile.role = allowedRoles.includes(claimRole) ? claimRole : 'user';
+
+  saveState();
+  return profile;
+}
+
+
+/* ───────────────────────── Auth state ───────────────────────── */
+
+let authScreen = 'signin'; // 'signin' | 'signup' (page 1) | 'signup2' (page 2) | 'verify_email' | 'forgot'
+let signupMethod = 'email'; // 'email' | 'google'  (which door the person came through)
+let signupDraft = { name: '', email: '', pass: '' }; // page-1 answers, kept in memory only
+let googleSignupProfile = null;
+let prefillSignInEmail = '';
+let pendingVerificationEmail = '';
+let signupResumeFile = null;
+let verifyResendTimer = null;
+let verifyResendSeconds = 0;
+let authFlowBusy = false; // true while a sign-in / registration is mid-way
+
+function resetSignupState() {
+  signupMethod = 'email';
+  signupDraft = { name: '', email: '', pass: '' };
+  googleSignupProfile = null;
+  signupResumeFile = null;
+}
+
+/* Keep the user signed in after a page reload. Skipped while a registration or
+   sign-in is mid-way, so the person is never pushed into the app before
+   finishing page 2 or the verify-email step. */
+(async function restoreFirebaseSession() {
+  try {
+    const { auth, onAuthStateChanged } = await getFirebaseAuthModules();
+
+    onAuthStateChanged(auth, async firebaseUser => {
+      if (!firebaseUser) return;
+      if (authFlowBusy || authScreen === 'signup2' || authScreen === 'verify_email') return;
+
+      try {
+        const { user } = ensureFirebaseProfile(firebaseUser);
+        const previousRole = user.role;
+        await syncFirebaseRole(firebaseUser, user);
+
+        if (currentUserId !== user.id || previousRole !== user.role) {
+          currentUserId = user.id;
+          saveSelf();
+          render();
+        }
+      } catch (error) {
+        console.error('Could not restore Firebase user:', error);
+      }
+    });
+  } catch (error) {
+    console.error('Firebase initialization failed:', error);
+  }
+})();
+
+
+/* ───────────────────────── Small UI helpers ───────────────────────── */
+
+function shakeSheet() {
+  const sheet = document.getElementById('signup-sheet');
+  if (!sheet) return;
+  sheet.classList.remove('sheet-shake');
+  void sheet.offsetWidth; // restart the animation
+  sheet.classList.add('sheet-shake');
+}
+
+/* Show an error on a registration page and shake the card. */
+function signupFail(text) {
+  showMsg('auth-msg', escHtml(text));
+  shakeSheet();
+}
+
+function startResendTimer() {
+  if (verifyResendTimer) clearInterval(verifyResendTimer);
+  verifyResendSeconds = 30;
+  verifyResendTimer = setInterval(() => {
+    verifyResendSeconds--;
+    const btn = document.getElementById('inbox-resend-btn');
+    if (btn) {
+      if (verifyResendSeconds > 0) {
+        btn.disabled = true;
+        btn.textContent = `Resend email (${verifyResendSeconds}s)`;
+      } else {
+        btn.disabled = false;
+        btn.textContent = 'Resend verification email';
+      }
+    }
+    if (verifyResendSeconds <= 0) {
+      clearInterval(verifyResendTimer);
+      verifyResendTimer = null;
+    }
+  }, 1000);
+}
+
+
+/* ───────────────────────── Rendering ───────────────────────── */
+
+function renderAuth(app) {
+  app.innerHTML = `<div class="auth-overlay" id="auth-overlay"></div>`;
+  renderAuthScreen();
+}
+
+function renderAuthScreen() {
+  const overlay = document.getElementById('auth-overlay');
+  if (!overlay) return;
+
+  // Page 2 of the email path needs the page-1 answers; if they are gone
+  // (e.g. the page was reloaded) go back to page 1.
+  if (authScreen === 'signup2' && signupMethod === 'email' && !signupDraft.email) {
+    authScreen = 'signup';
+  }
+  if (authScreen === 'signup2' && signupMethod === 'google' && !googleSignupProfile) {
+    authScreen = 'signup';
+    signupMethod = 'email';
+  }
+
+  if (authScreen === 'signin')            overlay.innerHTML = signInHTML();
+  else if (authScreen === 'signup')       overlay.innerHTML = signUpStep1HTML();
+  else if (authScreen === 'signup2')      overlay.innerHTML = signUpStep2HTML();
+  else if (authScreen === 'verify_email') overlay.innerHTML = verifyEmailHTML();
+  else if (authScreen === 'forgot')       overlay.innerHTML = forgotHTML();
+  attachAuthEvents();
+}
+
+function signInHTML() {
+  const emailValue = prefillSignInEmail || '';
+  prefillSignInEmail = ''; // use once
+  return `<div class="auth-card">
+    <div class="auth-title">HireTrainers</div>
+    <div class="auth-sub">Welcome back! Sign in to continue.</div>
+    <div id="auth-msg"></div>
+    <div class="auth-field">
+      <label class="auth-label" for="si-email">Email</label>
+      <input class="input" type="email" id="si-email" value="${escHtml(emailValue)}" placeholder="you@example.com" autocomplete="email">
+    </div>
+    <div class="auth-field">
+      <label class="auth-label" for="si-pass">Password</label>
+      <div class="auth-input-wrap">
+        <input class="input" type="password" id="si-pass" placeholder="••••••••" autocomplete="current-password">
+        <button class="auth-toggle" id="si-toggle" type="button" aria-label="Show or hide password">${ICONS.eye}</button>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;margin-bottom:14px">
+      <a href="#" id="go-forgot" style="font-size:12px">Forgot password?</a>
+    </div>
+    <button class="btn btn-primary w-full" id="si-btn">Sign in</button>
+    <div class="auth-divider">or</div>
+    <button class="door-google-btn" id="si-google-btn" type="button" style="border: 1px solid var(--border); box-shadow: none;">
+      ${ICONS.google}
+      <span>Continue with Google</span>
+    </button>
+
+    <div class="auth-footer">Don't have an account? <a href="#" id="go-signup">Sign up</a></div>
+  </div>`;
+}
+
+/* "Step 1 of 2 — Step 2 of 2" indicator */
+function signupStepperHTML(step) {
+  return `<div class="signup-steps" role="img" aria-label="Step ${step} of 2">
+    <div class="signup-step ${step === 1 ? 'active' : 'done'}">
+      <span class="signup-step-dot">${step === 1 ? '1' : ICONS.check}</span>
+      <span class="signup-step-label">Account</span>
+    </div>
+    <div class="signup-step-line ${step === 2 ? 'done' : ''}"></div>
+    <div class="signup-step ${step === 2 ? 'active' : ''}">
+      <span class="signup-step-dot">2</span>
+      <span class="signup-step-label">Profile</span>
+    </div>
+  </div>`;
+}
+
+/* PAGE 1 — name, email, password, confirm password */
+function signUpStep1HTML() {
+  return `<div class="signup-shell">
+    <div class="signup-hero">
+      <div class="signup-hero-badge">HIRETRAINERS</div>
+      <h1 class="signup-hero-title">Where trainers find their next match</h1>
+      <p class="signup-hero-sub">Create your account to discover roles and connect directly.</p>
+    </div>
+
+    <div class="signup-sheet" id="signup-sheet">
+      ${signupStepperHTML(1)}
+
+      <button class="door-google-btn stagger-1" id="door-google-btn" type="button">
+        ${ICONS.google}
+        <span>Continue with Google</span>
+      </button>
+
+      <div class="door-divider stagger-2">
+        <span>or sign up with email</span>
+      </div>
+
+      <div id="auth-msg"></div>
+
+      <form id="signup-form" onsubmit="return false;" novalidate>
+        <div class="auth-field stagger-3">
+          <label class="auth-label" for="su-name">Full name <span class="field-required">*</span></label>
+          <input class="input signup-input" type="text" id="su-name" value="${escHtml(signupDraft.name)}" placeholder="e.g. Priya Sharma" autocomplete="name" required>
+        </div>
+
+        <div class="auth-field stagger-3">
+          <label class="auth-label" for="su-email">Email / Gmail <span class="field-required">*</span></label>
+          <input class="input signup-input" type="email" id="su-email" value="${escHtml(signupDraft.email)}" placeholder="priya@example.com" autocomplete="email" required>
+        </div>
+
+        <div class="auth-field stagger-4">
+          <label class="auth-label" for="su-pass">Create password <span class="field-required">*</span></label>
+          <div class="auth-input-wrap">
+            <input class="input signup-input" type="password" id="su-pass" value="${escHtml(signupDraft.pass)}" placeholder="At least 8 characters" autocomplete="new-password" required>
+            <button class="auth-toggle" id="su-toggle" type="button" aria-label="Show or hide password">${ICONS.eye}</button>
+          </div>
+
+          <div class="pw-meter-bars" id="pw-meter-bars" style="margin-top:8px;">
+            <div class="pw-bar" id="pw-bar-1"></div>
+            <div class="pw-bar" id="pw-bar-2"></div>
+            <div class="pw-bar" id="pw-bar-3"></div>
+            <span class="pw-meter-label" id="pw-meter-label"></span>
+          </div>
+
+          <div class="pw-checklist">
+            <div class="pw-check-item" id="chk-len">${ICONS.x} <span>At least 8 characters</span></div>
+            <div class="pw-check-item" id="chk-letter">${ICONS.x} <span>Contains a letter</span></div>
+            <div class="pw-check-item" id="chk-number">${ICONS.x} <span>Contains a number</span></div>
+          </div>
+        </div>
+
+        <div class="auth-field stagger-4">
+          <label class="auth-label" for="su-confirm">Confirm password <span class="field-required">*</span></label>
+          <div class="auth-input-wrap">
+            <input class="input signup-input" type="password" id="su-confirm" value="${escHtml(signupDraft.pass)}" placeholder="Type the password again" autocomplete="new-password" required>
+            <button class="auth-toggle" id="su-toggle2" type="button" aria-label="Show or hide password">${ICONS.eye}</button>
+          </div>
+          <div class="pw-match" id="su-match" aria-live="polite"></div>
+        </div>
+
+        <button class="btn btn-primary w-full stagger-5" id="su-next-btn" type="button" style="margin-top:18px;">Continue</button>
+      </form>
+
+      <div class="signup-footer-signin">
+        Already have an account? <a href="#" id="go-signin-link">Sign in</a>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* PAGE 2 — mobile, verification (Aadhaar doorway), resume, referral.
+   The email path and the Google path share this page. */
+function signUpStep2HTML() {
+  const isGoogle = signupMethod === 'google';
+  const name  = isGoogle ? (googleSignupProfile?.name || '')  : signupDraft.name;
+  const email = isGoogle ? (googleSignupProfile?.email || '') : signupDraft.email;
+  const photo = isGoogle ? (googleSignupProfile?.photo || '') : '';
+  const initial = escHtml((name || email || '?').trim().charAt(0).toUpperCase());
+
+  const avatar = photo
+    ? `<img class="google-avatar-img" src="${escHtml(photo)}" alt="" referrerpolicy="no-referrer">`
+    : `<div class="signup-avatar">${initial}</div>`;
+
+  const who = `<div class="signup-who">
+      ${avatar}
+      <div class="google-profile-meta">
+        <div class="google-profile-name">${escHtml(name)}</div>
+        <div class="google-profile-email">${escHtml(email)}${isGoogle ? ' <span class="google-badge-connected">Google connected</span>' : ''}</div>
+      </div>
+      ${isGoogle ? '' : '<a href="#" class="signup-who-edit" id="s2-edit-link">Edit</a>'}
+    </div>`;
+
+  return `<div class="signup-shell">
+    <div class="signup-hero">
+      <div class="signup-hero-badge">HIRETRAINERS</div>
+      <h1 class="signup-hero-title">${isGoogle ? 'Almost there!' : 'One more step'}</h1>
+      <p class="signup-hero-sub">${isGoogle ? 'Your Google account is connected. Add a few details to finish.' : 'Add a few details to finish your account.'}</p>
+    </div>
+
+    <div class="signup-sheet" id="signup-sheet">
+      ${signupStepperHTML(2)}
+      ${who}
+
+      <div id="auth-msg"></div>
+
+      <form id="s2-form" onsubmit="return false;" novalidate>
+        <div class="auth-field">
+          <label class="auth-label" for="s2-phone">Mobile number <span class="field-required">*</span></label>
+          <input class="input signup-input" type="tel" id="s2-phone" placeholder="+91 98765 43210" autocomplete="tel" inputmode="tel" required>
+          <div class="reassurance-row">
+            ${ICONS.shield}
+            <span>Only you see your phone number. Other users never do.</span>
+          </div>
+        </div>
+
+        <div class="auth-field">
+          <label class="auth-label">Identity verification <span class="optional-tag">Optional</span></label>
+          <button type="button" class="aadhaar-btn" disabled>
+            <div class="aadhaar-btn-title">
+              <span>Verify with Aadhaar</span>
+              <span class="aadhaar-pill">Coming soon</span>
+            </div>
+            <div class="aadhaar-btn-sub">Aadhaar verification will be powered securely by DigiLocker. You will never need to enter your Aadhaar number here.</div>
+          </button>
+        </div>
+
+        <div class="auth-field">
+          <label class="auth-label">Resume / CV <span class="optional-tag">Optional</span></label>
+          <div class="resume-drop-area" id="s2-dropzone">
+            <input type="file" id="s2-resume-input" class="sr-only" accept=".pdf,.doc,.docx">
+            <div id="s2-dropzone-empty" style="${signupResumeFile ? 'display:none;' : ''}">
+              <div class="resume-drop-icon">${ICONS.paperclip}</div>
+              <div class="resume-drop-title">Drop your resume here or <span class="resume-browse-link">browse</span></div>
+              <div class="resume-drop-hint">PDF, DOC or DOCX, up to 10 MB</div>
+            </div>
+            <div id="s2-dropzone-filled" style="${signupResumeFile ? 'display:flex;' : 'display:none;'} align-items:center; justify-content:center; width:100%;">
+              <div class="resume-file-chip">
+                ${ICONS.paperclip}
+                <span class="resume-file-name" id="s2-file-name">${signupResumeFile ? escHtml(signupResumeFile.name) : ''}</span>
+                <span class="resume-file-size" id="s2-file-size">${signupResumeFile ? formatFileSize(signupResumeFile.size) : ''}</span>
+                <button type="button" class="resume-remove-btn" id="s2-file-remove" aria-label="Remove resume">✕</button>
+              </div>
+            </div>
+          </div>
+          <div style="font-size:11px; color:var(--muted); margin-top:6px; display:flex; align-items:center; gap:4px;">
+            ${ICONS.check} Saved to your Drive after sign-up
+          </div>
+        </div>
+
+        <div class="auth-field">
+          <label class="auth-label" for="s2-refcode">Referral code <span class="optional-tag">Optional</span></label>
+          <input class="input signup-input" type="text" id="s2-refcode" placeholder="Enter referral code" maxlength="10" autocomplete="off" style="text-transform:uppercase;">
+          <div id="s2-refcode-msg" style="display:none; font-size:12px; margin-top:4px;"></div>
+        </div>
+
+        <button class="btn btn-green w-full" id="s2-finish-btn" type="button" style="margin-top:18px;">${isGoogle ? 'Finish' : 'Create account'}</button>
+      </form>
+
+      <div class="signup-legal">
+        By creating an account, you agree to HireTrainers'<br>
+        <a href="#" onclick="return false;">Terms of Service</a> and <a href="#" onclick="return false;">Privacy Policy</a>.
+      </div>
+
+      <div class="signup-footer-signin">
+        ${isGoogle
+          ? '<a href="#" id="s2-cancel-link" style="color:var(--muted); font-weight:normal;">Cancel and use a different account</a>'
+          : '<a href="#" id="s2-back-link" style="color:var(--muted); font-weight:normal;">← Back to step 1</a>'}
+      </div>
+    </div>
+  </div>`;
+}
+
+function verifyEmailHTML() {
+  return `<div class="signup-shell" style="justify-content:center;">
+    <div class="inbox-card">
+      <div class="inbox-icon-wrap">
+        ${ICONS.mail}
+      </div>
+      <h2 class="inbox-title">Check your inbox</h2>
+      <p class="inbox-sub">
+        We sent a verification link to<br>
+        <strong>${escHtml(pendingVerificationEmail || 'your email')}</strong>
+      </p>
+
+      <div class="inbox-actions">
+        <a href="https://mail.google.com" target="_blank" rel="noopener noreferrer" class="btn btn-green w-full" style="text-decoration:none; display:flex; align-items:center; justify-content:center; gap:8px;">
+          ${ICONS.google}
+          <span>Open Gmail</span>
+        </a>
+
+        <button type="button" class="btn btn-ghost w-full" id="inbox-resend-btn" ${verifyResendSeconds > 0 ? 'disabled' : ''}>
+          ${verifyResendSeconds > 0 ? `Resend email (${verifyResendSeconds}s)` : 'Resend verification email'}
+        </button>
+
+        <button type="button" class="btn btn-primary w-full" id="inbox-continue-btn" style="margin-top:6px;">
+          Continue to Groups
+        </button>
+      </div>
+
+      <div class="inbox-cooldown-text">
+        Browsing is free. You can explore opportunities right away while your email is being verified.
+      </div>
+    </div>
+  </div>`;
+}
+
+function forgotHTML() {
+  return `<div class="auth-card">
+    <div class="auth-title">Forgot password</div>
+    <div class="auth-sub">We'll send a reset link to your email address.</div>
+    <div id="auth-msg"></div>
+    <div class="auth-field">
+      <label class="auth-label" for="fp-email">Email</label>
+      <input class="input" type="email" id="fp-email" placeholder="you@example.com" autocomplete="email">
+    </div>
+    <button class="btn btn-primary w-full" id="fp-btn">Send reset link</button>
+    <div class="auth-footer"><a href="#" id="go-signin2">Back to sign in</a></div>
+  </div>`;
+}
+
+
+/* ───────────────────────── Live password feedback ───────────────────────── */
+
+function updatePasswordStrengthUI(val) {
+  const res = evaluatePassword(val);
+  const bar1 = document.getElementById('pw-bar-1');
+  const bar2 = document.getElementById('pw-bar-2');
+  const bar3 = document.getElementById('pw-bar-3');
+  const lbl = document.getElementById('pw-meter-label');
+
+  if (bar1 && bar2 && bar3 && lbl) {
+    bar1.className = 'pw-bar';
+    bar2.className = 'pw-bar';
+    bar3.className = 'pw-bar';
+
+    if (res.label === 'weak') {
+      bar1.classList.add('weak');
+      lbl.textContent = 'Weak';
+      lbl.style.color = '#EF4444';
+    } else if (res.label === 'okay') {
+      bar1.classList.add('okay');
+      bar2.classList.add('okay');
+      lbl.textContent = 'Okay';
+      lbl.style.color = '#F59E0B';
+    } else if (res.label === 'strong') {
+      bar1.classList.add('strong');
+      bar2.classList.add('strong');
+      bar3.classList.add('strong');
+      lbl.textContent = 'Strong';
+      lbl.style.color = '#10B981';
+    } else {
+      lbl.textContent = '';
+    }
+  }
+
+  const updateItem = (id, ok) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.className = 'pw-check-item' + (ok ? ' ok' : '');
+    const span = el.querySelector('span');
+    const text = span ? span.textContent : el.textContent;
+    el.innerHTML = (ok ? ICONS.check : ICONS.x) + ` <span>${text}</span>`;
+  };
+
+  updateItem('chk-len', res.len);
+  updateItem('chk-letter', res.letter);
+  updateItem('chk-number', res.number);
+}
+
+/* "Passwords match" / "Passwords do not match" under the confirm box */
+function updatePasswordMatchUI() {
+  const pass = document.getElementById('su-pass')?.value || '';
+  const confirm = document.getElementById('su-confirm')?.value || '';
+  const el = document.getElementById('su-match');
+  const input = document.getElementById('su-confirm');
+  if (!el) return;
+
+  if (!confirm) {
+    el.className = 'pw-match';
+    el.innerHTML = '';
+    input?.classList.remove('input-ok', 'input-bad');
+    return;
+  }
+  const same = pass === confirm;
+  el.className = 'pw-match ' + (same ? 'ok' : 'bad');
+  el.innerHTML = (same ? ICONS.check : ICONS.x) + `<span>${same ? 'Passwords match' : 'Passwords do not match'}</span>`;
+  input?.classList.toggle('input-ok', same);
+  input?.classList.toggle('input-bad', !same);
+}
+
+
+/* ───────────────────────── Resume dropzone ───────────────────────── */
+
+function setupResumeDropzone(prefix) {
+  const dropArea = document.getElementById(`${prefix}-dropzone`);
+  const fileInput = document.getElementById(`${prefix}-resume-input`);
+  const removeBtn = document.getElementById(`${prefix}-file-remove`);
+  const emptyWrap = document.getElementById(`${prefix}-dropzone-empty`);
+  const filledWrap = document.getElementById(`${prefix}-dropzone-filled`);
+  const nameEl = document.getElementById(`${prefix}-file-name`);
+  const sizeEl = document.getElementById(`${prefix}-file-size`);
+
+  if (!dropArea || !fileInput) return;
+
+  const handleFile = file => {
+    if (!file) return;
+    if (file.size > UPLOAD_MAX_BYTES) {
+      toast('File size exceeds the 10 MB limit', 'error');
+      return;
+    }
+    const ext = '.' + file.name.split('.').pop().toLowerCase();
+    if (!['.pdf', '.doc', '.docx'].includes(ext)) {
+      toast('Please upload a PDF, DOC, or DOCX document', 'error');
+      return;
+    }
+    signupResumeFile = { name: file.name, size: file.size, type: file.type };
+    if (nameEl) nameEl.textContent = file.name;
+    if (sizeEl) sizeEl.textContent = formatFileSize(file.size);
+    if (emptyWrap) emptyWrap.style.display = 'none';
+    if (filledWrap) filledWrap.style.display = 'flex';
+    toast(`Attached ${file.name}`, 'info');
+  };
+
+  dropArea.addEventListener('click', e => {
+    if (e.target.closest('.resume-remove-btn')) return;
+    fileInput.click();
+  });
+
+  fileInput.addEventListener('change', e => {
+    const file = e.target.files?.[0];
+    if (file) handleFile(file);
+  });
+
+  dropArea.addEventListener('dragover', e => {
+    e.preventDefault();
+    dropArea.classList.add('dragover');
+  });
+
+  dropArea.addEventListener('dragleave', e => {
+    e.preventDefault();
+    dropArea.classList.remove('dragover');
+  });
+
+  dropArea.addEventListener('drop', e => {
+    e.preventDefault();
+    dropArea.classList.remove('dragover');
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleFile(file);
+  });
+
+  removeBtn?.addEventListener('click', e => {
+    e.stopPropagation();
+    signupResumeFile = null;
+    fileInput.value = '';
+    if (emptyWrap) emptyWrap.style.display = 'block';
+    if (filledWrap) filledWrap.style.display = 'none';
+  });
+}
+
+/* Referral code: auto-fill from ?ref= in the link, and check it live. */
+function initReferralInput(inputId, msgId) {
+  const inp = document.getElementById(inputId);
+  const msg = document.getElementById(msgId);
+  if (!inp) return;
+  try {
+    const hashMatch = (window.location.hash || '').match(/[?&]ref=([A-Za-z0-9_-]+)/i);
+    const searchMatch = (window.location.search || '').match(/[?&]ref=([A-Za-z0-9_-]+)/i);
+    const urlRef = hashMatch ? hashMatch[1] : (searchMatch ? searchMatch[1] : '');
+    if (urlRef && !inp.value) inp.value = urlRef.toUpperCase();
+  } catch (e) {}
+
+  const checkCode = () => {
+    inp.value = inp.value.toUpperCase();
+    const code = inp.value.trim();
+    if (!code) {
+      if (msg) msg.style.display = 'none';
+      return;
+    }
+    if (window.API && typeof API.validateReferralCode === 'function') {
+      const check = API.validateReferralCode(code);
+      if (msg) {
+        msg.style.display = 'block';
+        if (check.ok) {
+          msg.style.color = '#16A34A';
+          msg.textContent = 'Valid referral from ' + check.referrer.displayName;
+        } else {
+          msg.style.color = '#EF4444';
+          msg.textContent = check.error || 'Invalid referral code';
+        }
+      }
+    }
+  };
+  inp.addEventListener('input', checkCode);
+  if (inp.value) checkCode();
+}
+
+
+/* ───────────────────────── Event wiring ───────────────────────── */
+
+function attachAuthEvents() {
+  const bindEye = (btnId, inputId) => {
+    document.getElementById(btnId)?.addEventListener('click', () => {
+      const inp = document.getElementById(inputId);
+      if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
+    });
+  };
+  bindEye('si-toggle', 'si-pass');
+  bindEye('su-toggle', 'su-pass');
+  bindEye('su-toggle2', 'su-confirm');
+
+  // Move between screens
+  document.getElementById('go-signup')?.addEventListener('click', e => {
+    e.preventDefault();
+    resetSignupState();
+    authScreen = 'signup';
+    renderAuthScreen();
+  });
+
+  const returnToSignIn = e => {
+    e.preventDefault();
+    resetSignupState();
+    authScreen = 'signin';
+    renderAuthScreen();
+  };
+  document.getElementById('go-signin-link')?.addEventListener('click', returnToSignIn);
+  document.getElementById('go-signin2')?.addEventListener('click', returnToSignIn);
+
+  document.getElementById('go-forgot')?.addEventListener('click', e => {
+    e.preventDefault();
+    authScreen = 'forgot';
+    renderAuthScreen();
+  });
+
+  // Page 2 → back to page 1 (email path)
+  const backToStep1 = e => {
+    e.preventDefault();
+    authScreen = 'signup';
+    renderAuthScreen();
+  };
+  document.getElementById('s2-back-link')?.addEventListener('click', backToStep1);
+  document.getElementById('s2-edit-link')?.addEventListener('click', backToStep1);
+  document.getElementById('s2-cancel-link')?.addEventListener('click', cancelGoogleSignup);
+
+
+  // Google door (sign-in page and register page 1)
+  document.getElementById('si-google-btn')?.addEventListener('click', handleGoogleDoor);
+  document.getElementById('door-google-btn')?.addEventListener('click', handleGoogleDoor);
+
+  // Page 1: live password meter + match check
+  const passInput = document.getElementById('su-pass');
+  if (passInput) {
+    updatePasswordStrengthUI(passInput.value);
+    updatePasswordMatchUI();
+    passInput.addEventListener('input', e => {
+      updatePasswordStrengthUI(e.target.value);
+      updatePasswordMatchUI();
+    });
+  }
+  document.getElementById('su-confirm')?.addEventListener('input', updatePasswordMatchUI);
+  // Clear an old error banner as soon as the person edits a field
+  document.getElementById('signup-form')?.addEventListener('input', () => {
+    const m = document.getElementById('auth-msg'); if (m) m.innerHTML = '';
+  });
+  document.getElementById('s2-form')?.addEventListener('input', () => {
+    const m = document.getElementById('auth-msg'); if (m) m.innerHTML = '';
+  });
+  ['su-name', 'su-email', 'su-pass', 'su-confirm'].forEach(id =>
+    document.getElementById(id)?.addEventListener('keydown', e => e.key === 'Enter' && doSignUpNext())
+  );
+  document.getElementById('su-next-btn')?.addEventListener('click', doSignUpNext);
+
+  // Page 2
+  setupResumeDropzone('s2');
+  initReferralInput('s2-refcode', 's2-refcode-msg');
+  document.getElementById('s2-finish-btn')?.addEventListener('click', doSignUpFinish);
+  document.getElementById('s2-phone')?.addEventListener('keydown', e => e.key === 'Enter' && doSignUpFinish());
+  document.getElementById('s2-phone')?.focus();
+
+  // Sign in / forgot / verify
+  document.getElementById('si-btn')?.addEventListener('click', doSignIn);
+  document.getElementById('si-email')?.addEventListener('keydown', e => e.key === 'Enter' && doSignIn());
+  document.getElementById('si-pass')?.addEventListener('keydown', e => e.key === 'Enter' && doSignIn());
+  document.getElementById('fp-btn')?.addEventListener('click', doForgot);
+  document.getElementById('inbox-resend-btn')?.addEventListener('click', doInboxResend);
+  document.getElementById('inbox-continue-btn')?.addEventListener('click', doInboxContinue);
+}
+
+
+/* ───────────────────────── Actions: sign in ───────────────────────── */
+
+async function doSignIn() {
+  const email = document.getElementById('si-email')?.value.trim();
+  const pass = document.getElementById('si-pass')?.value;
+
+  if (!email) { showMsg('auth-msg', 'Email is required'); return; }
+  if (!validateEmail(email)) { showMsg('auth-msg', 'Enter a valid email address'); return; }
+  if (!pass) { showMsg('auth-msg', 'Password is required'); return; }
+
+  const btn = document.getElementById('si-btn');
+  setLoading(btn, true, 'Sign in');
+  authFlowBusy = true;
+
+  try {
+    const { auth, signInWithEmailAndPassword } = await getFirebaseAuthModules();
+    const result = await signInWithEmailAndPassword(auth, email, pass);
+
+    if (!result.user.emailVerified) {
+      pendingVerificationEmail = result.user.email || email;
+      authScreen = 'verify_email';
+      startResendTimer();
+      renderAuthScreen();
+      return;
+    }
+
+    const { user } = ensureFirebaseProfile(result.user);
+    await syncFirebaseRole(result.user, user);
+
+    currentUserId = user.id;
+    currentView = 'groups';
+    saveSelf();
+    saveView();
+
+    if (isSuperAdmin(user)) staffSubTab = 'overview';
+
+    render();
+  } catch (error) {
+    console.error('Email sign-in failed:', error);
+    showMsg('auth-msg', escHtml(friendlyFirebaseAuthError(error)));
+  } finally {
+    authFlowBusy = false;
+    setLoading(btn, false, 'Sign in');
+  }
+}
+
+
+/* ───────────────────────── Actions: Google door ───────────────────────── */
+
+async function handleGoogleDoor() {
+  authFlowBusy = true;
+  try {
+    const { auth, googleProvider, signInWithPopup, getAdditionalUserInfo } =
+      await getFirebaseAuthModules();
+
+    const result = await signInWithPopup(auth, googleProvider);
+    firebaseGoogleUser = result.user;
+
+    // First time with Google? Then go straight to register page 2.
+    const isNew = typeof getAdditionalUserInfo === 'function'
+      ? !!getAdditionalUserInfo(result)?.isNewUser
+      : false;
+    const existing = findFirebaseProfile(firebaseGoogleUser);
+    const needsPage2 = isNew || (existing && !existing.phone);
+
+    if (!needsPage2) {
+      const { user } = ensureFirebaseProfile(firebaseGoogleUser);
+      await syncFirebaseRole(firebaseGoogleUser, user);
+      currentUserId = user.id;
+      currentView = 'groups';
+      saveSelf();
+      saveView();
+      toast(`Welcome back, ${user.displayName}!`, 'success');
+      render();
+      return;
+    }
+
+    googleSignupProfile = {
+      name: firebaseGoogleUser.displayName || '',
+      email: firebaseGoogleUser.email || '',
+      photo: firebaseGoogleUser.photoURL || ''
+    };
+    signupMethod = 'google';
+    authScreen = 'signup2';
+    renderAuthScreen();
+  } catch (error) {
+    console.error('Google sign-in failed:', error);
+    showMsg('auth-msg', escHtml(friendlyFirebaseAuthError(error)));
+  } finally {
+    authFlowBusy = false;
+  }
+}
+
+/* Leave page 2 of the Google path: also sign out of the half-finished Google session. */
+async function cancelGoogleSignup(e) {
+  e?.preventDefault();
+  try {
+    const { auth, signOut } = await getFirebaseAuthModules();
+    await signOut(auth);
+  } catch (error) {
+    console.error('Could not clear the Google session:', error);
+  }
+  firebaseGoogleUser = null;
+  resetSignupState();
+  authScreen = 'signup';
+  renderAuthScreen();
+}
+
+
+/* ───────────────────────── Actions: register ───────────────────────── */
+
+/* Page 1 → page 2 (email path). Nothing is sent to Firebase yet. */
+function doSignUpNext() {
+  const name = document.getElementById('su-name')?.value.trim() || '';
+  const email = document.getElementById('su-email')?.value.trim() || '';
+  const pass = document.getElementById('su-pass')?.value || '';
+  const confirm = document.getElementById('su-confirm')?.value || '';
+
+  if (!name) return signupFail('Full name is required');
+  if (!email || !validateEmail(email)) return signupFail('Please enter a valid email address');
+
+  const check = evaluatePassword(pass);
+  if (!check.len || !check.letter || !check.number) {
+    return signupFail('Please meet all password requirements');
+  }
+  if (!confirm) return signupFail('Please confirm your password');
+  if (pass !== confirm) return signupFail('Passwords do not match');
+
+  signupDraft = { name, email, pass };
+  signupMethod = 'email';
+  googleSignupProfile = null;
+  authScreen = 'signup2';
+  renderAuthScreen();
+}
+
+/* Things that happen for every new account, whichever door they used:
+   local profile, role, referral code, resume. */
+async function finishRegistration(firebaseUser, { name, phone }) {
+  const { user } = ensureFirebaseProfile(firebaseUser, {
+    name,
+    phone: normalizeIndianPhone(phone),
+    photo: firebaseUser.photoURL || null
+  });
+  await syncFirebaseRole(firebaseUser, user);
+
+  const refCode = document.getElementById('s2-refcode')?.value.trim().toUpperCase();
+  if (refCode && window.API && typeof API.applyReferralCode === 'function') {
+    try {
+      const refRes = await API.applyReferralCode(user.id, refCode);
+      if (refRes.ok) {
+        user.coins = refRes.newUserCoins;
+      }
+    } catch (e) {
+      console.warn('Referral apply error:', e);
+    }
+  }
+
+  if (signupResumeFile) {
+    if (!STATE.driveFiles) STATE.driveFiles = [];
+    STATE.driveFiles.push({
+      id: uid(),
+      ownerId: user.id,
+      name: signupResumeFile.name,
+      size: signupResumeFile.size,
+      createdAt: Date.now(),
+      hidden: false
+    });
+    signupResumeFile = null;
+  }
+
+  saveState();
+  return user;
+}
+
+/* Page 2 submit (both doors). */
+async function doSignUpFinish() {
+  const phone = document.getElementById('s2-phone')?.value.trim() || '';
+  if (!phone || !isValidIndianPhone(phone)) {
+    return signupFail('Please enter a valid 10-digit Indian mobile number');
+  }
+
+  const isGoogle = signupMethod === 'google';
+  const defaultText = isGoogle ? 'Finish' : 'Create account';
+  const btn = document.getElementById('s2-finish-btn');
+  setLoading(btn, true, defaultText);
+  authFlowBusy = true;
+
+  try {
+    if (isGoogle) {
+      const { auth, updateProfile } = await getFirebaseAuthModules();
+
+      if (!firebaseGoogleUser || auth.currentUser?.uid !== firebaseGoogleUser.uid) {
+        throw new Error('Your Google session expired. Please sign in with Google again.');
+      }
+      const name = googleSignupProfile?.name || firebaseGoogleUser.displayName || '';
+      if (name && name !== firebaseGoogleUser.displayName) {
+        await updateProfile(firebaseGoogleUser, { displayName: name });
+      }
+
+      const user = await finishRegistration(firebaseGoogleUser, { name, phone });
+
+      currentUserId = user.id;
+      currentView = 'groups';
+      saveSelf();
+      saveView();
+      resetSignupState();
+      toast(`Welcome to HireTrainers, ${user.displayName}!`, 'success');
+      render();
+      return;
+    }
+
+    // Email + password door: the account is created now, not on page 1,
+    // so nobody is left half-registered if they stop after page 1.
+    const { name, email, pass } = signupDraft;
+    const {
+      auth,
+      createUserWithEmailAndPassword,
+      updateProfile,
+      sendEmailVerification
+    } = await getFirebaseAuthModules();
+
+    const result = await createUserWithEmailAndPassword(auth, email.toLowerCase(), pass);
+    await updateProfile(result.user, { displayName: name });
+
+    const user = await finishRegistration(result.user, { name, phone });
+    await sendEmailVerification(result.user);
+
+    currentUserId = user.id;
+    currentView = 'groups';
+    saveSelf();
+    saveView();
+
+    pendingVerificationEmail = email;
+    resetSignupState(); // forget the password
+    startResendTimer();
+    authScreen = 'verify_email';
+    renderAuthScreen();
+  } catch (error) {
+    console.error('Registration failed:', error);
+    signupFail(friendlyFirebaseAuthError(error));
+    if (error?.code === 'auth/email-already-in-use' || error?.code === 'auth/invalid-email') {
+      // The email is the problem, so send them back to page 1 to change it.
+      authScreen = 'signup';
+      renderAuthScreen();
+      signupFail(friendlyFirebaseAuthError(error));
+    }
+  } finally {
+    authFlowBusy = false;
+    setLoading(document.getElementById('s2-finish-btn'), false, defaultText);
+  }
+}
+
+
+/* ───────────────────────── Actions: forgot password / verify email ───────────────────────── */
+
+async function doForgot() {
+  const email = document.getElementById('fp-email')?.value.trim();
+
+  if (!email) { showMsg('auth-msg', 'Email is required'); return; }
+  if (!validateEmail(email)) { showMsg('auth-msg', 'Enter a valid email address'); return; }
+
+  const btn = document.getElementById('fp-btn');
+  setLoading(btn, true, 'Send reset link');
+
+  try {
+    const { auth, sendPasswordResetEmail } = await getFirebaseAuthModules();
+    await sendPasswordResetEmail(auth, email);
+  } catch (error) {
+    console.error('Password reset failed:', error);
+    // Same message either way, so the page never reveals whether an account exists.
+  } finally {
+    showMsg('auth-msg', 'If an account exists, a reset link was sent.', 'success');
+    setLoading(btn, false, 'Send reset link');
+  }
+}
+
+async function doInboxResend() {
+  if (verifyResendSeconds > 0) return;
+
+  try {
+    const { auth, sendEmailVerification } = await getFirebaseAuthModules();
+
+    if (!auth.currentUser) {
+      toast('Please sign in again to resend verification.', 'error');
+      return;
+    }
+
+    await sendEmailVerification(auth.currentUser);
+    startResendTimer();
+    toast('Verification email sent. Check your inbox.', 'success');
+  } catch (error) {
+    console.error('Resend verification failed:', error);
+    toast(friendlyFirebaseAuthError(error), 'error');
+  }
+}
+
+async function doInboxContinue() {
+  if (verifyResendTimer) {
+    clearInterval(verifyResendTimer);
+    verifyResendTimer = null;
+  }
+
+  try {
+    const { auth } = await getFirebaseAuthModules();
+
+    if (auth.currentUser) {
+      await auth.currentUser.reload();
+
+      const { user } = ensureFirebaseProfile(auth.currentUser);
+      await syncFirebaseRole(auth.currentUser, user);
+      currentUserId = user.id;
+      saveSelf();
+    }
+  } catch (error) {
+    console.error('Unable to refresh authentication session:', error);
+  }
+
+  authScreen = 'signin'; // so a later sign-out lands on the sign-in page
+  const user = me();
+  toast(
+    `Welcome, ${user ? user.displayName : 'there'}! Explore groups and jobs freely.`,
+    'success'
+  );
+  render();
+}
+
+
+/* ───────────────────────── Sign out ───────────────────────── */
+
+async function doSignOut() {
+  try {
+    const { auth, signOut } = await getFirebaseAuthModules();
+    await signOut(auth);
+  } catch (error) {
+    console.error('Firebase sign-out failed:', error);
+    toast(friendlyFirebaseAuthError(error), 'error');
+    return;
+  }
+
+  currentUserId = null;
+  firebaseGoogleUser = null;
+  selectedTrainingId = null;
+  resetSignupState();
+  saveSelf();
+
+  authScreen = 'signin';
+
+  if (window.location.hash !== '#/auth/signin') {
+    navigateTo('#/auth/signin');
+  } else {
+    render();
+  }
+}

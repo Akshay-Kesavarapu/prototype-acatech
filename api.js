@@ -1,7 +1,7 @@
 /**
- * HireTrainers Fake Asynchronous Server Module (api.js)
+ * HireTrainers Client Data Adapter (api.js)
  * ─────────────────────────────────────────────────────────────────────────────
- * OWNS ALL TRUTH IN MEMORY:
+ * Provides an empty in-memory adapter until a production source is connected:
  * - Users, KYC status, and Role permissions
  * - Wallet balances and transactional Ledger
  * - Trainings, atomic Seat counts, and Private Session Links
@@ -30,524 +30,25 @@
     return 'id_' + Math.random().toString(36).substr(2, 9) + '_' + Date.now().toString(36);
   }
 
-  // ── Initial Seed Data (Stored ONLY in Memory) ──────────────────────────────
+  // Empty client-side collections. Replace these API methods with your production
+  // data source; no sample records are shipped with the application.
   function createInitialData() {
-    const now = Date.now();
-    const day = 86400000;
-
-    const users = [
-      {
-        id: 'u1',
-        handle: 'user-0873',
-        displayName: 'Demo User',
-        email: 'demo@hiretrainers.app',
-        passwordHash: 'demo1234',
-        coins: 50,
-        phone: '9876543210',
-        kycStatus: 'Not verified',
-        verified: false,
-        kycVerified: false,
-        role: 'user',
-        photo: null,
-        referralCode: 'HT0873',
-        referredBy: null,
-        referralCount: 0,
-        createdAt: now - 7 * day
-      },
-      {
-        id: 'u_admin',
-        handle: 'user-admin',
-        displayName: 'Staff Admin',
-        email: 'admin@hiretrainers.in',
-        passwordHash: 'admin',
-        coins: 50,
-        phone: '9812345678',
-        kycStatus: 'Verified',
-        verified: true,
-        kycVerified: true,
-        role: 'admin',
-        photo: null,
-        referralCode: 'HTADM1',
-        referredBy: null,
-        referralCount: 0,
-        createdAt: now - 10 * day
-      },
-      {
-        id: 'u_superadmin',
-        handle: 'user-superadmin',
-        displayName: 'Super Admin',
-        email: 'superadmin@hiretrainers.in',
-        passwordHash: 'superadmin',
-        coins: 0,
-        phone: '9899887766',
-        kycStatus: 'Verified',
-        verified: true,
-        kycVerified: true,
-        role: 'super-admin',
-        photo: null,
-        createdAt: now - 20 * day
-      },
-      {
-        id: 'u2',
-        handle: 'user-4421',
-        displayName: 'Alex K',
-        email: 'alex@example.com',
-        passwordHash: 'alex1234',
-        coins: 30,
-        phone: '9871122334',
-        kycStatus: 'Verified',
-        verified: true,
-        kycVerified: true,
-        role: 'user',
-        photo: null,
-        referralCode: 'HT4421',
-        referredBy: null,
-        referralCount: 0,
-        createdAt: now - 14 * day
-      },
-      {
-        id: 'u3',
-        handle: 'user-0210',
-        displayName: 'Priya M',
-        email: 'priya@example.com',
-        passwordHash: 'priya123',
-        coins: 20,
-        phone: '9871122335',
-        kycStatus: 'Verified',
-        verified: true,
-        kycVerified: true,
-        role: 'user',
-        photo: null,
-        referralCode: 'HT0210',
-        referredBy: null,
-        referralCount: 0,
-        createdAt: now - 10 * day
-      },
-      {
-        id: 'u4',
-        handle: 'user-7731',
-        displayName: 'Sam R',
-        email: 'sam@example.com',
-        passwordHash: 'sam12345',
-        coins: 15,
-        phone: '9871122336',
-        kycStatus: 'Verified',
-        verified: true,
-        kycVerified: true,
-        role: 'user',
-        photo: null,
-        referralCode: 'HT7731',
-        referredBy: null,
-        referralCount: 0,
-        createdAt: now - 5 * day
-      }
-    ];
-
-    const groups = [
-      { id: 'g1', name: 'Technical',     type: 'technical' },
-      { id: 'g2', name: 'Non-Technical', type: 'non-technical' }
-    ];
-
-    const jobs = [
-      {
-        id: 'j1',
-        posterId: 'u2',
-        groupId: 'g1',
-        title: 'React Native Trainer',
-        location: 'Remote',
-        skills: ['React Native', 'Firebase'],
-        spotsTotal: 3,
-        spotsFilled: 2,
-        postType: 'form',
-        template: '',
-        pay: '',
-        endDate: '',
-        createdAt: now - 2 * 3600000,
-        lastActivity: now - 2 * 3600000,
-        closed: false,
-        removed: false
-      },
-      {
-        id: 'j2',
-        posterId: 'u2',
-        groupId: 'g1',
-        title: 'Deep Learning Trainer',
-        location: 'Kalyan, Mumbai',
-        skills: ['ANN', 'CNN', 'RNN', 'Docker', 'AWS'],
-        spotsTotal: 3,
-        spotsFilled: 1,
-        postType: 'template',
-        template: 'NITHMINDS PRIVATE LIMITED is hiring...\nExp: 5+ years · Offline · Kalyan\nSkills: ANN, CNN, RNN, Docker, AWS...',
-        pay: '',
-        endDate: '',
-        createdAt: now - 5 * 3600000,
-        lastActivity: now - 5 * 3600000,
-        closed: false,
-        removed: false
-      },
-      {
-        id: 'j3',
-        posterId: 'u3',
-        groupId: 'g2',
-        title: 'Soft Skills Workshop',
-        location: 'Remote',
-        skills: ['Communication', 'Leadership'],
-        spotsTotal: 1,
-        spotsFilled: 1,
-        postType: 'form',
-        template: '',
-        pay: '₹500/session',
-        endDate: '',
-        createdAt: now - 5 * 3600000,
-        lastActivity: now - 5 * 3600000,
-        closed: false,
-        removed: false
-      },
-      {
-        id: 'j4',
-        posterId: 'u2',
-        groupId: 'g1',
-        title: 'Python Bootcamp Lead',
-        location: 'Chennai',
-        skills: ['Python', 'NumPy', 'Pandas'],
-        spotsTotal: 2,
-        spotsFilled: 0,
-        postType: 'form',
-        template: '',
-        pay: '',
-        endDate: '',
-        createdAt: now - 5 * 3600000,
-        lastActivity: now - 5 * 3600000,
-        closed: false,
-        removed: false
-      },
-      {
-        id: 'j5',
-        posterId: 'u2',
-        groupId: 'g1',
-        title: 'Cloud Fundamentals',
-        location: 'Remote',
-        skills: ['AWS', 'Azure', 'GCP'],
-        spotsTotal: 3,
-        spotsFilled: 1,
-        postType: 'form',
-        template: '',
-        pay: '',
-        endDate: '',
-        createdAt: now - day,
-        lastActivity: now - day,
-        closed: false,
-        removed: false
-      },
-      {
-        id: 'j6',
-        posterId: 'u2',
-        groupId: 'g1',
-        title: 'Data Structures Crash Course',
-        location: 'Remote',
-        skills: ['DSA', 'Algorithms', 'Java'],
-        spotsTotal: 4,
-        spotsFilled: 0,
-        postType: 'form',
-        template: '',
-        pay: '',
-        endDate: '',
-        createdAt: now - 2 * day,
-        lastActivity: now - 2 * day,
-        closed: false,
-        removed: false
-      }
-    ];
-
-    const applications = [
-      { id: 'a1', jobId: 'j1', applicantId: 'u1', coverNote: 'Experienced React Native dev with 4+ years of training background.', status: 'applied', seenByPoster: false, createdAt: now - 3600000 },
-      { id: 'a2', jobId: 'j1', applicantId: 'u3', coverNote: 'Trained 200+ students on mobile dev.', status: 'accepted', seenByPoster: true, createdAt: now - 7200000 },
-      { id: 'a3', jobId: 'j1', applicantId: 'u4', coverNote: 'Full stack mobile engineer.', status: 'accepted', seenByPoster: true, createdAt: now - 10800000 },
-      { id: 'a4', jobId: 'j2', applicantId: 'u1', coverNote: 'Deep learning researcher and corporate trainer.', status: 'applied', seenByPoster: true, createdAt: now - 4000000 },
-      { id: 'a5', jobId: 'j2', applicantId: 'u3', coverNote: 'CV and NLP specialist.', status: 'accepted', seenByPoster: true, createdAt: now - 8000000 },
-      { id: 'a6', jobId: 'j3', applicantId: 'u1', coverNote: 'Corporate communication trainer.', status: 'accepted', seenByPoster: true, createdAt: now - 4500000 },
-      { id: 'a7', jobId: 'j5', applicantId: 'u4', coverNote: 'AWS Solutions Architect.', status: 'accepted', seenByPoster: true, createdAt: now - 86000000 }
-    ];
-
-    const trainings = [
-      {
-        id: 't1',
-        title: 'AWS and DevOps Mastery',
-        summary: 'Master enterprise Kubernetes, EKS, Terraform, and zero-downtime CI/CD pipelines on AWS.',
-        description: 'An intensive live hands-on seminar designed for cloud engineers and backend developers looking to master production AWS DevOps. We build multi-region cloud infrastructures from scratch using Terraform, deploy production-ready Kubernetes clusters with AWS EKS, automate GitOps deployments using ArgoCD, and architect resilient CI/CD pipelines with Jenkins and GitHub Actions. All exercises run live in simulated and real cloud sandboxes.',
-        outcomes: [
-          'Design and provision enterprise AWS infrastructure using modular Terraform',
-          'Deploy, monitor, and scale production Kubernetes workloads on Amazon EKS',
-          'Implement secure GitOps release pipelines with ArgoCD and Jenkins',
-          'Establish zero-downtime rolling updates, canary releases, and automated rollbacks',
-          'Enforce security best practices, IAM least privilege, and container vulnerability scanning'
-        ],
-        audience: 'DevOps engineers, cloud architects, sysadmins, and senior software developers transitioning to AWS cloud operations.',
-        prerequisites: 'Foundational knowledge of Linux shell scripting, basic networking, and containerization with Docker.',
-        demoUrl: 'dQw4w9WgXcQ',
-        trainer: {
-          name: 'Vikram Sethi',
-          role: 'Principal Cloud Architect',
-          company: 'CloudScale Solutions',
-          years: '12+',
-          bio: '12+ years designing distributed systems and cloud native architectures for Fortune 500 enterprises. AWS Certified Solutions Architect Professional and Kubernetes (CKA) evaluator.',
-          skills: ['AWS', 'Kubernetes', 'Terraform', 'ArgoCD', 'Docker', 'Prometheus', 'CI/CD'],
-          linkedinUrl: 'https://www.linkedin.com/in/vikram-sethi-devops',
-          photoUrl: ''
-        },
-        sessions: [
-          { title: 'Terraform Infrastructure as Code at Scale', date: '2026-11-08', startAt: now + 3 * day, endAt: now + 3 * day + 2 * 3600000, startStr: '10:00', endStr: '12:00', topics: ['Module structure', 'Remote state locking with S3 & DynamoDB', 'Zero-drift CI checks'] },
-          { title: 'Production Kubernetes on Amazon EKS', date: '2026-11-15', startAt: now + 10 * day, endAt: now + 10 * day + 2 * 3600000, startStr: '10:00', endStr: '12:00', topics: ['EKS cluster provisioning', 'IRSA security', 'Ingress ALB controller', 'HPA scaling'] },
-          { title: 'GitOps Pipelines with ArgoCD & Observability', date: '2026-11-22', startAt: now + 17 * day, endAt: now + 17 * day + 2 * 3600000, startStr: '10:00', endStr: '12:00', topics: ['ArgoCD sync strategies', 'Prometheus & Grafana dashboards', 'Alertmanager setup'] }
-        ],
-        priceInr: 4999,
-        seats: 25,
-        enrolledCount: 12,
-        enrolBy: '2026-11-07',
-        refundPolicy: 'Full refund if cancelled at least 48 hours before session 1. No refunds thereafter.',
-        status: 'published',
-        createdBy: 'u_admin'
-      },
-      {
-        id: 't2',
-        title: 'Generative AI & LLM Engineering',
-        summary: 'Build production RAG pipelines, fine-tune models, and deploy agentic workflows with LangGraph.',
-        description: 'Take your AI engineering skills from prototype to production. This comprehensive live masterclass teaches engineers how to build robust, hallucination-resistant Retrieval-Augmented Generation (RAG) architectures, evaluate LLM outputs with synthetic benchmarks, fine-tune open weights models using LoRA and QLoRA, and orchestrate stateful multi-agent workflows with LangGraph and LangChain.',
-        outcomes: [
-          'Architect hybrid dense/sparse vector search with reranking and contextual chunking',
-          'Fine-tune open-source models (Llama 3, Mistral) on domain-specific corpora using Unsloth & LoRA',
-          'Deploy production-ready multi-agent workflows using LangGraph and function calling',
-          'Build end-to-end LLM observability, cost tracing, and latency monitoring with LangSmith',
-          'Prevent prompt injection, jailbreaks, and sensitive data leakage with NeMo Guardrails'
-        ],
-        audience: 'Software engineers, AI/ML developers, data scientists, and technical product builders.',
-        prerequisites: 'Proficiency in Python and familiarity with REST APIs and basic transformer concepts.',
-        demoUrl: 'jNQXAC9IVRw',
-        trainer: {
-          name: 'Dr. Radhika Sen',
-          role: 'Lead AI Researcher & Founder',
-          company: 'HyperScale AI Labs',
-          years: '9+',
-          bio: 'Former DeepMind resident and AI researcher with PhD in NLP. Consulted for 20+ startups on production LLM deployment, embedding spaces, and agent orchestration.',
-          skills: ['Python', 'PyTorch', 'LangChain', 'LangGraph', 'Vector DBs', 'Fine-Tuning', 'HuggingFace'],
-          linkedinUrl: 'https://www.linkedin.com/in/radhika-sen-ai',
-          photoUrl: ''
-        },
-        sessions: [
-          { title: 'Advanced Production RAG Architecture', date: '2026-11-10', startAt: now + 5 * day, endAt: now + 5 * day + 2.5 * 3600000, startStr: '18:00', endStr: '20:30', topics: ['Contextual retrieval', 'Multi-query expansion', 'Cohere Rerank', 'Qdrant hybrid search'] },
-          { title: 'Fine-Tuning with LoRA & Unsloth', date: '2026-11-17', startAt: now + 12 * day, endAt: now + 12 * day + 2.5 * 3600000, startStr: '18:00', endStr: '20:30', topics: ['Dataset synthesis', 'QLoRA quantization', 'Loss convergence tracking', 'vLLM serving'] },
-          { title: 'Stateful Agentic Workflows with LangGraph', date: '2026-11-24', startAt: now + 19 * day, endAt: now + 19 * day + 2.5 * 3600000, startStr: '18:00', endStr: '20:30', topics: ['State graphs', 'Human-in-the-loop approvals', 'Tool-calling resilience', 'LangSmith traces'] }
-        ],
-        priceInr: 2999,
-        seats: 30,
-        enrolledCount: 18,
-        enrolBy: '2026-11-09',
-        refundPolicy: 'Full refund eligible up to 24 hours prior to course start.',
-        status: 'published',
-        createdBy: 'u_admin'
-      },
-      {
-        id: 't3',
-        title: 'Mastering System Design & Scalability',
-        summary: 'Design scalable, fault-tolerant distributed systems handling millions of requests per second.',
-        description: 'An architectural deep-dive into distributed systems, consistency tradeoffs, and high-scale patterns. We deconstruct real-world architectures like WhatsApp messaging, Netflix streaming delivery, Uber geo-dispatch, and Stripe payment consensus. Learn how to navigate CAP theorem choices, implement event-driven architectures with Apache Kafka, prevent cascading failures, and ace senior/staff engineering design interviews.',
-        outcomes: [
-          'Master high-throughput event streaming with Apache Kafka and partition strategies',
-          'Design distributed consensus and cache consistency with Redis and CDC (Debezium)',
-          'Implement rate limiters, circuit breakers, backpressure, and graceful degradation',
-          'Evaluate SQL vs NoSQL vs NewSQL storage engines for specific workload access patterns'
-        ],
-        audience: 'Senior software engineers, technical leads, and engineering managers.',
-        prerequisites: 'Solid background in backend development and database fundamentals.',
-        demoUrl: 'M7lc1UVf-VE',
-        trainer: {
-          name: 'Arjun Nambiar',
-          role: 'Staff Infrastructure Engineer',
-          company: 'FinScale Global',
-          years: '14+',
-          bio: '14+ years architecting ultra-low latency transaction systems and high-throughput payment rails handling 50k+ transactions per second.',
-          skills: ['System Design', 'Kafka', 'Redis', 'Cassandra', 'Microservices', 'Distributed Systems'],
-          linkedinUrl: 'https://www.linkedin.com/in/arjun-nambiar-infra',
-          photoUrl: ''
-        },
-        sessions: [
-          { title: 'Foundations of Distributed Systems & Data Partitioning', date: '2026-11-12', startAt: now + 4 * day, endAt: now + 4 * day + 2 * 3600000, startStr: '19:00', endStr: '21:00', topics: ['Consistent hashing', 'CAP vs PACELC', 'Replication lag', 'Split-brain recovery'] },
-          { title: 'Event-Driven Architecture & Message Streaming', date: '2026-11-19', startAt: now + 11 * day, endAt: now + 11 * day + 2 * 3600000, startStr: '19:00', endStr: '21:00', topics: ['Kafka topic design', 'Exactly-once semantics', 'Outbox pattern & Debezium'] }
-        ],
-        priceInr: 0,
-        seats: 50,
-        enrolledCount: 34,
-        enrolBy: '2026-11-11',
-        refundPolicy: 'Free session. Registration reserves seat.',
-        status: 'published',
-        createdBy: 'u_admin'
-      },
-      {
-        id: 't4',
-        title: 'Modern Frontend Architecture: React 19 & Next.js 15',
-        summary: 'Server components, actions, concurrent streaming, and high-performance micro-frontends.',
-        description: 'Modern front-end engineering demands deep understanding of server-driven rendering, streaming SSR, and edge execution. In this practical live course, we build production Next.js 15 applications using React Server Components (RSC), explore optimistic UI updates with Server Actions, optimize Web Vitals for maximum Lighthouse scores, and establish maintainable component design systems.',
-        outcomes: [
-          'Master React 19 Server Components, Suspense streaming boundaries, and Actions',
-          'Implement optimistic state updates with useOptimistic and useActionState',
-          'Optimize Core Web Vitals (LCP, INP, CLS) with asset streaming and selective hydration',
-          'Architect enterprise state management combining server cache and client state'
-        ],
-        audience: 'Frontend developers, full stack engineers, and UI leads.',
-        prerequisites: 'Strong working knowledge of modern JavaScript, React hooks, and TypeScript.',
-        demoUrl: '9bZkp7q19f0',
-        trainer: {
-          name: 'Meera Chawla',
-          role: 'Principal Frontend Architect',
-          company: 'PixelCraft Labs',
-          years: '8+',
-          bio: 'Front-end lead and open source contributor. Frequent speaker on React core features, web performance optimization, and accessible UI patterns.',
-          skills: ['React 19', 'Next.js 15', 'TypeScript', 'Tailwind CSS', 'Web Vitals', 'Design Systems'],
-          linkedinUrl: 'https://www.linkedin.com/in/meera-chawla-fe',
-          photoUrl: ''
-        },
-        sessions: [
-          { title: 'RSC Architecture & Streaming SSR', date: '2026-11-09', startAt: now + 6 * day, endAt: now + 6 * day + 2 * 3600000, startStr: '11:00', endStr: '13:00', topics: ['Server vs Client boundary tradeoffs', 'Suspense streaming', 'Parallel routes'] },
-          { title: 'Server Actions, Optimistic UI & Forms', date: '2026-11-16', startAt: now + 13 * day, endAt: now + 13 * day + 2 * 3600000, startStr: '11:00', endStr: '13:00', topics: ['Form validation with Zod', 'useOptimistic updates', 'Cache revalidation strategies'] }
-        ],
-        priceInr: 3499,
-        seats: 20,
-        enrolledCount: 9,
-        enrolBy: '2026-11-08',
-        refundPolicy: 'Full refund up to 48h before kickoff.',
-        status: 'published',
-        createdBy: 'u_admin'
-      },
-      {
-        id: 't5',
-        title: 'Kubernetes in Production & Service Mesh Deep Dive',
-        summary: 'Zero-trust mTLS, Istio traffic steering, canary deployments, and chaos engineering.',
-        description: 'Take your Kubernetes clusters to enterprise production standards. This live workshop explores production cluster hardening, zero-trust service-to-service communication with Istio service mesh, automated canary rollouts with Flagger, network security policies, and fault injection with Chaos Mesh.',
-        outcomes: [
-          'Implement Istio service mesh with automatic mTLS encryption and authorization policies',
-          'Configure intelligent traffic splitting, circuit breaking, and retry budgets',
-          'Automate canary rollouts with Prometheus metrics analysis using Flagger',
-          'Run chaos engineering experiments to prove cluster self-healing capabilities'
-        ],
-        audience: 'Platform engineers, SREs, Kubernetes administrators, and cloud architects.',
-        prerequisites: 'Prior experience deploying workloads on Kubernetes (kubectl, YAML manifests).',
-        demoUrl: 'kJQP7kiw5Fk',
-        trainer: {
-          name: 'Karan Bhasin',
-          role: 'Staff SRE & Platform Lead',
-          company: 'Nexus Infotech',
-          years: '11+',
-          bio: 'Staff Site Reliability Engineer specializing in Kubernetes multi-cluster federation, Istio service mesh, and automated infrastructure remediation.',
-          skills: ['Kubernetes', 'Istio', 'Envoy', 'Flagger', 'Prometheus', 'Chaos Engineering'],
-          linkedinUrl: 'https://www.linkedin.com/in/karan-bhasin-sre',
-          photoUrl: ''
-        },
-        sessions: [
-          { title: 'Istio Service Mesh Architecture & mTLS', date: '2026-11-11', startAt: now + 7 * day, endAt: now + 7 * day + 2 * 3600000, startStr: '14:00', endStr: '16:00', topics: ['Envoy sidecar injection', 'PeerAuthentication mTLS', 'AuthorizationPolicy'] },
-          { title: 'Canary Deployments & Chaos Experiments', date: '2026-11-18', startAt: now + 14 * day, endAt: now + 14 * day + 2 * 3600000, startStr: '14:00', endStr: '16:00', topics: ['Flagger automated canaries', 'Chaos Mesh fault injection', 'Circuit breaking'] }
-        ],
-        priceInr: 5499,
-        seats: 15,
-        enrolledCount: 6,
-        enrolBy: '2026-11-10',
-        refundPolicy: 'Eligible for 100% refund up to 72 hours before start.',
-        status: 'published',
-        createdBy: 'u_admin'
-      },
-      {
-        id: 't6',
-        title: 'Data Engineering with Apache Spark & Databricks',
-        summary: 'Petabyte-scale data pipelines, Delta Lake ACID transactions, and automated dbt transforms.',
-        description: 'Learn modern Lakehouse architecture on Databricks with Apache Spark. Build reliable, performant batch and streaming ingestion pipelines with Delta Lake, optimize shuffle partitions, and automate data transformations with dbt and Apache Airflow.',
-        outcomes: [
-          'Build scalable PySpark transformations using DataFrames and Spark SQL',
-          'Implement Delta Lake ACID transactions, time travel, and change data feed (CDF)',
-          'Optimize Spark jobs with adaptive query execution (AQE) and dynamic partitioning'
-        ],
-        audience: 'Data engineers, software engineers transitioning to data, and BI developers.',
-        prerequisites: 'Basic Python and SQL query writing experience.',
-        demoUrl: 'aircAruvnKk',
-        trainer: {
-          name: 'Ananya Mukherjee',
-          role: 'Data Platform Architect',
-          company: 'DataPulse Analytics',
-          years: '6+',
-          bio: 'Designs petabyte-scale lakehouse platforms using Delta Lake, PySpark, and orchestrated dbt pipelines across multi-cloud environments.',
-          skills: ['Apache Spark', 'Databricks', 'Delta Lake', 'Python', 'dbt', 'Airflow'],
-          linkedinUrl: 'https://www.linkedin.com/in/ananya-mukherjee-data',
-          photoUrl: ''
-        },
-        sessions: [
-          { title: 'Spark Architecture & PySpark Foundations', date: '2026-11-14', startAt: now + 5 * day, endAt: now + 5 * day + 2 * 3600000, startStr: '10:00', endStr: '12:00', topics: ['Spark Execution Engine', 'DataFrames & Datasets', 'Memory Management'] },
-          { title: 'Delta Lake & Lakehouse Patterns', date: '2026-11-21', startAt: now + 12 * day, endAt: now + 12 * day + 2 * 3600000, startStr: '10:00', endStr: '12:00', topics: ['ACID Logging', 'Compaction (OPTIMIZE)', 'Time Travel Queries'] }
-        ],
-        priceInr: 4999,
-        seats: 25,
-        enrolledCount: 12,
-        enrolBy: '2026-11-13',
-        refundPolicy: 'Full refund eligible up to 48 hours before session 1 kickoff.',
-        status: 'published',
-        createdBy: 'u_admin'
-      }
-    ];
-
-    // Private Session Links (Stored ONLY on the server, NEVER exposed publicly)
-    const privateLinks = {
-      t1: 'https://meet.google.com/aws-devops-mastery-live',
-      t2: 'https://meet.google.com/genai-applied-live',
-      t3: 'https://meet.google.com/system-design-free-live',
-      t4: 'https://meet.google.com/react-next-arch-live',
-      t5: 'https://meet.google.com/k8s-mesh-workshop-live',
-      t6: 'https://meet.google.com/spark-databricks-live'
-    };
-
-    // Enrollments truth table
-    const enrollments = {
-      t1_u1: {
-        status: 'paid',
-        paidAt: now - 2 * day
-      }
-    };
-
-    const ledger = [
-      { id: 'l1', userId: 'u1', type: 'bonus', amount: 50, note: 'Welcome bonus', at: now - 7 * day },
-      { id: 'l2', userId: 'u_admin', type: 'bonus', amount: 50, note: 'Welcome bonus', at: now - 10 * day },
-      { id: 'l3', userId: 'u2', type: 'bonus', amount: 50, note: 'Welcome bonus', at: now - 14 * day },
-      { id: 'l4', userId: 'u2', type: 'post', amount: -1, note: 'Posted job: React Native Trainer', at: now - 2 * 3600000 },
-      { id: 'l5', userId: 'u3', type: 'bonus', amount: 50, note: 'Welcome bonus', at: now - 10 * day },
-      { id: 'l6', userId: 'u4', type: 'bonus', amount: 50, note: 'Welcome bonus', at: now - 5 * day }
-    ];
-
-    const auditLog = [
-      { id: 'aud1', time: now - 2 * day, who: 'superadmin@hiretrainers.in', action: 'seed_init', detail: 'System initialized' }
-    ];
-
-    const driveFiles = [
-      { id: 'df1', ownerId: 'u1', name: 'Resume_DemoUser_2026.pdf', size: 245000, createdAt: now - 6 * day, hidden: false }
-    ];
-
-    const notifications = [
-      { id: 'n1', userId: 'u1', title: 'Welcome to HireTrainers!', message: 'Explore groups, discover jobs, and register for top-tier live trainings.', time: now - 7 * day, read: false, type: 'welcome' }
-    ];
-
-    const reports = [];
-
     return {
-      users,
-      groups,
-      jobs,
-      applications,
-      trainings,
-      privateLinks,
-      enrollments,
-      ledger,
-      auditLog,
-      driveFiles,
-      notifications,
-      reports
+      users: [],
+      groups: [],
+      jobs: [],
+      applications: [],
+      trainings: [],
+      privateLinks: {},
+      enrollments: {},
+      ledger: [],
+      auditLog: [],
+      driveFiles: [],
+      notifications: [],
+      reports: [],
+      messages: []
     };
   }
-
   // Live in-memory database instance
   let DB = createInitialData();
   let currentUserId = null;
@@ -555,26 +56,6 @@
 
   // ── Public API Object ──────────────────────────────────────────────────────
   const API = {
-    // Mode checks
-    isTestMode() {
-      if (testModeOverride !== null) return testModeOverride;
-      try {
-        const urlParams = new URLSearchParams(window.location.search);
-        return urlParams.has('test') || urlParams.get('test') === '1';
-      } catch (e) {
-        return false;
-      }
-    },
-
-    setTestMode(active) {
-      testModeOverride = active === null ? null : Boolean(active);
-    },
-
-    resetTestData() {
-      DB = createInitialData();
-      return true;
-    },
-
     // Session Management
     async getCurrentUser() {
       await delay(60);
@@ -585,22 +66,7 @@
 
     async signIn(email, password) {
       await delay(180);
-      // Production Rule: When NOT in test mode, real Firebase auth is disconnected
-      if (!this.isTestMode()) {
-        return { ok: false, error: 'Sign-in is not connected yet.' };
-      }
-
-      // Test Harness Auth
-      const user = DB.users.find(u => u.email.toLowerCase() === (email || '').toLowerCase().trim());
-      if (!user) {
-        return { ok: false, error: 'User not found in test fixtures.' };
-      }
-      if (user.passwordHash && user.passwordHash !== password) {
-        return { ok: false, error: 'Incorrect password for test user.' };
-      }
-
-      currentUserId = user.id;
-      return { ok: true, user: clone(user) };
+      return { ok: false, error: 'Sign-in is handled by the configured authentication provider.' };
     },
 
     async signOut() {
@@ -609,19 +75,6 @@
       return { ok: true };
     },
 
-    // Test helper to switch roles directly
-    async switchTestUser(roleOrEmail) {
-      await delay(80);
-      let target;
-      if (roleOrEmail === 'user') target = DB.users.find(u => u.role === 'user');
-      else if (roleOrEmail === 'admin') target = DB.users.find(u => u.role === 'admin');
-      else if (roleOrEmail === 'super-admin' || roleOrEmail === 'superadmin') target = DB.users.find(u => u.role === 'super-admin');
-      else target = DB.users.find(u => u.email.toLowerCase() === roleOrEmail.toLowerCase() || u.id === roleOrEmail);
-
-      if (!target) return { ok: false, error: 'Target user not found' };
-      currentUserId = target.id;
-      return { ok: true, user: clone(target) };
-    },
 
     // KYC Verification (Server Authoritative)
     async verifyKyc(userId, docDetails = {}) {
@@ -964,12 +417,15 @@
       };
     },
 
-    async purchaseCoins(userId, amount = 50) {
+    async purchaseCoins(userId, amount) {
       await delay(200);
       const targetId = userId || currentUserId;
       const user = DB.users.find(u => u.id === targetId);
       if (!user) return { ok: false, error: 'User not found' };
 
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return { ok: false, error: 'Coin packages are not configured.' };
+      }
       user.coins = (user.coins || 0) + amount;
       const entry = {
         id: uid(),
@@ -1037,9 +493,9 @@
       const newJob = {
         id: uid(),
         posterId: user.id,
-        groupId: jobData.groupId || 'g1',
+        groupId: jobData.groupId || null,
         title: jobData.title,
-        location: jobData.location || 'Remote',
+        location: jobData.location || '',
         skills: jobData.skills || [],
         spotsTotal: parseInt(jobData.spotsTotal || 1, 10),
         spotsFilled: 0,
@@ -1145,15 +601,10 @@
       if (!referrer) return { ok: false, error: 'Referral code not found.' };
       if (referrer.role === 'super-admin') return { ok: false, error: 'Invalid referral code.' };
       const now = Date.now();
-      referrer.coins = (referrer.coins || 0) + 50;
       referrer.referralCount = (referrer.referralCount || 0) + 1;
-      DB.ledger.push({ id: uid(), userId: referrer.id, type: 'referral', amount: 50, note: 'Referral bonus: ' + newUser.displayName + ' joined', at: now });
-      newUser.coins = (newUser.coins || 0) + 50;
       newUser.referredBy = referrer.id;
-      DB.ledger.push({ id: uid(), userId: newUser.id, type: 'referral', amount: 50, note: 'Referral bonus for using code ' + upperCode, at: now });
-      DB.notifications.push({ id: uid(), userId: referrer.id, title: 'Referral reward!', message: newUser.displayName + ' joined using your referral code. You earned 50 coins!', time: now, read: false, type: 'referral' });
       DB.auditLog.unshift({ id: uid(), time: now, who: newUser.email, action: 'referral_applied', detail: newUser.displayName + ' used code ' + upperCode + ' (referrer: ' + referrer.email + ')' });
-      return { ok: true, referrerCoins: referrer.coins, newUserCoins: newUser.coins };
+      return { ok: true, referrerCoins: referrer.coins || 0, newUserCoins: newUser.coins || 0 };
     },
 
     async getMyReferralStats(userId) {
@@ -1163,7 +614,7 @@
       const user = DB.users.find(u => u.id === targetId);
       if (!user) return { ok: false, error: 'User not found.' };
       if (user.role === 'super-admin') return { ok: false, error: 'Super-admin has no referral code.' };
-      return { ok: true, code: user.referralCode || null, referralCount: user.referralCount || 0, coinsEarned: (user.referralCount || 0) * 50 };
+      return { ok: true, code: user.referralCode || null, referralCount: user.referralCount || 0, coinsEarned: 0 };
     },
 
     // ── Report System ─────────────────────────────────────────────────────────────────
