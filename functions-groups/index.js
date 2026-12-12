@@ -305,128 +305,13 @@ exports.getPublicJobs = onCall(async (request) => {
 });
 
 
-// Any authenticated user can send a message to an existing group.
-exports.sendGroupMessage = onCall(async (request) => {
-  const uid = requireAuth(request);
-  const groupId = typeof request.data?.groupId === "string"
-    ? request.data.groupId.trim()
-    : "";
-  const messageText = typeof request.data?.text === "string"
-    ? request.data.text.trim()
-    : "";
-
-  if (!groupId) {
-    throw new HttpsError("invalid-argument", "Group is required.");
-  }
-  if (!messageText || messageText.length > 1000) {
-    throw new HttpsError("invalid-argument", "Message must contain 1 to 1000 characters.");
-  }
-
-  const db = getFirestore();
-  const groupRef = db.collection("groups").doc(groupId);
-  const wallet = walletRef(db, uid);
-  const messageRef = groupRef.collection("messages").doc();
-  const ledgerEntry = ledgerRef(db, uid).doc();
-
-  const result = await db.runTransaction(async (transaction) => {
-    const [groupSnapshot, walletSnapshot] = await Promise.all([
-      transaction.get(groupRef),
-      transaction.get(wallet)
-    ]);
-
-    if (!groupSnapshot.exists) {
-      throw new HttpsError("not-found", "This group could not be found.");
-    }
-    if (!walletSnapshot.exists) {
-      throw new HttpsError("failed-precondition", "Wallet is not initialized. Please refresh and try again.");
-    }
-
-    const balance = Number(walletSnapshot.data().coins || 0);
-    if (balance < MESSAGE_COST) {
-      throw new HttpsError("failed-precondition", "You need at least 1 coin to send a message.");
-    }
-
-    const nextBalance = balance - MESSAGE_COST;
-    const senderName =
-      request.auth.token.name ||
-      request.auth.token.email?.split("@")[0] ||
-      "Member";
-
-    transaction.update(wallet, {
-      coins: nextBalance,
-      updatedAt: FieldValue.serverTimestamp()
-    });
-
-    transaction.create(messageRef, {
-      uid,
-      displayName: senderName,
-      text: messageText,
-      cost: MESSAGE_COST,
-      createdAt: FieldValue.serverTimestamp()
-    });
-
-    transaction.create(ledgerEntry, {
-      type: "group_message",
-      amount: -MESSAGE_COST,
-      note: `Message in ${groupSnapshot.data().name || "group"}`,
-      groupId,
-      messageId: messageRef.id,
-      createdAt: FieldValue.serverTimestamp()
-    });
-
-    return {
-      messageId: messageRef.id,
-      coins: nextBalance,
-      displayName: senderName
-    };
-  });
-
-  return {
-    success: true,
-    message: {
-      id: result.messageId,
-      uid,
-      displayName: result.displayName,
-      text: messageText,
-      cost: MESSAGE_COST,
-      createdAt: Date.now()
-    },
-    coins: result.coins
-  };
+// Group messaging has been disabled.
+exports.sendGroupMessage = onCall(async () => {
+  throw new HttpsError("permission-denied", "Group messaging is disabled.");
 });
 
-// Reads group messages through the authenticated backend.
-exports.getGroupMessages = onCall(async (request) => {
-  requireAuth(request);
-
-  const groupId = typeof request.data?.groupId === "string"
-    ? request.data.groupId.trim()
-    : "";
-
-  if (!groupId) {
-    throw new HttpsError("invalid-argument", "Group is required.");
-  }
-
-  const db = getFirestore();
-  const groupRef = db.collection("groups").doc(groupId);
-  const groupSnapshot = await groupRef.get();
-
-  if (!groupSnapshot.exists) {
-    throw new HttpsError("not-found", "This group could not be found.");
-  }
-
-  const snapshot = await groupRef.collection("messages")
-    .orderBy("createdAt", "desc")
-    .limit(100)
-    .get();
-
-  const messages = snapshot.docs.map(doc => ({
-    id: doc.id,
-    ...doc.data(),
-    createdAt: doc.data().createdAt?.toMillis?.() ?? Date.now()
-  })).reverse();
-
-  return { success: true, messages };
+exports.getGroupMessages = onCall(async () => {
+  throw new HttpsError("permission-denied", "Group messaging is disabled.");
 });
 
 // Only a super-admin can grant coins to another account.
