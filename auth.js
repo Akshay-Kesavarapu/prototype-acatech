@@ -180,12 +180,23 @@ function ensureFirebaseProfile(firebaseUser, details = {}) {
 async function syncFirebaseRole(firebaseUser, profile) {
   const { getIdTokenResult } = await getFirebaseAuthModules();
 
-  // Force-refresh the token so newly assigned claims are fetched.
   const tokenResult = await getIdTokenResult(firebaseUser, true);
   const claimRole = tokenResult.claims.role;
 
   const allowedRoles = ['user', 'admin', 'super-admin'];
   profile.role = allowedRoles.includes(claimRole) ? claimRole : 'user';
+
+  if (window.API && typeof API.setCurrentUser === 'function') {
+    API.setCurrentUser(profile);
+  }
+
+  if (typeof syncStateFromApi === 'function') {
+    try {
+      await syncStateFromApi();
+    } catch (error) {
+      console.warn('Could not refresh application data:', error);
+    }
+  }
 
   saveState();
   return profile;

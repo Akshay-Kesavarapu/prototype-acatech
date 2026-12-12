@@ -1,18 +1,19 @@
+
 /**
  * HireTrainers Client Data Adapter (api.js)
- * ─────────────────────────────────────────────────────────────────────────────
- * Provides an empty in-memory adapter until a production source is connected:
- * - Users, KYC status, and Role permissions
- * - Wallet balances and transactional Ledger
- * - Trainings, atomic Seat counts, and Private Session Links
- * - Enrolment state and payment verification
- * - Job postings, Applications, and Audit Log
  *
- * Security & Integrity:
- * - The UI NEVER decides KYC, coin balance, or enrolment state.
- * - All methods return Promises with realistic network delays (150-250ms).
- * - No user credentials or passwords are saved in localStorage/sessionStorage.
- * - Sign-in displays "Sign-in is not connected yet." unless ?test=1 or testMode is active.
+ * Firebase-backed features:
+ * - Wallet initialization, balance and coin spending
+ * - Job creation and public job listing
+ * - Group creation and group messaging
+ * - Private Resume Drive
+ * - Job application submission
+ *
+ * Remaining local-only features:
+ * - Trainings and enrolments
+ * - Referral system
+ * - Reports and report moderation
+ * - Application listing
  */
 
 (function(window) {
@@ -30,8 +31,6 @@
     return 'id_' + Math.random().toString(36).substr(2, 9) + '_' + Date.now().toString(36);
   }
 
-  // Empty client-side collections. Replace these API methods with your production
-  // data source; no sample records are shipped with the application.
   function createInitialData() {
     return {
       users: [],
@@ -49,46 +48,95 @@
       messages: []
     };
   }
-  // Live in-memory database instance
+
   let DB = createInitialData();
   let currentUserId = null;
   let testModeOverride = null;
+  let firebaseDataModulesPromise = null;
 
-  // ── Public API Object ──────────────────────────────────────────────────────
+  async function getFirebaseDataModules() {
+    if (!firebaseDataModulesPromise) {
+      firebaseDataModulesPromise = Promise.all([
+        import('./firebase.js'),
+        import('https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js'),
+        import('https://www.gstatic.com/firebasejs/11.10.0/firebase-functions.js'),
+        import('https://www.gstatic.com/firebasejs/11.10.0/firebase-storage.js')
+      ]).then(([config, firestore, functionsApi, storageApi]) => ({
+        ...config,
+        ...firestore,
+        ...functionsApi,
+        storageApi
+      }));
+    }
+
+    return firebaseDataModulesPromise;
+  }
+
   const API = {
+
+    // ─────────────────────────────────────────────
     // Session Management
+    // ─────────────────────────────────────────────
+
+    setCurrentUser(profile) {
+      if (!profile || !profile.id) {
+        currentUserId = null;
+        return;
+      }
+
+      currentUserId = profile.id;
+
+      const index = DB.users.findIndex(user => user.id === profile.id);
+
+      if (index >= 0) {
+        DB.users[index] = clone(profile);
+      } else {
+        DB.users.push(clone(profile));
+      }
+    },
+
     async getCurrentUser() {
-      await delay(60);
+      await delay(30);
+
       if (!currentUserId) return null;
+
       const user = DB.users.find(u => u.id === currentUserId);
+
       return user ? clone(user) : null;
     },
 
     async signIn(email, password) {
       await delay(180);
-      return { ok: false, error: 'Sign-in is handled by the configured authentication provider.' };
+
+      return {
+        ok: false,
+        error: 'Sign-in is handled by the configured authentication provider.'
+      };
     },
 
     async signOut() {
-      await delay(100);
+      await delay(50);
       currentUserId = null;
+
       return { ok: true };
     },
 
+    // ─────────────────────────────────────────────
+    // KYC Verification (currently local-only)
+    // ─────────────────────────────────────────────
 
-    // KYC Verification (Server Authoritative)
     async verifyKyc(userId, docDetails = {}) {
       await delay(250);
+
       const targetId = userId || currentUserId;
       const user = DB.users.find(u => u.id === targetId);
+
       if (!user) return { ok: false, error: 'User not found' };
 
-      // Update truthful KYC status on server
       user.kycVerified = true;
       user.verified = true;
       user.kycStatus = 'Verified';
 
-      // Add audit log entry
       DB.auditLog.unshift({
         id: uid(),
         time: Date.now(),
@@ -100,10 +148,13 @@
       return { ok: true, user: clone(user) };
     },
 
-    // Trainings & Enrolment
+    // ─────────────────────────────────────────────
+    // Trainings & Enrolment (currently local-only)
+    // ─────────────────────────────────────────────
+
     async getTrainings() {
       await delay(120);
-      // Strip private links from public listing
+
       return DB.trainings.map(t => {
         const item = clone(t);
         delete item.privateLink;
@@ -113,43 +164,61 @@
 
     async getTraining(trainingId) {
       await delay(100);
+
       const training = DB.trainings.find(t => t.id === trainingId);
+
       if (!training) return null;
+
       return clone(training);
     },
 
     async getTrainingLink(trainingId) {
       await delay(120);
+
       if (!currentUserId) {
         return { ok: false, error: 'Authentication required' };
       }
+
       const key = `${trainingId}_${currentUserId}`;
       const enr = DB.enrollments[key];
+
       if (!enr || enr.status !== 'paid') {
-        return { ok: false, error: 'Paid enrollment required to unlock session link.' };
+        return {
+          ok: false,
+          error: 'Paid enrollment required to unlock session link.'
+        };
       }
+
       const link = DB.privateLinks[trainingId];
+
       if (!link) {
-        return { ok: false, error: 'Session link not yet published for this training.' };
+        return {
+          ok: false,
+          error: 'Session link not yet published for this training.'
+        };
       }
+
       return { ok: true, link };
     },
 
     async enrollTraining(trainingId) {
       await delay(250);
+
       if (!currentUserId) {
         return { ok: false, error: 'Please sign in to enroll.' };
       }
 
       const user = DB.users.find(u => u.id === currentUserId);
+
       if (!user) return { ok: false, error: 'User not found' };
 
-      // Role check: super-admin cannot enroll in trainings
       if (user.role === 'super-admin') {
-        return { ok: false, error: 'Super-admin cannot enroll as a learner.' };
+        return {
+          ok: false,
+          error: 'Super-admin cannot enroll as a learner.'
+        };
       }
 
-      // KYC gate check
       if (!user.kycVerified) {
         return {
           ok: false,
@@ -159,27 +228,39 @@
       }
 
       const training = DB.trainings.find(t => t.id === trainingId);
-      if (!training) return { ok: false, error: 'Training not found' };
-      if (training.status === 'hidden') return { ok: false, error: 'Training is not open for enrollment.' };
 
-      // Seat availability check
+      if (!training) return { ok: false, error: 'Training not found' };
+
+      if (training.status === 'hidden') {
+        return {
+          ok: false,
+          error: 'Training is not open for enrollment.'
+        };
+      }
+
       if (training.seats !== null && training.enrolledCount >= training.seats) {
-        return { ok: false, error: 'This training is fully booked.' };
+        return {
+          ok: false,
+          error: 'This training is fully booked.'
+        };
       }
 
       const key = `${trainingId}_${currentUserId}`;
+
       if (DB.enrollments[key] && DB.enrollments[key].status === 'paid') {
-        return { ok: false, error: 'You are already enrolled in this training.' };
+        return {
+          ok: false,
+          error: 'You are already enrolled in this training.'
+        };
       }
 
-      // Record successful enrolment & payment
       DB.enrollments[key] = {
         status: 'paid',
         paidAt: Date.now()
       };
+
       training.enrolledCount = (training.enrolledCount || 0) + 1;
 
-      // Add audit log
       DB.auditLog.unshift({
         id: uid(),
         time: Date.now(),
@@ -198,21 +279,29 @@
 
     async getEnrollment(trainingId, userId) {
       await delay(80);
+
       const uidToCheck = userId || currentUserId;
+
       if (!uidToCheck) return null;
+
       const key = `${trainingId}_${uidToCheck}`;
+
       return DB.enrollments[key] ? clone(DB.enrollments[key]) : null;
     },
 
     async getMyLearning(userId) {
       await delay(120);
+
       const uidToCheck = userId || currentUserId;
+
       if (!uidToCheck) return [];
 
       const enrolledTrainings = [];
+
       for (const t of DB.trainings) {
         const key = `${t.id}_${uidToCheck}`;
         const enr = DB.enrollments[key];
+
         if (enr && enr.status === 'paid') {
           const item = clone(t);
           item.enrollment = clone(enr);
@@ -220,16 +309,24 @@
           enrolledTrainings.push(item);
         }
       }
+
       return enrolledTrainings;
     },
 
     async duplicateTraining(trainingId) {
       await delay(150);
+
       const user = DB.users.find(u => u.id === currentUserId);
+
       if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return { ok: false, error: 'Not allowed: Staff privileges required.' };
+        return {
+          ok: false,
+          error: 'Not allowed: Staff privileges required.'
+        };
       }
+
       const source = DB.trainings.find(t => t.id === trainingId);
+
       if (!source) return { ok: false, error: 'Training not found' };
 
       const newTraining = clone(source);
@@ -240,6 +337,7 @@
       newTraining.createdAt = Date.now();
 
       const idx = DB.trainings.findIndex(t => t.id === trainingId);
+
       DB.trainings.splice(idx + 1, 0, newTraining);
 
       DB.auditLog.unshift({
@@ -255,14 +353,22 @@
 
     async toggleHideTraining(trainingId) {
       await delay(150);
+
       const user = DB.users.find(u => u.id === currentUserId);
+
       if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return { ok: false, error: 'Not allowed: Staff privileges required.' };
+        return {
+          ok: false,
+          error: 'Not allowed: Staff privileges required.'
+        };
       }
+
       const training = DB.trainings.find(t => t.id === trainingId);
+
       if (!training) return { ok: false, error: 'Training not found' };
 
       const willHide = training.status !== 'hidden';
+
       training.status = willHide ? 'hidden' : 'published';
 
       DB.auditLog.unshift({
@@ -273,20 +379,32 @@
         detail: `${willHide ? 'Hid' : 'Unhid'} training: "${training.title}"`
       });
 
-      return { ok: true, status: training.status, training: clone(training) };
+      return {
+        ok: true,
+        status: training.status,
+        training: clone(training)
+      };
     },
 
     async deleteTraining(trainingId) {
       await delay(180);
+
       const user = DB.users.find(u => u.id === currentUserId);
+
       if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return { ok: false, error: 'Not allowed: Staff privileges required.' };
+        return {
+          ok: false,
+          error: 'Not allowed: Staff privileges required.'
+        };
       }
+
       const idx = DB.trainings.findIndex(t => t.id === trainingId);
+
       if (idx === -1) return { ok: false, error: 'Training not found' };
 
       const training = DB.trainings[idx];
       const enrolledCount = training.enrolledCount || 0;
+
       DB.trainings.splice(idx, 1);
       delete DB.privateLinks[trainingId];
 
@@ -303,11 +421,18 @@
 
     async getEnrolledCount(trainingId) {
       await delay(100);
+
       const user = DB.users.find(u => u.id === currentUserId);
+
       if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return { ok: false, error: 'Not allowed: Staff privileges required.' };
+        return {
+          ok: false,
+          error: 'Not allowed: Staff privileges required.'
+        };
       }
+
       const training = DB.trainings.find(t => t.id === trainingId);
+
       if (!training) return { ok: false, error: 'Training not found' };
 
       DB.auditLog.unshift({
@@ -318,30 +443,56 @@
         detail: `Viewed enrolled count (${training.enrolledCount || 0}) for training: "${training.title}"`
       });
 
-      return { ok: true, count: training.enrolledCount || 0, title: training.title };
+      return {
+        ok: true,
+        count: training.enrolledCount || 0,
+        title: training.title
+      };
     },
+
+    // ─────────────────────────────────────────────
+    // Profile Management (currently local-only)
+    // ─────────────────────────────────────────────
 
     async updateProfile(userId, { displayName, phone, photo } = {}) {
       await delay(180);
+
       const targetId = userId || currentUserId;
+
       if (!targetId) return { ok: false, error: 'Authentication required' };
+
       const user = DB.users.find(u => u.id === targetId);
+
       if (!user) return { ok: false, error: 'User not found' };
 
       if (displayName !== undefined) {
         const cleanName = (displayName || '').trim();
+
         if (cleanName.length < 2 || cleanName.length > 60) {
-          return { ok: false, error: 'Name must be between 2 and 60 characters.' };
+          return {
+            ok: false,
+            error: 'Name must be between 2 and 60 characters.'
+          };
         }
+
         user.displayName = cleanName;
       }
 
       if (phone !== undefined) {
         const digits = (phone || '').replace(/\D/g, '');
-        const cleanDigits = (digits.length === 12 && digits.startsWith('91')) ? digits.slice(2) : digits;
+
+        const cleanDigits =
+          (digits.length === 12 && digits.startsWith('91'))
+            ? digits.slice(2)
+            : digits;
+
         if (!/^[6-9]\d{9}$/.test(cleanDigits)) {
-          return { ok: false, error: 'Please enter a valid 10-digit Indian mobile number.' };
+          return {
+            ok: false,
+            error: 'Please enter a valid 10-digit Indian mobile number.'
+          };
         }
+
         user.phone = cleanDigits;
       }
 
@@ -362,14 +513,18 @@
 
     async deleteAccount(userId) {
       await delay(200);
+
       const targetId = userId || currentUserId;
+
       if (!targetId) return { ok: false, error: 'Authentication required' };
+
       const idx = DB.users.findIndex(u => u.id === targetId);
+
       if (idx === -1) return { ok: false, error: 'User not found' };
 
       const user = DB.users[idx];
-      DB.users.splice(idx, 1);
 
+      DB.users.splice(idx, 1);
       DB.jobs = DB.jobs.filter(j => j.posterId !== targetId);
       DB.applications = DB.applications.filter(a => a.applicantId !== targetId);
       DB.ledger = DB.ledger.filter(l => l.userId !== targetId);
@@ -391,7 +546,9 @@
 
     async logAudit(action, detail) {
       await delay(50);
+
       const user = DB.users.find(u => u.id === currentUserId);
+
       DB.auditLog.unshift({
         id: uid(),
         time: Date.now(),
@@ -399,174 +556,645 @@
         action,
         detail
       });
+
       return { ok: true };
     },
 
-    // Wallet & Coins
-    async getWallet(userId) {
-      await delay(100);
-      const targetId = userId || currentUserId;
-      const user = DB.users.find(u => u.id === targetId);
-      if (!user) return { ok: false, error: 'User not found' };
+    // ─────────────────────────────────────────────
+    // Wallet & Coins (Firebase)
+    // ─────────────────────────────────────────────
 
-      const userLedger = DB.ledger.filter(l => l.userId === targetId);
-      return {
-        ok: true,
-        coins: user.coins || 0,
-        ledger: clone(userLedger)
-      };
+    async ensureMyWallet() {
+      try {
+        const { functions, httpsCallable } = await getFirebaseDataModules();
+
+        const call = httpsCallable(functions, 'ensureMyWallet');
+        const result = await call({});
+
+        return {
+          ok: true,
+          coins: result.data?.coins ?? 0
+        };
+      } catch (error) {
+        console.error('Wallet initialization failed:', error);
+
+        return {
+          ok: false,
+          error: error?.message || 'Could not initialize wallet.'
+        };
+      }
     },
 
-    async purchaseCoins(userId, amount) {
-      await delay(200);
-      const targetId = userId || currentUserId;
-      const user = DB.users.find(u => u.id === targetId);
-      if (!user) return { ok: false, error: 'User not found' };
+    async getWallet(userId) {
+      try {
+        if (userId && userId !== currentUserId) {
+          return {
+            ok: false,
+            error: 'You can only access your own wallet.'
+          };
+        }
 
-      if (!Number.isFinite(amount) || amount <= 0) {
-        return { ok: false, error: 'Coin packages are not configured.' };
+        const { functions, httpsCallable } = await getFirebaseDataModules();
+
+        const call = httpsCallable(functions, 'getMyWallet');
+        const result = await call({});
+
+        const data = result.data || {};
+
+        const ledger = (data.ledger || []).map(entry => ({
+          id: entry.id,
+          userId: currentUserId,
+          type: entry.type,
+          amount: entry.amount,
+          note: entry.note || '',
+          at: entry.createdAt?.toMillis?.() || Date.now()
+        }));
+
+        const user = DB.users.find(u => u.id === currentUserId);
+
+        if (user) {
+          user.coins = Number(data.coins || 0);
+        }
+
+        DB.ledger = [
+          ...DB.ledger.filter(entry => entry.userId !== currentUserId),
+          ...ledger
+        ];
+
+        return {
+          ok: true,
+          coins: Number(data.coins || 0),
+          ledger: clone(ledger)
+        };
+      } catch (error) {
+        console.error('Wallet fetch failed:', error);
+
+        return {
+          ok: false,
+          error: error?.message || 'Could not load wallet.'
+        };
       }
-      user.coins = (user.coins || 0) + amount;
-      const entry = {
-        id: uid(),
-        userId: targetId,
-        type: 'purchase',
-        amount: amount,
-        note: `Purchased ${amount} coins`,
-        at: Date.now()
-      };
-      DB.ledger.unshift(entry);
+    },
 
+    async purchaseCoins() {
       return {
-        ok: true,
-        coins: user.coins,
-        ledger: clone(DB.ledger.filter(l => l.userId === targetId))
+        ok: false,
+        error: 'Coming soon! Coin purchases will be available in a future update.'
       };
     },
 
     async deductCoins(userId, amount, note = '') {
-      await delay(120);
-      const targetId = userId || currentUserId;
-      const user = DB.users.find(u => u.id === targetId);
-      if (!user) return { ok: false, error: 'User not found' };
-      if ((user.coins || 0) < amount) {
-        return { ok: false, error: 'Insufficient coins in wallet.' };
+      try {
+        if (userId && userId !== currentUserId) {
+          return {
+            ok: false,
+            error: 'You can only spend coins from your own wallet.'
+          };
+        }
+
+        const { functions, httpsCallable } = await getFirebaseDataModules();
+
+        const call = httpsCallable(functions, 'spendCoins');
+
+        const result = await call({
+          amount: Number(amount),
+          note: String(note || 'Coin deduction')
+        });
+
+        const user = DB.users.find(u => u.id === currentUserId);
+
+        if (user) {
+          user.coins = Number(result.data?.coins || 0);
+        }
+
+        return {
+          ok: true,
+          coins: Number(result.data?.coins || 0)
+        };
+      } catch (error) {
+        console.error('Coin deduction failed:', error);
+
+        return {
+          ok: false,
+          error: error?.message || 'Could not deduct coins.'
+        };
       }
-
-      user.coins -= amount;
-      const entry = {
-        id: uid(),
-        userId: targetId,
-        type: 'post',
-        amount: -amount,
-        note: note || `Deducted ${amount} coins`,
-        at: Date.now()
-      };
-      DB.ledger.unshift(entry);
-
-      return { ok: true, coins: user.coins };
     },
 
-    // Jobs & Postings
+    // ─────────────────────────────────────────────
+    // Jobs & Postings (Firebase)
+    // ─────────────────────────────────────────────
+
     async getJobs() {
-      await delay(120);
-      return clone(DB.jobs);
+      try {
+        const { functions, httpsCallable } = await getFirebaseDataModules();
+
+        const getPublicJobs = httpsCallable(functions, 'getPublicJobs');
+        const result = await getPublicJobs();
+
+        const jobs = result.data?.jobs || [];
+
+        DB.jobs = clone(jobs);
+
+        return clone(DB.jobs);
+      } catch (error) {
+        console.error('Firebase getJobs failed:', error);
+
+        return clone(DB.jobs);
+      }
     },
 
     async getJob(id) {
-      await delay(80);
-      const j = DB.jobs.find(x => x.id === id);
-      return j ? clone(j) : null;
+      const jobs = await this.getJobs();
+
+      const job = jobs.find(item => item.id === id);
+
+      return job ? clone(job) : null;
     },
 
     async postJob(jobData) {
-      await delay(200);
-      if (!currentUserId) return { ok: false, error: 'Sign-in required' };
-      const user = DB.users.find(u => u.id === currentUserId);
-      if (!user) return { ok: false, error: 'User not found' };
+      try {
+        if (!currentUserId) {
+          return { ok: false, error: 'Sign-in required' };
+        }
 
-      if ((user.coins || 0) < 1) {
-        return { ok: false, error: 'Posting requires at least 1 coin.' };
+        const { functions, httpsCallable } = await getFirebaseDataModules();
+
+        const createJob = httpsCallable(functions, 'createJob');
+
+        const result = await createJob({
+          groupId: jobData.groupId || '',
+          title: jobData.title,
+          location: jobData.location || '',
+          skills: jobData.skills || [],
+          spotsTotal: jobData.spotsTotal || 0,
+          postType: jobData.postType || 'form',
+          template: jobData.template || '',
+          pay: jobData.pay || '',
+          endDate: jobData.endDate || ''
+        });
+
+        const data = result.data;
+
+        if (!data?.success || !data.job) {
+          return {
+            ok: false,
+            error: 'Job could not be published.'
+          };
+        }
+
+        DB.jobs = DB.jobs.filter(job => job.id !== data.job.id);
+        DB.jobs.unshift(data.job);
+
+        const user = DB.users.find(item => item.id === currentUserId);
+
+        if (user) {
+          user.coins = data.coins;
+        }
+
+        DB.ledger.unshift({
+          id: uid(),
+          userId: currentUserId,
+          type: 'spend',
+          amount: -1,
+          note: `Post: ${data.job.title}`,
+          at: Date.now()
+        });
+
+        return {
+          ok: true,
+          job: clone(data.job),
+          coins: data.coins
+        };
+      } catch (error) {
+        console.error('Firebase postJob failed:', error);
+
+        return {
+          ok: false,
+          error: error.message || 'Unable to publish job.'
+        };
+      }
+    },
+
+    // ─────────────────────────────────────────────
+    // Groups (Firestore / Firebase)
+    // ─────────────────────────────────────────────
+
+    async getGroups() {
+      const { auth, db, collection, getDocs } =
+        await getFirebaseDataModules();
+
+      if (!auth.currentUser) return [];
+
+      const snapshot = await getDocs(collection(db, 'groups'));
+
+      const groups = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      }));
+
+      groups.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      DB.groups = groups;
+
+      return clone(groups);
+    },
+
+    async createGroup({ name, type } = {}) {
+      const cleanName = typeof name === 'string' ? name.trim() : '';
+
+      if (!cleanName) {
+        return { ok: false, error: 'Group name is required.' };
       }
 
-      user.coins -= 1;
-      const newJob = {
-        id: uid(),
-        posterId: user.id,
-        groupId: jobData.groupId || null,
-        title: jobData.title,
-        location: jobData.location || '',
-        skills: jobData.skills || [],
-        spotsTotal: parseInt(jobData.spotsTotal || 1, 10),
-        spotsFilled: 0,
-        postType: jobData.postType || 'form',
-        template: jobData.template || '',
-        pay: jobData.pay || '',
-        endDate: jobData.endDate || '',
-        createdAt: Date.now(),
-        lastActivity: Date.now(),
-        closed: false,
-        removed: false
-      };
+      if (!['technical', 'non-technical'].includes(type)) {
+        return { ok: false, error: 'Choose a valid group type.' };
+      }
 
-      DB.jobs.unshift(newJob);
-      DB.ledger.unshift({
-        id: uid(),
-        userId: user.id,
-        type: 'post',
-        amount: -1,
-        note: `Posted job: ${newJob.title}`,
-        at: Date.now()
-      });
+      try {
+        const { functions, httpsCallable } = await getFirebaseDataModules();
 
-      return { ok: true, job: clone(newJob), coins: user.coins };
+        const createGroupCall = httpsCallable(functions, 'createGroup');
+
+        const result = await createGroupCall({
+          name: cleanName,
+          type
+        });
+
+        const group = result.data?.group;
+
+        if (!result.data?.success || !group?.id) {
+          return {
+            ok: false,
+            error: 'The server did not confirm group creation.'
+          };
+        }
+
+        const index = DB.groups.findIndex(item => item.id === group.id);
+
+        if (index >= 0) {
+          DB.groups[index] = group;
+        } else {
+          DB.groups.unshift(group);
+        }
+
+        return { ok: true, group };
+      } catch (error) {
+        console.error('Create group failed:', error);
+
+        return {
+          ok: false,
+          error: error?.message || 'Could not create the group.'
+        };
+      }
     },
 
-    // Groups
-    async getGroups() {
-      await delay(80);
-      return clone(DB.groups);
+    // ─────────────────────────────────────────────
+    // Group Messaging & Wallet Administration
+    // ─────────────────────────────────────────────
+
+    async getGroupMessages(groupId) {
+      try {
+        const { functions, httpsCallable } = await getFirebaseDataModules();
+
+        const call = httpsCallable(functions, 'getGroupMessages');
+        const result = await call({ groupId });
+
+        return {
+          ok: true,
+          messages: result.data?.messages || []
+        };
+      } catch (error) {
+        console.error('Loading group messages failed:', error);
+
+        return {
+          ok: false,
+          error: error?.message || 'Could not load group messages.'
+        };
+      }
     },
 
-    // Applications
+    async sendGroupMessage(groupId, text) {
+      try {
+        const cleanText = String(text || '').trim();
+
+        if (!cleanText) {
+          return { ok: false, error: 'Please enter a message.' };
+        }
+
+        const { functions, httpsCallable } = await getFirebaseDataModules();
+
+        const call = httpsCallable(functions, 'sendGroupMessage');
+
+        const result = await call({
+          groupId,
+          text: cleanText
+        });
+
+        const data = result.data || {};
+
+        const user = DB.users.find(u => u.id === currentUserId);
+
+        if (user) {
+          user.coins = Number(data.coins || 0);
+        }
+
+        return {
+          ok: !!data.success,
+          message: data.message || null,
+          coins: Number(data.coins || 0)
+        };
+      } catch (error) {
+        console.error('Sending group message failed:', error);
+
+        return {
+          ok: false,
+          error: error?.message || 'Could not send your message.'
+        };
+      }
+    },
+
+    async grantCoins(targetUid, amount, reason) {
+      try {
+        const { functions, httpsCallable } = await getFirebaseDataModules();
+
+        const call = httpsCallable(functions, 'grantCoins');
+
+        const result = await call({
+          targetUid,
+          amount: Number(amount),
+          reason: String(reason || '').trim()
+        });
+
+        return {
+          ok: !!result.data?.success,
+          coins: Number(result.data?.coins || 0)
+        };
+      } catch (error) {
+        console.error('Granting coins failed:', error);
+
+        return {
+          ok: false,
+          error: error?.message || 'Could not grant coins.'
+        };
+      }
+    },
+
+    // ─────────────────────────────────────────────
+    // Private Resume Drive (Firebase Storage)
+    // ─────────────────────────────────────────────
+
+    async uploadDriveFile(file) {
+      try {
+        if (!currentUserId) {
+          throw new Error('Please sign in first.');
+        }
+
+        const {
+          auth,
+          storage,
+          functions,
+          httpsCallable,
+          storageApi
+        } = await getFirebaseDataModules();
+
+        const uid = auth.currentUser?.uid;
+
+        if (!uid || uid !== currentUserId) {
+          throw new Error('Your Firebase session is not valid.');
+        }
+
+        const allowedExtensions = [
+          '.pdf',
+          '.jpg',
+          '.jpeg',
+          '.png',
+          '.doc',
+          '.docx'
+        ];
+
+        const extension = file.name.toLowerCase().match(/\.[^.]+$/)?.[0];
+
+        if (!allowedExtensions.includes(extension)) {
+          throw new Error('Unsupported file type.');
+        }
+
+        if (!file.size || file.size >= 10 * 1024 * 1024) {
+          throw new Error('File must be smaller than 10 MB.');
+        }
+
+        const fileId = uid + '_' + Date.now() + '_' +
+          Math.random().toString(36).slice(2, 8);
+
+        const storagePath = `drive/${uid}/${fileId}`;
+
+        const storageRef = storageApi.ref(storage, storagePath);
+
+        await storageApi.uploadBytes(storageRef, file, {
+          contentType: file.type || 'application/octet-stream',
+          customMetadata: {
+            ownerUid: uid,
+            fileId
+          }
+        });
+
+        const saveMetadata = httpsCallable(
+          functions,
+          'saveDriveFileMetadata'
+        );
+
+        const result = await saveMetadata({
+          fileId,
+          name: file.name,
+          size: file.size,
+          contentType: file.type || 'application/octet-stream'
+        });
+
+        if (!result.data?.success) {
+          throw new Error('Could not register the uploaded file.');
+        }
+
+        return {
+          ok: true,
+          file: {
+            id: fileId,
+            ownerId: uid,
+            name: file.name,
+            size: file.size,
+            contentType: file.type,
+            storagePath,
+            createdAt: Date.now(),
+            hidden: false
+          }
+        };
+      } catch (error) {
+        console.error('Drive upload failed:', error);
+
+        return {
+          ok: false,
+          error: error?.message || 'Could not upload your file.'
+        };
+      }
+    },
+
+    async getDriveFiles() {
+      try {
+        if (!currentUserId) return [];
+
+        const { auth, db, collection, getDocs } =
+          await getFirebaseDataModules();
+
+        const uid = auth.currentUser?.uid;
+
+        if (!uid || uid !== currentUserId) return [];
+
+        const filesRef = collection(db, 'driveFiles', uid, 'files');
+
+        const snapshot = await getDocs(filesRef);
+
+        return snapshot.docs.map(doc => {
+          const data = doc.data();
+
+          return {
+            ...data,
+            id: doc.id,
+            ownerId: uid,
+            createdAt: data.createdAt?.toMillis?.() || Date.now()
+          };
+        });
+      } catch (error) {
+        console.error('Loading Drive files failed:', error);
+        throw error;
+      }
+    },
+
+    // ─────────────────────────────────────────────
+    // Job Applications
+    // ─────────────────────────────────────────────
+
+    async createJobApplication(jobId, fileId) {
+      try {
+        if (!currentUserId) {
+          return {
+            ok: false,
+            error: 'Please sign in first.'
+          };
+        }
+
+        const { functions, httpsCallable } =
+          await getFirebaseDataModules();
+
+        const createApplication = httpsCallable(
+          functions,
+          'createJobApplication'
+        );
+
+        const result = await createApplication({
+          jobId,
+          fileId
+        });
+
+        const data = result.data;
+
+        if (!data?.success || !data.application) {
+          return {
+            ok: false,
+            error: 'The application was not confirmed by the server.'
+          };
+        }
+
+        return {
+          ok: true,
+          application: data.application
+        };
+      } catch (error) {
+        console.error('Job application submission failed:', error);
+
+        return {
+          ok: false,
+          error: error?.message || 'Could not submit your application.'
+        };
+      }
+    },
+
+    // NOTE: This is still local-only.
+    // We will replace it with a secure Firebase callable function.
     async getApplications(filter = {}) {
       await delay(100);
+
       let apps = DB.applications;
-      if (filter.jobId) apps = apps.filter(a => a.jobId === filter.jobId);
-      if (filter.applicantId) apps = apps.filter(a => a.applicantId === filter.applicantId);
+
+      if (filter.jobId) {
+        apps = apps.filter(a => a.jobId === filter.jobId);
+      }
+
+      if (filter.applicantId) {
+        apps = apps.filter(a => a.applicantId === filter.applicantId);
+      }
+
       return clone(apps);
     },
 
-    // Staff & Superadmin Features
+    // ─────────────────────────────────────────────
+    // Staff & Superadmin Features (currently local-only)
+    // ─────────────────────────────────────────────
+
     async getAuditLog() {
       await delay(100);
+
       const user = DB.users.find(u => u.id === currentUserId);
+
       if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return { ok: false, error: 'Access denied: staff privileges required.' };
+        return {
+          ok: false,
+          error: 'Access denied: staff privileges required.'
+        };
       }
-      return { ok: true, log: clone(DB.auditLog) };
+
+      return {
+        ok: true,
+        log: clone(DB.auditLog)
+      };
     },
 
     async getUsers() {
       await delay(100);
+
       const user = DB.users.find(u => u.id === currentUserId);
+
       if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return { ok: false, error: 'Access denied.' };
+        return {
+          ok: false,
+          error: 'Access denied.'
+        };
       }
-      return { ok: true, users: clone(DB.users) };
+
+      return {
+        ok: true,
+        users: clone(DB.users)
+      };
     },
 
     async updateUserRole(targetUserId, newRole) {
       await delay(150);
+
       const user = DB.users.find(u => u.id === currentUserId);
+
       if (!user || user.role !== 'super-admin') {
-        return { ok: false, error: 'Only Super-Admin can modify user roles.' };
+        return {
+          ok: false,
+          error: 'Only Super-Admin can modify user roles.'
+        };
       }
 
       const target = DB.users.find(u => u.id === targetUserId);
-      if (!target) return { ok: false, error: 'Target user not found.' };
+
+      if (!target) {
+        return { ok: false, error: 'Target user not found.' };
+      }
 
       target.role = newRole;
+
       DB.auditLog.unshift({
         id: uid(),
         time: Date.now(),
@@ -578,106 +1206,328 @@
       return { ok: true, user: clone(target) };
     },
 
-    // ── Referral System ─────────────────────────────────────────────────────────────────
+    // ─────────────────────────────────────────────
+    // Referral System (currently local-only)
+    // ─────────────────────────────────────────────
 
     validateReferralCode(code) {
-      if (!code || typeof code !== 'string') return { ok: false, error: 'Invalid referral code.' };
+      if (!code || typeof code !== 'string') {
+        return { ok: false, error: 'Invalid referral code.' };
+      }
+
       const upperCode = code.trim().toUpperCase();
+
       const referrer = DB.users.find(u => u.referralCode === upperCode);
-      if (!referrer) return { ok: false, error: 'Referral code not found.' };
-      return { ok: true, referrer: { id: referrer.id, displayName: referrer.displayName, handle: referrer.handle } };
+
+      if (!referrer) {
+        return { ok: false, error: 'Referral code not found.' };
+      }
+
+      return {
+        ok: true,
+        referrer: {
+          id: referrer.id,
+          displayName: referrer.displayName,
+          handle: referrer.handle
+        }
+      };
     },
 
     async applyReferralCode(newUserId, code) {
       await delay(150);
-      if (!code || typeof code !== 'string') return { ok: false, error: 'Invalid referral code.' };
+
+      if (!code || typeof code !== 'string') {
+        return { ok: false, error: 'Invalid referral code.' };
+      }
+
       const upperCode = code.trim().toUpperCase();
+
       const newUser = DB.users.find(u => u.id === newUserId);
-      if (!newUser) return { ok: false, error: 'New user not found.' };
-      if (newUser.referredBy) return { ok: false, error: 'You have already used a referral code.' };
-      if (newUser.role === 'super-admin') return { ok: false, error: 'Super-admin cannot use referral codes.' };
-      if (newUser.referralCode === upperCode) return { ok: false, error: 'You cannot use your own referral code.' };
+
+      if (!newUser) {
+        return { ok: false, error: 'New user not found.' };
+      }
+
+      if (newUser.referredBy) {
+        return {
+          ok: false,
+          error: 'You have already used a referral code.'
+        };
+      }
+
+      if (newUser.role === 'super-admin') {
+        return {
+          ok: false,
+          error: 'Super-admin cannot use referral codes.'
+        };
+      }
+
+      if (newUser.referralCode === upperCode) {
+        return {
+          ok: false,
+          error: 'You cannot use your own referral code.'
+        };
+      }
+
       const referrer = DB.users.find(u => u.referralCode === upperCode);
-      if (!referrer) return { ok: false, error: 'Referral code not found.' };
-      if (referrer.role === 'super-admin') return { ok: false, error: 'Invalid referral code.' };
+
+      if (!referrer) {
+        return { ok: false, error: 'Referral code not found.' };
+      }
+
+      if (referrer.role === 'super-admin') {
+        return { ok: false, error: 'Invalid referral code.' };
+      }
+
       const now = Date.now();
+
       referrer.referralCount = (referrer.referralCount || 0) + 1;
       newUser.referredBy = referrer.id;
-      DB.auditLog.unshift({ id: uid(), time: now, who: newUser.email, action: 'referral_applied', detail: newUser.displayName + ' used code ' + upperCode + ' (referrer: ' + referrer.email + ')' });
-      return { ok: true, referrerCoins: referrer.coins || 0, newUserCoins: newUser.coins || 0 };
+
+      DB.auditLog.unshift({
+        id: uid(),
+        time: now,
+        who: newUser.email,
+        action: 'referral_applied',
+        detail: newUser.displayName + ' used code ' + upperCode +
+          ' (referrer: ' + referrer.email + ')'
+      });
+
+      return {
+        ok: true,
+        referrerCoins: referrer.coins || 0,
+        newUserCoins: newUser.coins || 0
+      };
     },
 
     async getMyReferralStats(userId) {
       await delay(100);
+
       const targetId = userId || currentUserId;
-      if (!targetId) return { ok: false, error: 'Authentication required.' };
+
+      if (!targetId) {
+        return { ok: false, error: 'Authentication required.' };
+      }
+
       const user = DB.users.find(u => u.id === targetId);
+
       if (!user) return { ok: false, error: 'User not found.' };
-      if (user.role === 'super-admin') return { ok: false, error: 'Super-admin has no referral code.' };
-      return { ok: true, code: user.referralCode || null, referralCount: user.referralCount || 0, coinsEarned: 0 };
+
+      if (user.role === 'super-admin') {
+        return {
+          ok: false,
+          error: 'Super-admin has no referral code.'
+        };
+      }
+
+      return {
+        ok: true,
+        code: user.referralCode || null,
+        referralCount: user.referralCount || 0,
+        coinsEarned: 0
+      };
     },
 
-    // ── Report System ─────────────────────────────────────────────────────────────────
+    // ─────────────────────────────────────────────
+    // Report System (currently local-only)
+    // ─────────────────────────────────────────────
 
-    async submitReport({ targetType, targetId, jobId, applicationId, reportedUserId, category, details, muteThread }) {
+    async submitReport({
+      targetType,
+      targetId,
+      jobId,
+      applicationId,
+      reportedUserId,
+      category,
+      details,
+      muteThread
+    }) {
       await delay(200);
-      if (!currentUserId) return { ok: false, error: 'Authentication required.' };
+
+      if (!currentUserId) {
+        return { ok: false, error: 'Authentication required.' };
+      }
+
       const reporter = DB.users.find(u => u.id === currentUserId);
+
       if (!reporter) return { ok: false, error: 'User not found.' };
-      if (!targetType || !category) return { ok: false, error: 'targetType and category are required.' };
+
+      if (!targetType || !category) {
+        return {
+          ok: false,
+          error: 'targetType and category are required.'
+        };
+      }
+
       const now = Date.now();
       let chatSnapshot = null;
+
       if (targetType === 'chat' && jobId && applicationId) {
         const allMsgs = DB.messages || [];
-        chatSnapshot = allMsgs.filter(m => m.jobId === jobId && m.applicationId === applicationId).sort((a, b) => a.sentAt - b.sentAt).slice(-10).map(m => ({ senderId: m.senderId, text: m.text, sentAt: m.sentAt }));
+
+        chatSnapshot = allMsgs
+          .filter(m => m.jobId === jobId && m.applicationId === applicationId)
+          .sort((a, b) => a.sentAt - b.sentAt)
+          .slice(-10)
+          .map(m => ({
+            senderId: m.senderId,
+            text: m.text,
+            sentAt: m.sentAt
+          }));
       }
+
       if (muteThread && jobId && applicationId) {
         const app = DB.applications.find(a => a.id === applicationId);
+
         if (app) app.mutedByReport = true;
       }
-      const report = { id: uid(), reporterId: currentUserId, reporterEmail: reporter.email, targetType, targetId: targetId || null, jobId: jobId || null, applicationId: applicationId || null, reportedUserId: reportedUserId || null, category, details: details || '', chatSnapshot, status: 'open', resolution: null, resolvedBy: null, resolvedAt: null, resolverNote: null, createdAt: now };
+
+      const report = {
+        id: uid(),
+        reporterId: currentUserId,
+        reporterEmail: reporter.email,
+        targetType,
+        targetId: targetId || null,
+        jobId: jobId || null,
+        applicationId: applicationId || null,
+        reportedUserId: reportedUserId || null,
+        category,
+        details: details || '',
+        chatSnapshot,
+        status: 'open',
+        resolution: null,
+        resolvedBy: null,
+        resolvedAt: null,
+        resolverNote: null,
+        createdAt: now
+      };
+
       if (!DB.reports) DB.reports = [];
+
       DB.reports.unshift(report);
-      DB.auditLog.unshift({ id: uid(), time: now, who: reporter.email, action: 'report_submitted', detail: 'Reported ' + targetType + ' (' + (targetId || jobId || 'N/A') + '): ' + category });
-      return { ok: true, report: clone(report) };
+
+      DB.auditLog.unshift({
+        id: uid(),
+        time: now,
+        who: reporter.email,
+        action: 'report_submitted',
+        detail: 'Reported ' + targetType + ' (' +
+          (targetId || jobId || 'N/A') + '): ' + category
+      });
+
+      return {
+        ok: true,
+        report: clone(report)
+      };
     },
 
     async getReports() {
       await delay(120);
-      if (!currentUserId) return { ok: false, error: 'Authentication required.' };
+
+      if (!currentUserId) {
+        return { ok: false, error: 'Authentication required.' };
+      }
+
       const user = DB.users.find(u => u.id === currentUserId);
-      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) return { ok: false, error: 'Access denied: staff privileges required.' };
-      return { ok: true, reports: clone(DB.reports || []) };
+
+      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
+        return {
+          ok: false,
+          error: 'Access denied: staff privileges required.'
+        };
+      }
+
+      return {
+        ok: true,
+        reports: clone(DB.reports || [])
+      };
     },
 
-    async resolveReport(reportId, { resolution, note, removeTargetJob } = {}) {
+    async resolveReport(reportId, {
+      resolution,
+      note,
+      removeTargetJob
+    } = {}) {
       await delay(200);
-      if (!currentUserId) return { ok: false, error: 'Authentication required.' };
+
+      if (!currentUserId) {
+        return { ok: false, error: 'Authentication required.' };
+      }
+
       const user = DB.users.find(u => u.id === currentUserId);
-      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) return { ok: false, error: 'Access denied: staff privileges required.' };
+
+      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
+        return {
+          ok: false,
+          error: 'Access denied: staff privileges required.'
+        };
+      }
+
       if (!DB.reports) DB.reports = [];
+
       const report = DB.reports.find(r => r.id === reportId);
+
       if (!report) return { ok: false, error: 'Report not found.' };
-      if (report.status !== 'open') return { ok: false, error: 'Report is already resolved or dismissed.' };
+
+      if (report.status !== 'open') {
+        return {
+          ok: false,
+          error: 'Report is already resolved or dismissed.'
+        };
+      }
+
       const now = Date.now();
+
       report.status = resolution || 'resolved';
       report.resolvedBy = currentUserId;
       report.resolvedAt = now;
       report.resolverNote = note || '';
+
       if (removeTargetJob && report.jobId) {
         const job = DB.jobs.find(j => j.id === report.jobId);
+
         if (job) {
           job.removed = true;
           job.chatReadOnlyAt = now;
           job.chatDeleteAfter = now + 90 * 86400000;
-          DB.auditLog.unshift({ id: uid(), time: now, who: user.email, action: 'job_removed_via_report', detail: 'Job ' + job.title + ' removed by ' + user.email + ' via report ' + reportId });
+
+          DB.auditLog.unshift({
+            id: uid(),
+            time: now,
+            who: user.email,
+            action: 'job_removed_via_report',
+            detail: 'Job ' + job.title + ' removed by ' +
+              user.email + ' via report ' + reportId
+          });
         }
       }
-      DB.auditLog.unshift({ id: uid(), time: now, who: user.email, action: 'report_' + report.status, detail: 'Report ' + reportId + ' marked ' + report.status + ' by ' + user.email + '. Note: ' + (note || 'none') });
-      DB.notifications.push({ id: uid(), userId: report.reporterId, title: 'Your report was reviewed', message: 'Your report has been ' + report.status + '.' + (note ? ' Note: ' + note : ''), time: now, read: false, type: 'report' });
-      return { ok: true, report: clone(report) };
-    }
 
+      DB.auditLog.unshift({
+        id: uid(),
+        time: now,
+        who: user.email,
+        action: 'report_' + report.status,
+        detail: 'Report ' + reportId + ' marked ' +
+          report.status + ' by ' + user.email +
+          '. Note: ' + (note || 'none')
+      });
+
+      DB.notifications.push({
+        id: uid(),
+        userId: report.reporterId,
+        title: 'Your report was reviewed',
+        message: 'Your report has been ' + report.status +
+          '.' + (note ? ' Note: ' + note : ''),
+        time: now,
+        read: false,
+        type: 'report'
+      });
+
+      return {
+        ok: true,
+        report: clone(report)
+      };
+    }
   };
 
   window.API = API;
