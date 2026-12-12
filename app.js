@@ -15,12 +15,20 @@ async function syncStateFromApi() {
     if (uIdx !== -1) STATE.users[uIdx] = user;
     else STATE.users.push(user);
 
-    // Sync wallet
+    
+    // Sync wallet from Firebase
     const wRes = await API.getWallet(user.id);
+
     if (wRes && wRes.ok) {
       user.coins = wRes.coins;
-      STATE.ledger = wRes.ledger;
+
+      const stateUser = STATE.users.find(u => u.id === user.id);
+      if (stateUser) stateUser.coins = wRes.coins;
+
+      STATE.ledger = wRes.ledger || [];
+      API.setCurrentUser(user);
     }
+
 
     // Sync enrollments
     const myL = await API.getMyLearning(user.id);
@@ -31,6 +39,23 @@ async function syncStateFromApi() {
       }
     }
   }
+
+      // Sync private Resume Drive from Firebase
+    try {
+      const driveFiles = await API.getDriveFiles();
+
+      if (Array.isArray(driveFiles)) {
+        STATE.driveFiles = [
+          ...(STATE.driveFiles || []).filter(
+            file => file.ownerId !== user.id
+          ),
+          ...driveFiles
+        ];
+      }
+    } catch (error) {
+      console.error("Drive synchronization failed:", error);
+    }
+
   const [trainings, jobs, groups] = await Promise.all([
     API.getTrainings(),
     API.getJobs(),
@@ -329,7 +354,7 @@ function queueKycAction(userId, type, payload) {
   return true;
 }
 
-function processQueuedActionsAfterVerification(user) {
+async function processQueuedActionsAfterVerification(user) {
   const now = Date.now();
   const actions = (STATE.pendingActions || []).filter(action =>
     action.userId === user.id && action.status === 'waiting' && action.expiresAt > now
@@ -337,14 +362,23 @@ function processQueuedActionsAfterVerification(user) {
   STATE.pendingActions = (STATE.pendingActions || []).filter(action => !actions.includes(action));
 
   const queuedApply = actions.find(action => action.type === 'apply');
-  actions.filter(action => action.type === 'post').forEach(action => {
-    const posted = createJobPost(action.payload, { skipKyc: true, deferRender: true });
+  for (const action of actions.filter(action => action.type === 'post')) {
+  try {
+    const posted = await createJobPost(
+      action.payload,
+      { skipKyc: true, deferRender: true }
+    );
+
     if (posted) {
       addNotification(user.id, `You are verified — your job "${posted.title}" was published.`);
     } else {
       addNotification(user.id, 'You are verified, but a queued job could not be published. Please review it and try again.');
     }
-  });
+  } catch (error) {
+    console.error('Queued job posting failed:', error);
+    addNotification(user.id, 'You are verified, but a queued job could not be published. Please review it and try again.');
+  }
+}
 
   saveState();
   render();
@@ -1443,6 +1477,40 @@ function renderNormalGroupFeed(pane, gid) {
     ${jobs.length === 0 ? '<div class="text-sm text-muted" style="text-align:center;padding:40px 0">No posts in this group yet. Post the first trainer role below!</div>' : bubbleRows}
   </div>
 
+  
+  <div id="group-chat-panel" style="border-top:1px solid var(--border);padding:12px 16px;background:var(--surface);">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div style="font-weight:700;font-size:14px;color:var(--text);">Group Messages</div>
+      <span class="text-xs text-muted">1 coin per message</span>
+    </div>
+
+    <div id="group-chat-messages" style="height:40vh;min-height:260px;max-height:480px;overflow-y:auto;padding:12px 4px;display:flex;flex-direction:column;">
+      <div class="text-xs text-muted" style="text-align:center;padding:20px 0;">
+        Loading messages...
+      </div>
+    </div>
+
+    <div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
+      <input
+        class="input"
+        id="group-chat-input"
+        type="text"
+        maxlength="1000"
+        placeholder="Write a group message..."
+        style="flex:1;min-width:0;"
+      >
+      <button class="btn-round" id="group-chat-send" aria-label="Send group message">
+        ${ICONS.send}
+      </button>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:7px;">
+      <span class="text-xs text-muted">Your message will be visible to group members.</span>
+      <button type="button" id="group-chat-topup" class="link-utility">Top up</button>
+    </div>
+  </div>
+
+
   <div class="composer">
     <div class="composer-inner">
       <div class="composer-row">
@@ -1464,6 +1532,189 @@ function renderNormalGroupFeed(pane, gid) {
 
   const feedEl = document.getElementById('group-feed-container');
   if (feedEl) feedEl.scrollTop = feedEl.scrollHeight;
+  
+  
+  // ==========================================
+  // GROUP MESSAGES - LOAD FROM FIREBASE
+  // ==========================================
+
+  const messagesEl = document.getElementById('group-chat-messages');
+  const messageInput = document.getElementById('group-chat-input');
+  const sendMessageBtn = document.getElementById('group-chat-send');
+
+  
+let lastRenderedGroupMessages = null;
+
+async function loadGroupMessages() {
+  if (!messagesEl || !messagesEl.isConnected) return;
+
+  try {
+    const result = await API.getGroupMessages(gid);
+
+    if (!result || !result.ok) {
+      console.error('Could not refresh group messages:', result?.error);
+      return;
+    }
+
+    const messages = result.messages || [];
+
+    // Check whether the conversation actually changed.
+    const messageSignature = messages
+      .map(message => message.id)
+      .join('|');
+
+    // Do not redraw the chat if nothing changed.
+    if (messageSignature === lastRenderedGroupMessages) {
+      return;
+    }
+
+    lastRenderedGroupMessages = messageSignature;
+
+    if (messages.length === 0) {
+      messagesEl.innerHTML = `
+        <div class="text-xs text-muted" style="text-align:center;padding:20px;">
+          No messages yet. Start the conversation!
+        </div>
+      `;
+      return;
+    }
+
+    messagesEl.innerHTML = messages.map(message => {
+      const isMine = message.uid === user.id;
+
+      return `
+        <div style="
+          margin-bottom:12px;
+          padding:10px 12px;
+          border-radius:12px;
+          background:${isMine ? 'var(--surface-hover)' : 'var(--bg)'};
+          max-width:85%;
+          margin-left:${isMine ? 'auto' : '0'};
+        ">
+          <div style="font-size:12px;font-weight:700;margin-bottom:5px;">
+            ${escHtml(message.displayName || 'Member')}
+            ${isMine ? '(You)' : ''}
+          </div>
+
+          <div style="font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;">
+            ${escHtml(message.text || '')}
+          </div>
+
+          <div class="text-xs text-muted" style="margin-top:6px;">
+            ${timeAgo(message.createdAt)}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    // Keep the latest message visible.
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+
+  } catch (error) {
+    console.error('Group message refresh failed:', error);
+  }
+}
+
+
+  // Load messages when the group opens.
+  loadGroupMessages();
+
+
+  // ==========================================
+  // GROUP MESSAGES - SEND TO FIREBASE
+  // ==========================================
+
+  async function sendGroupChatMessage() {
+    const messageText = messageInput?.value.trim();
+
+    if (!messageText) {
+      alert('Please enter a message.');
+      return;
+    }
+
+    if (!sendMessageBtn) return;
+
+    sendMessageBtn.disabled = true;
+
+    try {
+      const result = await API.sendGroupMessage(gid, messageText);
+
+      if (!result || !result.ok) {
+        const errorMessage = result?.error || 'Unable to send message.';
+
+        if (/at least 1 coin|insufficient/i.test(errorMessage)) {
+          alert('You do not have enough coins. Please top up your wallet.');
+        } else {
+          alert(errorMessage);
+        }
+
+        return;
+      }
+
+      messageInput.value = '';
+
+      // Update the current user's wallet balance.
+      user.coins = result.coins;
+
+      const stateUser = STATE.users.find(u => u.id === user.id);
+
+      if (stateUser) {
+        stateUser.coins = result.coins;
+      }
+
+      API.setCurrentUser(user);
+
+      if (typeof updateCoinDisplay === 'function') {
+        updateCoinDisplay(true);
+      }
+
+      // Reload messages after successful sending.
+      await loadGroupMessages();
+
+
+  // Automatically refresh group messages every 5 seconds.
+  const groupMessagesRefreshTimer = setInterval(() => {
+    // Stop refreshing when the user leaves this group.
+    if (!messagesEl || !messagesEl.isConnected) {
+      clearInterval(groupMessagesRefreshTimer);
+      return;
+    }
+
+    loadGroupMessages();
+  }, 5000);
+
+
+    } catch (error) {
+      console.error('Sending group message failed:', error);
+      alert('Something went wrong while sending your message.');
+    } finally {
+      sendMessageBtn.disabled = false;
+    }
+  }
+
+  sendMessageBtn?.addEventListener('click', sendGroupChatMessage);
+
+  // Press Enter to send a message.
+  messageInput?.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      sendGroupChatMessage();
+    }
+  });
+
+
+  // ==========================================
+  // GROUP MESSAGES - TOP UP BUTTON
+  // ==========================================
+
+  document.getElementById('group-chat-topup')?.addEventListener('click', () => {
+    if (typeof showBuyCoinsModal === 'function') {
+      showBuyCoinsModal();
+    } else {
+      alert('Coming Soon! Coin purchases will be available in a future update.');
+    }
+  });
+
 
   document.getElementById('group-feed-back')?.addEventListener('click', () => {
     selectedGroupId = null;
@@ -1485,12 +1736,12 @@ function renderNormalGroupFeed(pane, gid) {
     openJobFormModal(gid);
   });
 
-  document.getElementById('composer-send-btn')?.addEventListener('click', () => {
+  document.getElementById('composer-send-btn')?.addEventListener('click', async () => {
     const title = document.getElementById('composer-title')?.value.trim();
     const template = document.getElementById('composer-template')?.value.trim();
     if (!title) { toast('Job title is required', 'error'); return false; }
 
-    createJobPost({
+    await createJobPost({
       groupId: gid,
       title,
       postType: 'template',
@@ -1505,10 +1756,12 @@ function renderNormalGroupFeed(pane, gid) {
 }
 
 // ── Job Post Creation & 1 Coin Spend Rule ──────────────────────────────────────
-function createJobPost(jobData, options = {}) {
+
+async function createJobPost(jobData, options = {}) {
   const user = me();
   if (!user) return;
 
+  // Preserve the existing KYC verification flow.
   if (!user.verified && !options.skipKyc) {
     if (queueKycAction(user.id, 'post', jobData)) {
       currentView = 'kyc';
@@ -1517,50 +1770,55 @@ function createJobPost(jobData, options = {}) {
     return;
   }
 
-  if (user.coins < COIN_POST_COST) {
-    showOutOfCoinsModal();
+  // Firebase is now responsible for creating the job and deducting coins.
+  const result = await API.postJob(jobData);
+
+  if (!result || !result.ok) {
+    const errorMessage = result?.error || 'Unable to publish job.';
+
+    if (errorMessage.toLowerCase().includes('coin')) {
+      showOutOfCoinsModal();
+    } else {
+      toast(errorMessage, 'error');
+    }
+
     return;
   }
 
-  user.coins -= COIN_POST_COST;
-  if (!STATE.ledger) STATE.ledger = [];
-  STATE.ledger.push({
-    id: uid(),
-    userId: user.id,
-    type: 'spend',
-    amount: -COIN_POST_COST,
-    note: `Post: ${jobData.title}`,
-    at: Date.now()
-  });
+  // Update the user's balance only after Firebase confirms success.
+  user.coins = result.coins;
+  API.setCurrentUser(user);
 
-  const newJob = {
-    id: uid(),
-    posterId: user.id,
-    groupId: jobData.groupId,
-    title: jobData.title,
-    location: jobData.location || '',
-    skills: jobData.skills || [],
-    spotsTotal: jobData.spotsTotal || 0,
-    spotsFilled: 0,
-    postType: jobData.postType || 'form',
-    template: jobData.template || '',
-    pay: jobData.pay || '',
-    endDate: jobData.endDate || '',
-    createdAt: Date.now(),
-    lastActivity: Date.now(),
-    closed: false,
-    removed: false
-  };
+  // Keep the app's shared job list updated.
+  STATE.jobs = STATE.jobs || [];
+  STATE.jobs = STATE.jobs.filter(job => job.id !== result.job.id);
+  STATE.jobs.unshift(result.job);
 
-  STATE.jobs.push(newJob);
+  // Refresh the actual wallet ledger from Firebase.
+  try {
+    const wallet = await API.getWallet(user.id);
+    if (wallet && wallet.ok) {
+      user.coins = wallet.coins;
+      STATE.ledger = wallet.ledger || [];
+      API.setCurrentUser(user);
+    }
+  } catch (error) {
+    console.error('Wallet refresh after job posting failed:', error);
+  }
+
   saveState();
+  updateCoinDisplay(true);
 
-  updateCoinDisplay(true); // Animate "-1"
-  toast(`1 coin used. You have ${user.coins} coins left.`, 'accent');
+  toast(
+    `Job published successfully! You have ${user.coins} coins left.`,
+    'accent'
+  );
 
   if (!options.deferRender) render();
-  return newJob;
+
+  return result.job;
 }
+
 
 function openJobFormModal(defaultGroupId = null) {
   const groups = STATE.groups || [];
@@ -1588,7 +1846,7 @@ function openJobFormModal(defaultGroupId = null) {
         </div>
         <div>
           <label class="auth-label">Total spots</label>
-          <input class="input" type="number" id="fm-spots" min="1" max="50" placeholder="Number of openings">
+          <input class="input" type="number" id="fm-spots" min="1" max="50" placeholder="Number of openings" required>
         </div>
         <div>
           <label class="auth-label">Pay / Rate (optional)</label>
@@ -1601,17 +1859,22 @@ function openJobFormModal(defaultGroupId = null) {
         id: 'post',
         label: 'Post role (1 coin)',
         cls: 'btn-primary',
-        fn: () => {
-          const title = document.getElementById('fm-title')?.value.trim();
+        fn: async () => {
           if (!title) { toast('Job title is required', 'error'); return; }
           const gid = document.getElementById('fm-group')?.value;
           const location = document.getElementById('fm-location')?.value.trim() || '';
           const skillsRaw = document.getElementById('fm-skills')?.value || '';
           const skills = skillsRaw.split(',').map(s => s.trim()).filter(Boolean);
           const spotsTotal = parseInt(document.getElementById('fm-spots')?.value, 10) || 0;
+
+          if (!Number.isInteger(spotsTotal) || spotsTotal < 1 || spotsTotal > 50) {
+  toast('Please enter between 1 and 50 openings.', 'error');
+  return;
+}
+
           const pay = document.getElementById('fm-pay')?.value.trim();
 
-          createJobPost({
+          await createJobPost({
             groupId: gid,
             title,
             location,
@@ -1627,10 +1890,11 @@ function openJobFormModal(defaultGroupId = null) {
   });
 }
 
-// ── Applying to a Job (File Picker with round '+' at top right) ────────────────
+
 function applyToJob(jid, options = {}) {
   const user = me();
   if (!user) return;
+
   const job = (STATE.jobs || []).find(j => j.id === jid);
   if (!job) return;
 
@@ -1648,129 +1912,257 @@ function applyToJob(jid, options = {}) {
   }
 
   if (!hasAvailableSlot(job)) {
-    toast(job.closed ? 'Applications are closed for this job.' : 'All positions are currently filled. This job may reopen if someone withdraws.', 'primary');
+    toast(
+      job.closed
+        ? 'Applications are closed for this job.'
+        : 'All positions are currently filled. This job may reopen if someone withdraws.',
+      'primary'
+    );
     return;
   }
 
-  const existing = (STATE.applications || []).find(a => a.jobId === jid && a.applicantId === user.id);
+  const existing = (STATE.applications || []).find(
+    a => a.jobId === jid && a.applicantId === user.id
+  );
+
   if (existing) {
     toast(`You have already applied (${existing.status}).`, 'primary');
     return;
   }
 
   const renderApplyModal = () => {
-    const driveFiles = (STATE.driveFiles || []).filter(f => f.ownerId === user.id && !f.hidden);
+    const driveFiles = (STATE.driveFiles || []).filter(
+      f => f.ownerId === user.id && !f.hidden
+    );
+
     const fileOptions = driveFiles.length === 0
       ? '<option value="">No resume in Drive — add one with +</option>'
-      : '<option value="">Select a resume from Drive…</option>' + driveFiles.map(f => `<option value="${f.id}">${escHtml(f.name)} (${fmtFileSize(f.size)})</option>`).join('');
+      : '<option value="">Select a resume from Drive…</option>' +
+        driveFiles.map(f =>
+          `<option value="${f.id}">${escHtml(f.name)} (${fmtFileSize(f.size)})</option>`
+        ).join('');
 
     showModal({
       title: 'Apply to ' + escHtml(job.title),
+
       body: `
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
           <span style="font-size:13px;font-weight:600">Select a resume from Drive:</span>
-          <!-- Only round '+' button to add from device -->
-          <button class="btn-round" id="apply-modal-add-btn" style="width:clamp(32px, 5.5vw, 36px); height:clamp(32px, 5.5vw, 36px);" aria-label="Add file from device" title="Add file from device">
+          <button class="btn-round" id="apply-modal-add-btn"
+            style="width:clamp(32px, 5.5vw, 36px); height:clamp(32px, 5.5vw, 36px);"
+            aria-label="Add file from device"
+            title="Add file from device">
             ${ICONS.plus}
           </button>
         </div>
+
         <div>
           <select class="input" id="apply-file-select">${fileOptions}</select>
         </div>
-        <div id="apply-file-error" class="auth-error hidden" style="margin-top:10px"></div>
-        <input type="file" id="apply-device-file-input" class="sr-only" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx">
-        <div style="font-size:11px;color:var(--muted);margin-top:8px">A resume is required. Applying is free of cost.</div>`,
+
+        <div id="apply-file-error" class="auth-error hidden"
+          style="margin-top:10px"></div>
+
+        <input type="file" id="apply-device-file-input" class="sr-only"
+          accept=".pdf,.jpg,.jpeg,.png,.doc,.docx">
+
+        <div style="font-size:11px;color:var(--muted);margin-top:8px">
+          A resume is required. Applying is free of cost.
+        </div>
+      `,
+
       actions: [
         {
           id: 'submit',
           label: 'Submit application',
           cls: 'btn-apply',
-          fn: () => {
-            const fileId = document.getElementById('apply-file-select')?.value || null;
-            const selectedFile = fileId && (STATE.driveFiles || []).find(file =>
-              file.id === fileId && file.ownerId === user.id && !file.hidden
-            );
+
+          fn: async () => {
+            const fileId =
+              document.getElementById('apply-file-select')?.value || null;
+
+            const selectedFile = fileId &&
+              (STATE.driveFiles || []).find(file =>
+                file.id === fileId &&
+                file.ownerId === user.id &&
+                !file.hidden
+              );
+
             if (!selectedFile) {
               toast('A resume is required to apply.', 'error');
               return false;
             }
-            if (!hasAvailableSlot(job)) {
-              toast('This job is no longer available. Please check again later.', 'error');
-              return;
-            }
-            const newApp = {
-              id: uid(),
-              jobId: jid,
-              applicantId: user.id,
-              fileId,
-              status: 'Under review',
-              appliedAt: Date.now(),
-              lastActivity: Date.now(),
-              seenByPoster: false
-            };
-            STATE.applications.push(newApp);
 
-            // Reset job inactivity countdown
+            if (!hasAvailableSlot(job)) {
+              toast(
+                'This job is no longer available. Please check again later.',
+                'error'
+              );
+              return false;
+            }
+
+            const submitButton = document.querySelector(
+              '.modal-overlay button[data-action="submit"]'
+            );
+
+            if (submitButton) {
+              submitButton.disabled = true;
+              submitButton.textContent = 'Submitting...';
+            }
+
+            const result = await API.createJobApplication(jid, fileId);
+
+            if (!result.ok || !result.application) {
+              toast(
+                result.error || 'Could not submit your application.',
+                'error'
+              );
+
+              if (submitButton) {
+                submitButton.disabled = false;
+                submitButton.textContent = 'Submit application';
+              }
+
+              return false;
+            }
+
+            const newApp = {
+              ...result.application,
+              appliedAt: result.application.appliedAt || Date.now(),
+              lastActivity: result.application.lastActivity || Date.now()
+            };
+
+            if (!STATE.applications) {
+              STATE.applications = [];
+            }
+
+            const existingIndex = STATE.applications.findIndex(
+              a => a.jobId === jid && a.applicantId === user.id
+            );
+
+            if (existingIndex >= 0) {
+              STATE.applications[existingIndex] = newApp;
+            } else {
+              STATE.applications.push(newApp);
+            }
+
             job.lastActivity = Date.now();
 
-            // Notify poster
-            if (!STATE.notifications) STATE.notifications = [];
-            STATE.notifications.push({
-              id: uid(),
-              userId: job.posterId,
-              text: `${user.handle} applied to your posting "${job.title}".`,
-              read: false,
-              createdAt: Date.now()
-            });
-
             saveState();
+
             toast('Application submitted successfully!', 'success');
             render();
+
+            return true;
           }
         },
+
         { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
       ]
     });
 
     const fileInput = document.getElementById('apply-device-file-input');
-    document.getElementById('apply-modal-add-btn')?.addEventListener('click', () => {
-      fileInput?.click();
-    });
 
-    fileInput?.addEventListener('change', (e) => {
+    document.getElementById('apply-modal-add-btn')?.addEventListener(
+      'click',
+      () => fileInput?.click()
+    );
+
+    fileInput?.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       const err = document.getElementById('apply-file-error');
+
       if (!file) return;
-      if (file.size > UPLOAD_MAX_BYTES) {
+
+      const allowedExtensions = [
+        '.pdf', '.jpg', '.jpeg', '.png', '.doc', '.docx'
+      ];
+
+      const extension = file.name.toLowerCase().match(/\.[^.]+$/)?.[0];
+
+      if (!allowedExtensions.includes(extension)) {
         if (err) {
-          err.textContent = 'File exceeds 10 MB limit. Please select a smaller file.';
+          err.textContent = 'Unsupported file type.';
           err.classList.remove('hidden');
         }
         return;
       }
-      if (err) err.classList.add('hidden');
-      const newDriveFile = {
-        id: uid(),
-        ownerId: user.id,
-        name: file.name,
-        size: file.size,
-        createdAt: Date.now(),
-        hidden: false
-      };
-      STATE.driveFiles.push(newDriveFile);
-      saveState();
-      toast(`"${file.name}" added to Drive`, 'success');
 
-      // Refresh modal with new file selected
-      document.querySelector('.modal-overlay')?.remove();
-      renderApplyModal();
-      const sel = document.getElementById('apply-file-select');
-      if (sel) sel.value = newDriveFile.id;
+      if (!file.size || file.size >= 10 * 1024 * 1024) {
+        if (err) {
+          err.textContent = 'File must be smaller than 10 MB.';
+          err.classList.remove('hidden');
+        }
+        return;
+      }
+
+      const addButton = document.getElementById('apply-modal-add-btn');
+
+      if (addButton) addButton.disabled = true;
+
+      if (err) {
+        err.textContent = 'Uploading resume to your private Drive...';
+        err.classList.remove('hidden');
+      }
+
+      try {
+        const uploadResult = await API.uploadDriveFile(file);
+
+        if (!uploadResult.ok || !uploadResult.file) {
+          throw new Error(
+            uploadResult.error || 'Resume upload failed.'
+          );
+        }
+
+        const uploadedFile = uploadResult.file;
+
+        if (!STATE.driveFiles) {
+          STATE.driveFiles = [];
+        }
+
+        const existingIndex = STATE.driveFiles.findIndex(
+          f => f.id === uploadedFile.id
+        );
+
+        if (existingIndex >= 0) {
+          STATE.driveFiles[existingIndex] = uploadedFile;
+        } else {
+          STATE.driveFiles.push(uploadedFile);
+        }
+
+        saveState();
+
+        toast(`"${file.name}" uploaded to your private Drive.`, 'success');
+
+        document.querySelector('.modal-overlay')?.remove();
+
+        renderApplyModal();
+
+        const select = document.getElementById('apply-file-select');
+        if (select) select.value = uploadedFile.id;
+
+      } catch (error) {
+        console.error('Application resume upload failed:', error);
+
+        const currentError = document.getElementById('apply-file-error');
+
+        if (currentError) {
+          currentError.textContent =
+            error.message || 'Could not upload your resume.';
+          currentError.classList.remove('hidden');
+        }
+
+        const currentAddButton =
+          document.getElementById('apply-modal-add-btn');
+
+        if (currentAddButton) currentAddButton.disabled = false;
+      }
     });
   };
 
   renderApplyModal();
 }
+
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // JOBS SCREEN (USER & ADMIN VIEW)
@@ -2572,32 +2964,64 @@ function renderDriveView(main) {
     fileInput?.click();
   });
 
-  fileInput?.addEventListener('change', e => {
+  
+  fileInput?.addEventListener('change', async e => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    // Reset the chooser so the same file can be selected again.
+    fileInput.value = '';
+
     if (file.size > UPLOAD_MAX_BYTES) {
       showDriveError('File exceeds 10 MB limit. Please select a smaller file.');
       return;
     }
-    hideDriveError();
-    const newFile = {
-      id: uid(),
-      ownerId: user.id,
-      name: file.name,
-      size: file.size,
-      createdAt: Date.now(),
-      hidden: false
-    };
-    STATE.driveFiles.push(newFile);
-    saveState();
-    toast(`"${file.name}" added to Drive`, 'success');
-    renderDriveView(main);
-  });
 
-  main.querySelectorAll('.delete-file-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      deleteDriveFile(btn.dataset.fid, main);
-    });
+    hideDriveError();
+
+    const addButton = document.getElementById('drive-add-device-btn');
+    if (addButton) {
+      addButton.disabled = true;
+      addButton.style.opacity = '0.5';
+    }
+
+    toast('Uploading file to your private Drive...', 'primary');
+
+    try {
+      const result = await API.uploadDriveFile(file);
+
+      if (!result.ok) {
+        throw new Error(result.error || 'Upload failed.');
+      }
+
+      // Avoid adding the same file twice to local state.
+      STATE.driveFiles = STATE.driveFiles || [];
+
+      const existingIndex = STATE.driveFiles.findIndex(
+        f => f.id === result.file.id
+      );
+
+      if (existingIndex >= 0) {
+        STATE.driveFiles[existingIndex] = result.file;
+      } else {
+        STATE.driveFiles.push(result.file);
+      }
+
+      saveState();
+
+      toast(`"${file.name}" uploaded successfully!`, 'success');
+      renderDriveView(main);
+
+    } catch (error) {
+      console.error('Drive upload error:', error);
+      showDriveError(error.message || 'Could not upload the file.');
+      toast('File upload failed.', 'error');
+
+      if (addButton) {
+        addButton.disabled = false;
+        addButton.style.opacity = '';
+      }
+    }
   });
 }
 
@@ -2904,13 +3328,22 @@ function renderStaffGroupsView(mount) {
           id: 'create',
           label: 'Create group',
           cls: 'btn-primary',
-          fn: () => {
+          fn: async () => {
             const name = document.getElementById('new-grp-name')?.value.trim();
             const type = document.getElementById('new-grp-type')?.value;
             if (!name) { toast('Group name is required', 'error'); return false; }
-            if (!STATE.groups) STATE.groups = [];
-            STATE.groups.push({ id: uid(), name, type });
-            audit('create_group', `Created group "${name}" (${type})`);
+            if (!window.API || typeof API.createGroup !== 'function') {
+              toast('Backend connection is not ready. Please refresh and try again.', 'error');
+              return false;
+            }
+            const result = await API.createGroup({ name, type });
+            if (!result?.ok) {
+              toast(result?.error || 'Group creation failed.', 'error');
+              return false;
+            }
+            const groups = await API.getGroups();
+            STATE.groups = Array.isArray(groups) ? groups : [];
+            audit('create_group', `Created group "${result.group.name}" (${result.group.type})`);
             saveState();
             toast('Group created successfully', 'success');
             renderStaffGroupsView(mount);
@@ -4141,7 +4574,7 @@ function renderKycView(main) {
     setLoading(btn, false, 'Complete verification');
     toast('Account verified successfully!', 'success');
     currentView = 'groups';
-    processQueuedActionsAfterVerification(user);
+    await processQueuedActionsAfterVerification(user);
   });
 }
 

@@ -1,0 +1,12 @@
+{
+  "name": "hiretrainers-accounts",
+  "private": true,
+  "engines": {
+    "node": "24"
+  },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "^13.0.2",
+    "firebase-functions": "^6.4.0"
+  }
+}

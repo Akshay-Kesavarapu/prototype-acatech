@@ -122,6 +122,57 @@ function friendlyFirebaseAuthError(error) {
     'Authentication failed. Please try again.';
 }
 
+async function connectApiSession(user) {
+  if (window.API && typeof API.setCurrentUser === 'function') {
+    API.setCurrentUser(user || null);
+  }
+
+  if (user) {
+    try {
+      const [{ app }, functionsApi] = await Promise.all([
+        import('./firebase.js'),
+        import('https://www.gstatic.com/firebasejs/11.10.0/firebase-functions.js')
+      ]);
+
+      const functions = functionsApi.getFunctions(app, 'asia-south1');
+      const syncMyAccount = functionsApi.httpsCallable(
+        functions,
+        'syncMyAccount'
+      );
+
+      await syncMyAccount({
+        displayName: user.displayName || '',
+        phone: user.phone || '',
+        photoURL: user.photo || ''
+      });
+
+      console.info('Firestore account synchronized:', user.id);
+    } catch (error) {
+      console.error('Firestore account synchronization failed:', error);
+    }
+  }
+
+  
+  if (user && window.API) {
+    try {
+      const walletResult = await API.ensureMyWallet();
+
+      if (!walletResult.ok) {
+       console.error('Wallet initialization failed:', walletResult.error);
+      } else {
+        user.coins = walletResult.coins;
+        API.setCurrentUser(user);
+      }
+
+     if (typeof syncStateFromApi === 'function') {
+        await syncStateFromApi();
+      }
+    } catch (error) {
+      console.error('Wallet/API state sync failed:', error);
+    }
+  }
+}
+
 function findFirebaseProfile(firebaseUser) {
   if (!firebaseUser?.uid) return null;
   return (STATE.users || []).find(user => user.id === firebaseUser.uid) || null;
@@ -177,6 +228,7 @@ function ensureFirebaseProfile(firebaseUser, details = {}) {
  * Sync the UI profile role from trusted Firebase custom claims.
  * This controls the UI only; backend/database rules must enforce access.
  */
+
 async function syncFirebaseRole(firebaseUser, profile) {
   const { getIdTokenResult } = await getFirebaseAuthModules();
 
@@ -244,6 +296,7 @@ function resetSignupState() {
           saveSelf();
           render();
         }
+        await connectApiSession(user);
       } catch (error) {
         console.error('Could not restore Firebase user:', error);
       }
@@ -891,6 +944,7 @@ async function doSignIn() {
     await syncFirebaseRole(result.user, user);
 
     currentUserId = user.id;
+    await connectApiSession(user);
     currentView = 'groups';
     saveSelf();
     saveView();
@@ -930,6 +984,7 @@ async function handleGoogleDoor() {
       const { user } = ensureFirebaseProfile(firebaseGoogleUser);
       await syncFirebaseRole(firebaseGoogleUser, user);
       currentUserId = user.id;
+          await connectApiSession(user);
       currentView = 'groups';
       saveSelf();
       saveView();
@@ -1063,6 +1118,7 @@ async function doSignUpFinish() {
       const user = await finishRegistration(firebaseGoogleUser, { name, phone });
 
       currentUserId = user.id;
+          await connectApiSession(user);
       currentView = 'groups';
       saveSelf();
       saveView();
@@ -1089,6 +1145,7 @@ async function doSignUpFinish() {
     await sendEmailVerification(result.user);
 
     currentUserId = user.id;
+    await connectApiSession(user);
     currentView = 'groups';
     saveSelf();
     saveView();
@@ -1172,6 +1229,7 @@ async function doInboxContinue() {
       const { user } = ensureFirebaseProfile(auth.currentUser);
       await syncFirebaseRole(auth.currentUser, user);
       currentUserId = user.id;
+          await connectApiSession(user);
       saveSelf();
     }
   } catch (error) {
@@ -1201,6 +1259,7 @@ async function doSignOut() {
   }
 
   currentUserId = null;
+  if (window.API && typeof API.setCurrentUser === 'function') API.setCurrentUser(null);
   firebaseGoogleUser = null;
   selectedTrainingId = null;
   resetSignupState();
