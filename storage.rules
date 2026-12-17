@@ -1,0 +1,38 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function verified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    // Admins and super-admins have no resume drive (owner decision).
+    function notStaff() {
+      return !(request.auth.token.get('role', 'user') in ['admin', 'super-admin']);
+    }
+
+    // Resume Drive: only the owner can read or upload. Deletes go through a Cloud Function.
+    // The saveDriveFileMetadata function checks the stored file again after upload.
+    match /drive/{uid}/{fileId} {
+      allow read: if verified() && request.auth.uid == uid;
+
+      allow create: if verified()
+        && notStaff()
+        && request.auth.uid == uid
+        && fileId.matches('[A-Za-z0-9_-]{1,128}')
+        && request.resource.size > 0
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches(
+             'application/pdf|image/jpeg|image/png|application/msword|application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document');
+
+      // Nobody can overwrite or delete from the app.
+      allow update, delete: if false;
+    }
+
+    // Deny all other paths.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

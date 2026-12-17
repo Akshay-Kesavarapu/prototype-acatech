@@ -1,10 +1,9 @@
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { initializeApp } = require("firebase-admin/app");
-const {
-  getFirestore,
-  FieldValue
-} = require("firebase-admin/firestore");
+const { getFirestore, FieldValue } = require("firebase-admin/firestore");
+
+const { requireSignedIn } = require("./lib/guards");
 
 initializeApp();
 
@@ -13,22 +12,29 @@ setGlobalOptions({
   maxInstances: 5
 });
 
-const COLLECTIONS = {
-  "user": "users",
-  "admin": "admins",
-  "super-admin": "superAdmins"
-};
+const ROLES = ["user", "admin", "super-admin"];
 
+// Old layout (test data only): staff had their own collections. They are read once, to carry
+// a person's details into their users/{uid} record, and are never written or deleted here.
+const LEGACY_COLLECTIONS = ["admins", "superAdmins"];
+const CARRY_OVER_FIELDS = ["phone", "createdAt", "referralCode", "status", "displayName", "photoURL"];
+
+// Only https links are kept as profile pictures. Other schemes are dropped.
+function cleanPhotoUrl(value) {
+  if (typeof value !== "string") return "";
+  const url = value.trim().slice(0, 2000);
+  return /^https:\/\/[^\s]+$/i.test(url) ? url : "";
+}
+
+// Saves the signed-in person's profile to users/{uid}. This is the one record for every role;
+// the role itself comes from the custom claim and is copied here for the server to read.
+// It deliberately does NOT require a verified email, so a new sign-up can save the phone
+// number before the verification link is clicked.
 exports.syncMyAccount = onCall(async (request) => {
-  if (!request.auth) {
-    throw new HttpsError("unauthenticated", "Please sign in first.");
-  }
-
-  const uid = request.auth.uid;
+  const uid = requireSignedIn(request);
   const role = request.auth.token.role || "user";
-  const targetCollection = COLLECTIONS[role];
 
-  if (!targetCollection) {
+  if (!ROLES.includes(role)) {
     throw new HttpsError("permission-denied", "Invalid account role.");
   }
 
@@ -40,22 +46,15 @@ exports.syncMyAccount = onCall(async (request) => {
     emailVerified: request.auth.token.email_verified === true,
     role,
     displayName:
-      typeof input.displayName === "string"
-        ? input.displayName.trim().slice(0, 100)
-        : "",
+      typeof input.displayName === "string" ? input.displayName.trim().slice(0, 100) : "",
     phone:
-      typeof input.phone === "string"
-        ? input.phone.replace(/\D/g, "").slice(-10)
-        : "",
-    photoURL:
-      typeof input.photoURL === "string"
-        ? input.photoURL.slice(0, 2000)
-        : "",
+      typeof input.phone === "string" ? input.phone.replace(/\D/g, "").slice(-10) : "",
+    photoURL: cleanPhotoUrl(input.photoURL),
     updatedAt: FieldValue.serverTimestamp()
   };
 
-  // Never overwrite saved details with blanks. A blank value means
-  // "the app did not send it", not "the user wants it erased".
+  // Never overwrite saved details with blanks. A blank value means "the app did not send
+  // it", not "the user wants it erased".
   for (const key of ["displayName", "phone", "photoURL"]) {
     if (!profile[key]) {
       delete profile[key];
@@ -63,59 +62,34 @@ exports.syncMyAccount = onCall(async (request) => {
   }
 
   const db = getFirestore();
-
-  const refs = Object.entries(COLLECTIONS).map(([key, name]) => ({
-    role: key,
-    ref: db.collection(name).doc(uid)
-  }));
+  const ref = db.collection("users").doc(uid);
+  const legacyRefs = LEGACY_COLLECTIONS.map(name => db.collection(name).doc(uid));
 
   await db.runTransaction(async (transaction) => {
-    // Read all role documents before making any writes.
-    const snapshots = await Promise.all(
-      refs.map(({ ref }) => transaction.get(ref))
-    );
-
-    const targetIndex = refs.findIndex(
-      item => item.role === role
-    );
-
-    const targetSnapshot = snapshots[targetIndex];
-
-    // The record from a previous role, if the person was moved.
-    const previousSnapshot = snapshots.find(
-      (snapshot, index) => index !== targetIndex && snapshot.exists
-    );
+    // Read everything before writing.
+    const current = await transaction.get(ref);
+    const legacySnapshots = current.exists
+      ? []
+      : await Promise.all(legacyRefs.map(legacyRef => transaction.get(legacyRef)));
 
     let carriedOver = {};
 
-    if (!targetSnapshot.exists && previousSnapshot) {
-      // Role changed: keep the old record (phone, join date,
-      // referral code, status) instead of starting from scratch.
-      carriedOver = previousSnapshot.data();
-    } else if (!targetSnapshot.exists) {
-      profile.createdAt = FieldValue.serverTimestamp();
-      profile.status = "active";
+    if (!current.exists) {
+      const legacy = legacySnapshots.find(snapshot => snapshot.exists);
+      if (legacy) {
+        const old = legacy.data();
+        for (const field of CARRY_OVER_FIELDS) {
+          if (old[field] !== undefined && old[field] !== "") carriedOver[field] = old[field];
+        }
+        carriedOver.migratedFrom = legacy.ref.path;
+      } else {
+        profile.createdAt = FieldValue.serverTimestamp();
+        profile.status = "active";
+      }
     }
 
-    // Write the account into its trusted role collection.
-    transaction.set(
-      refs[targetIndex].ref,
-      { ...carriedOver, ...profile },
-      { merge: true }
-    );
-
-    // Remove stale documents from the other role collections.
-    refs.forEach((item, index) => {
-      if (item.role !== role && snapshots[index].exists) {
-        transaction.delete(item.ref);
-      }
-    });
+    transaction.set(ref, { ...carriedOver, ...profile }, { merge: true });
   });
 
-  return {
-    success: true,
-    uid,
-    role,
-    collection: targetCollection
-  };
+  return { success: true, uid, role, collection: "users" };
 });

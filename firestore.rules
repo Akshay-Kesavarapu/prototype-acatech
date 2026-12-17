@@ -1,0 +1,128 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helpers ──────────────────────────────────────────────────────────────
+    function signedIn() { return request.auth != null; }
+
+    // Signed in AND email verified. Google accounts arrive verified.
+    // Every read rule below starts from this, so an unverified account sees nothing.
+    function verified() {
+      return signedIn() && request.auth.token.email_verified == true;
+    }
+
+    // The signed-in person is the owner of the path they are asking for.
+    function owner(uid) { return verified() && request.auth.uid == uid; }
+
+    // Staff = custom claim "role" is admin or super-admin. The claim is set only by the
+    // setUserRole Cloud Function. .get() avoids an error when the claim is missing.
+    function isStaff() {
+      return verified()
+        && request.auth.token.get('role', 'user') in ['admin', 'super-admin'];
+    }
+
+    // DEFAULT: nothing is writable from any client. Every write goes through a Cloud
+    // Function (the Admin SDK used by functions bypasses these rules).
+
+    // Private account data (email, phone, role, status). Owner only.
+    match /users/{uid} {
+      allow read: if owner(uid);
+      allow write: if false;
+    }
+
+    // What other people may see: handle, display name, avatar. Nothing personal.
+    match /profiles/{uid} {
+      allow read: if verified();
+      allow write: if false;
+    }
+
+    match /groups/{groupId} {
+      allow read: if verified();
+      allow write: if false;
+    }
+
+    // One record per job. The Jobs list and a group's feed are two queries over it.
+    // Removed jobs are visible only to their poster and to staff. A list query must
+    // therefore include where("removed", "==", false) when a normal user runs it.
+    match /jobs/{jobId} {
+      allow read: if verified()
+        && (resource.data.removed == false
+            || resource.data.posterId == request.auth.uid
+            || isStaff());
+      allow write: if false;
+
+      // Applications use the applicant's ID as the document ID: one per person per job.
+      // The document itself carries applicantId and posterId, so no extra get() is needed.
+      match /applications/{applicantId} {
+        allow read: if verified()
+          && (resource.data.applicantId == request.auth.uid
+              || resource.data.posterId == request.auth.uid);
+        allow write: if false;
+      }
+
+      // Job chat: a private thread between the poster and one applicant.
+      // Reads are limited to those two people. ALL writes go through the sendJobMessage
+      // function (rate limits, notifications, activity bookkeeping). No direct creates.
+      match /threads/{applicantId}/messages/{messageId} {
+        allow read: if verified()
+          && (request.auth.uid == applicantId
+              || get(/databases/$(database)/documents/jobs/$(jobId)/applications/$(applicantId))
+                   .data.posterId == request.auth.uid);
+        allow write: if false;
+      }
+    }
+
+    // "My applications" is a collection-group query:
+    //   collectionGroup("applications").where("applicantId", "==", uid)
+    // It needs the collection-group index declared in firestore.indexes.json.
+    match /{path=**}/applications/{applicationId} {
+      allow read: if verified() && resource.data.applicantId == request.auth.uid;
+    }
+
+    // Resume Drive records: owner only.
+    match /driveFiles/{uid}/files/{fileId} {
+      allow read: if owner(uid);
+      allow write: if false;
+    }
+
+    // In-app notifications. Written by functions only. The owner may mark one read
+    // (only the "read" field, and only to true or false). No create, no delete.
+    match /notifications/{uid}/items/{itemId} {
+      allow read: if owner(uid);
+      allow update: if owner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read is bool;
+      allow create, delete: if false;
+    }
+
+    // Actions waiting for KYC. Created and run by functions only.
+    match /pendingIntents/{uid}/intents/{itemId} {
+      allow read: if owner(uid);
+      allow write: if false;
+    }
+
+    // Coins. The balance and its history are readable by the owner, writable by nobody
+    // except our functions. The history collection is named "ledger", as the code writes it.
+    match /wallets/{uid} {
+      allow read: if owner(uid);
+      allow write: if false;
+
+      match /ledger/{entryId} {
+        allow read: if owner(uid);
+        allow write: if false;
+      }
+    }
+
+    // Server-written audit trail. Staff can read it; nobody can write it from a client.
+    match /auditLog/{entryId} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
+    // payments, trainings, trainingRequests, enrollments, reports and everything else
+    // fall through to this deny until a rule is written for them on purpose.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

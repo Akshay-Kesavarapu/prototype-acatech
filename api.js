@@ -1105,7 +1105,13 @@
 
         return {
           ok: true,
-          application: data.application
+          // The server now stores "applied"; the screens still show "Under review".
+          application: {
+            ...data.application,
+            status: data.application.status === 'applied'
+              ? 'Under review'
+              : data.application.status
+          }
         };
       } catch (error) {
         console.error('Job application submission failed:', error);

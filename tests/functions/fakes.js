@@ -1,0 +1,305 @@
+// A small in-memory stand-in for Firestore, Auth, Storage and the Functions SDK, so the
+// Cloud Functions can be tested with plain `node --test` (no emulator, no internet, no
+// node_modules in the functions folders).
+//
+// It copies the rules that matter for our bugs:
+//  - a transaction that reads AFTER it has written is an error (as in real Firestore),
+//  - create() fails when the document exists, update() fails when it does not,
+//  - writes in a transaction are applied only if the whole callback succeeds.
+// It is a test aid, not proof that the live service behaves identically.
+
+const Module = require("node:module");
+const path = require("node:path");
+
+class Timestamp {
+  constructor(ms) { this.ms = ms; }
+  toMillis() { return this.ms; }
+}
+
+const SERVER_TS = { __sentinel: "serverTimestamp" };
+const increment = n => ({ __sentinel: "increment", n });
+
+class HttpsError extends Error {
+  constructor(code, message, details) {
+    super(message);
+    this.code = code;
+    this.details = details;
+  }
+}
+
+function storeError(code, message) {
+  const error = new Error(message);
+  error.storeCode = code;
+  return error;
+}
+
+function resolveValue(value, existing) {
+  if (value && value.__sentinel === "serverTimestamp") return new Timestamp(Date.now());
+  if (value && value.__sentinel === "increment") return Number(existing || 0) + value.n;
+  return value;
+}
+
+function resolveFields(fields, existing = {}) {
+  const out = {};
+  for (const [key, value] of Object.entries(fields)) out[key] = resolveValue(value, existing[key]);
+  return out;
+}
+
+class World {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.docs = new Map();      // path -> data
+    this.authUsers = new Map(); // uid -> record
+    this.files = {};            // storage path -> metadata
+    this.calls = [];            // recorded Auth calls
+    this.idCounter = 0;
+  }
+
+  nextId() { return `auto${++this.idCounter}`; }
+
+  // ── helpers for tests ──
+  seed(docPath, data) { this.docs.set(docPath, { ...data }); }
+  get(docPath) { return this.docs.get(docPath); }
+  list(collectionPath) {
+    return [...this.docs.entries()]
+      .filter(([p]) => parentOf(p) === collectionPath)
+      .map(([p, data]) => ({ id: p.split("/").pop(), data }));
+  }
+  addAuthUser(uid, record = {}) {
+    this.authUsers.set(uid, {
+      uid,
+      email: `${uid}@example.com`,
+      emailVerified: true,
+      disabled: false,
+      customClaims: {},
+      metadata: { creationTime: "x", lastSignInTime: "y" },
+      ...record
+    });
+  }
+
+  // ── write primitives ──
+  applyWrite(kind, docPath, data, options) {
+    const existing = this.docs.get(docPath);
+    if (kind === "create") {
+      if (existing) throw storeError(6, `ALREADY_EXISTS: ${docPath}`);
+      this.docs.set(docPath, resolveFields(data));
+    } else if (kind === "update") {
+      if (!existing) throw storeError(5, `NOT_FOUND: ${docPath}`);
+      this.docs.set(docPath, { ...existing, ...resolveFields(data, existing) });
+    } else if (kind === "set") {
+      if (options && options.merge && existing) {
+        this.docs.set(docPath, { ...existing, ...resolveFields(data, existing) });
+      } else {
+        this.docs.set(docPath, resolveFields(data));
+      }
+    } else if (kind === "delete") {
+      this.docs.delete(docPath);
+    }
+  }
+}
+
+function parentOf(docPath) {
+  const parts = docPath.split("/");
+  parts.pop();
+  return parts.join("/");
+}
+
+class DocSnapshot {
+  constructor(ref, data) {
+    this.ref = ref;
+    this.id = ref.id;
+    this.exists = data !== undefined;
+    this._data = data;
+  }
+  data() { return this._data === undefined ? undefined : { ...this._data }; }
+}
+
+class DocRef {
+  constructor(world, docPath) {
+    this.world = world;
+    this.path = docPath;
+    this.id = docPath.split("/").pop();
+  }
+  collection(name) { return new CollRef(this.world, `${this.path}/${name}`); }
+  async get() { return new DocSnapshot(this, this.world.docs.get(this.path)); }
+  async create(data) { this.world.applyWrite("create", this.path, data); }
+  async set(data, options) { this.world.applyWrite("set", this.path, data, options); }
+  async update(data) { this.world.applyWrite("update", this.path, data); }
+  async delete() { this.world.applyWrite("delete", this.path); }
+}
+
+class Query {
+  constructor(world, collectionPath, filters = [], order = null, max = Infinity, after = undefined) {
+    this.world = world; this.collectionPath = collectionPath;
+    this.filters = filters; this.order = order; this.max = max; this.after = after;
+  }
+  where(field, op, value) {
+    if (op !== "==") throw new Error("fake Firestore only supports == filters");
+    return new Query(this.world, this.collectionPath, [...this.filters, [field, value]], this.order, this.max, this.after);
+  }
+  orderBy(field, dir = "asc") {
+    return new Query(this.world, this.collectionPath, this.filters, { field, dir }, this.max, this.after);
+  }
+  limit(n) { return new Query(this.world, this.collectionPath, this.filters, this.order, n, this.after); }
+  startAfter(value) { return new Query(this.world, this.collectionPath, this.filters, this.order, this.max, value); }
+  async get() {
+    let rows = this.world.list(this.collectionPath);
+    for (const [field, value] of this.filters) rows = rows.filter(r => r.data[field] === value);
+    if (this.order) {
+      const { field, dir } = this.order;
+      const key = r => { const v = r.data[field]; return v && v.toMillis ? v.toMillis() : v; };
+      rows.sort((a, b) => (dir === "desc" ? key(b) - key(a) : key(a) - key(b)));
+      if (this.after !== undefined) {
+        rows = rows.filter(r => (dir === "desc" ? key(r) < this.after : key(r) > this.after));
+      }
+    }
+    rows = rows.slice(0, this.max);
+    return {
+      docs: rows.map(r => new DocSnapshot(new DocRef(this.world, `${this.collectionPath}/${r.id}`), r.data))
+    };
+  }
+}
+
+class CollRef extends Query {
+  constructor(world, collectionPath) { super(world, collectionPath); this.path = collectionPath; }
+  doc(id) { return new DocRef(this.world, `${this.path}/${id || this.world.nextId()}`); }
+}
+
+class Transaction {
+  constructor(world) { this.world = world; this.writes = []; }
+  async get(ref) {
+    if (this.writes.length) {
+      throw new Error("Firestore transactions require all reads to be executed before all writes.");
+    }
+    return ref.get();
+  }
+  create(ref, data) { this.writes.push(["create", ref.path, data]); return this; }
+  set(ref, data, options) { this.writes.push(["set", ref.path, data, options]); return this; }
+  update(ref, data) { this.writes.push(["update", ref.path, data]); return this; }
+  delete(ref) { this.writes.push(["delete", ref.path]); return this; }
+  commit() { for (const w of this.writes) this.world.applyWrite(...w); }
+}
+
+class FakeFirestore {
+  constructor(world) { this.world = world; }
+  collection(name) { return new CollRef(this.world, name); }
+  async runTransaction(fn) {
+    const transaction = new Transaction(this.world);
+    const result = await fn(transaction);
+    transaction.commit();
+    return result;
+  }
+  batch() {
+    const writes = [];
+    const world = this.world;
+    const batch = {
+      create: (ref, data) => { writes.push(["create", ref.path, data]); return batch; },
+      set: (ref, data, options) => { writes.push(["set", ref.path, data, options]); return batch; },
+      update: (ref, data) => { writes.push(["update", ref.path, data]); return batch; },
+      delete: ref => { writes.push(["delete", ref.path]); return batch; },
+      commit: async () => { for (const w of writes) world.applyWrite(...w); }
+    };
+    return batch;
+  }
+}
+
+class FakeAuth {
+  constructor(world) { this.world = world; }
+  async getUser(uid) {
+    const record = this.world.authUsers.get(uid);
+    if (!record) throw new Error("auth/user-not-found");
+    return record;
+  }
+  async setCustomUserClaims(uid, claims) {
+    (await this.getUser(uid)).customClaims = claims;
+    this.world.calls.push(["setCustomUserClaims", uid, claims]);
+  }
+  async revokeRefreshTokens(uid) {
+    (await this.getUser(uid)).tokensValidAfterTime = new Date().toUTCString();
+    this.world.calls.push(["revokeRefreshTokens", uid]);
+  }
+  async updateUser(uid, fields) {
+    Object.assign(await this.getUser(uid), fields);
+    this.world.calls.push(["updateUser", uid, fields]);
+  }
+  async listUsers() { return { users: [...this.world.authUsers.values()], pageToken: undefined }; }
+}
+
+// Loads one of the functions folders with every Firebase module replaced by the fakes.
+// Returns { world, fns } where fns is the folder's exports (each function is a plain async
+// function taking a request).
+const world = new World();
+const fakes = {
+  "firebase-functions/v2/https": { onCall: handler => handler, HttpsError },
+  "firebase-functions/v2": { setGlobalOptions() {} },
+  "firebase-admin/app": { initializeApp() {} },
+  "firebase-admin/firestore": {
+    getFirestore: () => new FakeFirestore(world),
+    FieldValue: { serverTimestamp: () => SERVER_TS, increment }
+  },
+  "firebase-admin/auth": { getAuth: () => new FakeAuth(world) },
+  "firebase-admin/storage": {
+    getStorage: () => ({
+      bucket: () => ({
+        file: filePath => ({
+          async getMetadata() {
+            const meta = world.files[filePath];
+            if (!meta) throw new Error("No such object");
+            return [meta];
+          }
+        })
+      })
+    })
+  }
+};
+
+const originalLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (Object.prototype.hasOwnProperty.call(fakes, request)) return fakes[request];
+  return originalLoad.apply(this, arguments);
+};
+
+function loadFolder(folder) {
+  const root = path.join(__dirname, "..", "..", folder);
+  const entry = path.join(root, "index.js");
+  for (const key of Object.keys(require.cache)) {
+    if (key.startsWith(root)) delete require.cache[key];
+  }
+  return require(entry);
+}
+
+// Builds the "request" object a callable function receives.
+function asUser(uid, { verified = true, role, authTime, data = {} } = {}) {
+  const token = { email_verified: verified, email: `${uid}@example.com` };
+  if (role) token.role = role;
+  token.auth_time = authTime !== undefined ? authTime : Math.floor(Date.now() / 1000) - 10;
+  return { auth: { uid, token }, data };
+}
+
+function anonymous(data = {}) { return { auth: null, data }; }
+
+// Registers a normal user's profile and sign-in record in the fake world.
+function addUser(uid, { role = "user", status = "active", verified = true } = {}) {
+  world.addAuthUser(uid, { emailVerified: verified, customClaims: { role } });
+  world.seed(`users/${uid}`, { uid, role, status, email: `${uid}@example.com` });
+}
+
+async function expectCode(promise, code, reason) {
+  try {
+    await promise;
+  } catch (error) {
+    if (error.code !== code) {
+      throw new Error(`Expected error code "${code}" but got "${error.code}": ${error.message}`);
+    }
+    if (reason && !(error.details && error.details.reason === reason)) {
+      throw new Error(`Expected reason "${reason}" but got ${JSON.stringify(error.details)}`);
+    }
+    return error;
+  }
+  throw new Error(`Expected the call to fail with "${code}", but it succeeded.`);
+}
+
+module.exports = { world, loadFolder, asUser, anonymous, addUser, expectCode, Timestamp };

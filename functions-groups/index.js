@@ -1,25 +1,36 @@
+const crypto = require("node:crypto");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { initializeApp } = require("firebase-admin/app");
-const {
-  getFirestore,
-  FieldValue
-} = require("firebase-admin/firestore");
-
+const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getStorage } = require("firebase-admin/storage");
+
+const {
+  requireVerified,
+  assertNotStaff,
+  loadActiveProfile,
+  requireStaff,
+  writeAudit
+} = require("./lib/guards");
 
 initializeApp();
 setGlobalOptions({ region: "asia-south1", maxInstances: 5 });
 
 const STARTING_COINS = 30;
-const MESSAGE_COST = 1;
+const JOB_POST_COST = 1;
+const STORAGE_BUCKET =
+  process.env.STORAGE_BUCKET || "hiretrainers-acatechnologies.firebasestorage.app";
 
-function requireAuth(request) {
-  if (!request.auth) {
-    throw new HttpsError("unauthenticated", "Please sign in first.");
-  }
-  return request.auth.uid;
-}
+const ALLOWED_RESUME_TYPES = {
+  ".pdf": ["application/pdf"],
+  ".jpg": ["image/jpeg"],
+  ".jpeg": ["image/jpeg"],
+  ".png": ["image/png"],
+  ".doc": ["application/msword"],
+  ".docx": ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
+};
+
+// ── Small helpers ────────────────────────────────────────────────────────────
 
 function walletRef(db, uid) {
   return db.collection("wallets").doc(uid);
@@ -29,20 +40,36 @@ function ledgerRef(db, uid) {
   return walletRef(db, uid).collection("ledger");
 }
 
-// Existing group creation — preserved.
+function cleanString(value, max) {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+// Creates a wallet with the welcome bonus (plus an optional extra amount) and its ledger
+// entries. Call it only inside a transaction, after every read, and only when the wallet is
+// missing. Shared by ensureMyWallet and grantCoins so the bonus is defined once.
+function createWalletWithWelcome(transaction, db, uid, extraCoins = 0) {
+  transaction.create(walletRef(db, uid), {
+    uid,
+    coins: STARTING_COINS + extraCoins,
+    initialized: true,
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp()
+  });
+  transaction.create(ledgerRef(db, uid).doc(), {
+    type: "welcome",
+    amount: STARTING_COINS,
+    note: "Welcome bonus",
+    createdAt: FieldValue.serverTimestamp()
+  });
+}
+
+// ── Groups ───────────────────────────────────────────────────────────────────
+
+// Staff create a group. Names are unique ignoring case and extra spaces.
 exports.createGroup = onCall(async (request) => {
-  if (!request.auth) {
-    throw new HttpsError("unauthenticated", "Please sign in before creating a group.");
-  }
+  const actor = await requireStaff(request);
 
-  const role = request.auth.token.role;
-  if (role !== "admin" && role !== "super-admin") {
-    throw new HttpsError("permission-denied", "Only staff can create groups.");
-  }
-
-  const name = typeof request.data?.name === "string"
-    ? request.data.name.trim()
-    : "";
+  const name = cleanString(request.data?.name, 200).replace(/\s+/g, " ");
   const type = request.data?.type;
 
   if (name.length < 2 || name.length > 80) {
@@ -52,71 +79,71 @@ exports.createGroup = onCall(async (request) => {
     throw new HttpsError("invalid-argument", "Group type must be technical or non-technical.");
   }
 
-  try {
-    const db = getFirestore();
-    const ref = db.collection("groups").doc();
-    const now = Date.now();
+  const db = getFirestore();
+  const nameKey = crypto
+    .createHash("sha256")
+    .update(name.toLowerCase())
+    .digest("hex")
+    .slice(0, 40);
+  const nameRef = db.collection("groupNames").doc(nameKey);
+  const groupRef = db.collection("groups").doc();
+  const now = Date.now();
+  const group = { name, type, createdBy: actor.uid, createdAt: now, updatedAt: now };
 
-    const group = {
-      name,
-      type,
-      createdBy: request.auth.uid,
-      createdAt: now,
-      updatedAt: now
-    };
+  await db.runTransaction(async (transaction) => {
+    const taken = await transaction.get(nameRef);
+    if (taken.exists) {
+      throw new HttpsError("already-exists", "A group with this name already exists.");
+    }
+    transaction.create(groupRef, group);
+    transaction.create(nameRef, { groupId: groupRef.id, createdAt: now });
+    await writeAudit(transaction, {
+      actor,
+      action: "createGroup",
+      targetType: "group",
+      targetId: groupRef.id,
+      detail: { name, type }
+    });
+  });
 
-    await ref.create(group);
-    return { success: true, group: { id: ref.id, ...group } };
-  } catch (error) {
-    console.error("Group creation failed:", error);
-    throw new HttpsError("internal", "Could not create the group. Please try again.");
-  }
+  return { success: true, group: { id: groupRef.id, ...group } };
 });
+
+// ── Wallet ───────────────────────────────────────────────────────────────────
 
 // Creates the wallet once. Existing balances are never reset.
 exports.ensureMyWallet = onCall(async (request) => {
-  const uid = requireAuth(request);
+  const uid = requireVerified(request);
   const db = getFirestore();
   const ref = walletRef(db, uid);
 
-  await db.runTransaction(async (transaction) => {
+  const coins = await db.runTransaction(async (transaction) => {
+    await loadActiveProfile(uid, transaction);
     const snapshot = await transaction.get(ref);
 
-    if (!snapshot.exists) {
-      transaction.create(ref, {
-        uid,
-        coins: STARTING_COINS,
-        initialized: true,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp()
-      });
-
-      const entry = ledgerRef(db, uid).doc();
-      transaction.create(entry, {
-        type: "welcome",
-        amount: STARTING_COINS,
-        note: "Welcome bonus",
-        createdAt: FieldValue.serverTimestamp()
-      });
+    if (snapshot.exists) {
+      return Number(snapshot.data().coins || 0);
     }
+    createWalletWithWelcome(transaction, db, uid);
+    return STARTING_COINS;
   });
 
-  const snapshot = await ref.get();
-  return {
-    success: true,
-    coins: snapshot.data()?.coins ?? 0
-  };
+  return { success: true, coins };
 });
 
 // Returns the signed-in user's balance and recent ledger.
 exports.getMyWallet = onCall(async (request) => {
-  const uid = requireAuth(request);
+  const uid = requireVerified(request);
   const db = getFirestore();
-  const ref = walletRef(db, uid);
-  const snapshot = await ref.get();
 
+  await loadActiveProfile(uid);
+
+  const snapshot = await walletRef(db, uid).get();
   if (!snapshot.exists) {
-    throw new HttpsError("failed-precondition", "Wallet is not initialized. Please refresh and try again.");
+    throw new HttpsError(
+      "failed-precondition",
+      "Wallet is not initialized. Please refresh and try again."
+    );
   }
 
   const ledgerSnapshot = await ledgerRef(db, uid)
@@ -135,13 +162,13 @@ exports.getMyWallet = onCall(async (request) => {
   };
 });
 
-// Shared atomic coin deduction, also usable for existing paid job posts.
+// UNUSED BY THE APP. The browser chooses the amount here, which breaks the rule "the server
+// decides". Kept only until the owner confirms it can be deleted (see docs/DELETE-CHECKLIST.md).
+// Do not add new callers. Priced actions get their own function with a server-side price.
 exports.spendCoins = onCall(async (request) => {
-  const uid = requireAuth(request);
+  const uid = requireVerified(request);
   const amount = Number(request.data?.amount);
-  const note = typeof request.data?.note === "string"
-    ? request.data.note.trim().slice(0, 200)
-    : "Coin spend";
+  const note = cleanString(request.data?.note, 200) || "Coin spend";
 
   if (!Number.isInteger(amount) || amount < 1 || amount > 10000) {
     throw new HttpsError("invalid-argument", "Invalid coin amount.");
@@ -152,45 +179,145 @@ exports.spendCoins = onCall(async (request) => {
   const entry = ledgerRef(db, uid).doc();
 
   const coins = await db.runTransaction(async (transaction) => {
+    await loadActiveProfile(uid, transaction);
     const snapshot = await transaction.get(ref);
 
     if (!snapshot.exists) {
-      throw new HttpsError("failed-precondition", "Wallet is not initialized. Please refresh and try again.");
+      throw new HttpsError(
+        "failed-precondition",
+        "Wallet is not initialized. Please refresh and try again."
+      );
     }
 
     const balance = Number(snapshot.data().coins || 0);
     if (balance < amount) {
-      throw new HttpsError("failed-precondition", "Insufficient coins. Please top up your wallet.");
+      throw new HttpsError(
+        "failed-precondition",
+        "Insufficient coins. Please top up your wallet."
+      );
     }
 
     const nextBalance = balance - amount;
-
-    transaction.update(ref, {
-      coins: nextBalance,
-      updatedAt: FieldValue.serverTimestamp()
-    });
-
+    transaction.update(ref, { coins: nextBalance, updatedAt: FieldValue.serverTimestamp() });
     transaction.create(entry, {
       type: "spend",
       amount: -amount,
       note,
       createdAt: FieldValue.serverTimestamp()
     });
-
     return nextBalance;
   });
 
   return { success: true, coins };
 });
 
+// Only a super-admin can grant coins to another account. A request ID makes a retry or a
+// double click safe: the same ID can never pay twice.
+exports.grantCoins = onCall(async (request) => {
+  const actor = await requireStaff(request, ["super-admin"]);
 
-// Creates a job and deducts its posting fee atomically.
+  const targetUid = cleanString(request.data?.targetUid, 128);
+  const amount = Number(request.data?.amount);
+  const reason = cleanString(request.data?.reason, 200);
+  const requestId = cleanString(request.data?.requestId, 64);
+
+  if (!targetUid || targetUid === actor.uid) {
+    throw new HttpsError("invalid-argument", "Choose a valid target account.");
+  }
+  if (!Number.isInteger(amount) || amount < 1 || amount > 10000) {
+    throw new HttpsError("invalid-argument", "Amount must be between 1 and 10000.");
+  }
+  if (!reason) {
+    throw new HttpsError("invalid-argument", "A reason is required.");
+  }
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(requestId)) {
+    throw new HttpsError("invalid-argument", "A unique request ID is required.");
+  }
+
+  const db = getFirestore();
+  const grantRef = db.collection("coinGrants").doc(requestId);
+  const targetProfileRef = db.collection("users").doc(targetUid);
+  const targetWallet = walletRef(db, targetUid);
+  const entry = ledgerRef(db, targetUid).doc();
+
+  const result = await db.runTransaction(async (transaction) => {
+    const [grantSnap, profileSnap, walletSnap] = await Promise.all([
+      transaction.get(grantRef),
+      transaction.get(targetProfileRef),
+      transaction.get(targetWallet)
+    ]);
+
+    // Same request ID again: return the first result, never pay twice.
+    if (grantSnap.exists) {
+      const previous = grantSnap.data();
+      if (previous.targetUid !== targetUid || previous.amount !== amount) {
+        throw new HttpsError(
+          "already-exists",
+          "This request ID was already used for a different grant."
+        );
+      }
+      return { coins: previous.balanceAfter, duplicate: true };
+    }
+
+    if (!profileSnap.exists) {
+      throw new HttpsError("not-found", "Target account was not found.");
+    }
+    if ((profileSnap.data().status || "active") !== "active") {
+      throw new HttpsError("failed-precondition", "Target account is disabled.");
+    }
+
+    let balanceAfter;
+    if (walletSnap.exists) {
+      balanceAfter = Number(walletSnap.data().coins || 0) + amount;
+      transaction.update(targetWallet, {
+        coins: balanceAfter,
+        updatedAt: FieldValue.serverTimestamp()
+      });
+    } else {
+      createWalletWithWelcome(transaction, db, targetUid, amount);
+      balanceAfter = STARTING_COINS + amount;
+    }
+
+    transaction.create(entry, {
+      type: "grant",
+      amount,
+      note: reason,
+      grantedBy: actor.uid,
+      requestId,
+      createdAt: FieldValue.serverTimestamp()
+    });
+    transaction.create(grantRef, {
+      requestId,
+      targetUid,
+      amount,
+      reason,
+      grantedBy: actor.uid,
+      balanceAfter,
+      createdAt: FieldValue.serverTimestamp()
+    });
+    await writeAudit(transaction, {
+      actor,
+      action: "grantCoins",
+      targetType: "user",
+      targetId: targetUid,
+      detail: { amount, reason, requestId }
+    });
+
+    return { coins: balanceAfter, duplicate: false };
+  });
+
+  return { success: true, coins: result.coins, duplicate: result.duplicate };
+});
+
+// ── Jobs ─────────────────────────────────────────────────────────────────────
+
+// Creates a job and takes its posting fee in one transaction.
 exports.createJob = onCall(async (request) => {
-  const uid = requireAuth(request);
+  const uid = requireVerified(request);
   const data = request.data || {};
 
-  const title = typeof data.title === "string" ? data.title.trim() : "";
-  const groupId = typeof data.groupId === "string" ? data.groupId.trim() : "";
+  const title = cleanString(data.title, 1000);
+  const groupId = cleanString(data.groupId, 128);
 
   if (!title || title.length > 120) {
     throw new HttpsError("invalid-argument", "Job title must contain 1 to 120 characters.");
@@ -202,11 +329,17 @@ exports.createJob = onCall(async (request) => {
 
   const skills = (data.skills || [])
     .filter(skill => typeof skill === "string")
-    .map(skill => skill.trim())
+    .map(skill => skill.trim().slice(0, 40))
     .filter(Boolean)
     .slice(0, 30);
 
-  const spotsTotal = Number.parseInt(data.spotsTotal ?? 0, 10);
+  const rawSpots = data.spotsTotal ?? 0;
+  const spotsTotal =
+    typeof rawSpots === "number"
+      ? rawSpots
+      : /^\d{1,5}$/.test(String(rawSpots).trim())
+        ? Number.parseInt(String(rawSpots).trim(), 10)
+        : NaN;
 
   if (!Number.isInteger(spotsTotal) || spotsTotal < 0 || spotsTotal > 10000) {
     throw new HttpsError("invalid-argument", "Invalid number of available spots.");
@@ -218,59 +351,53 @@ exports.createJob = onCall(async (request) => {
   const ledgerEntry = ledgerRef(db, uid).doc();
   const groupRef = groupId ? db.collection("groups").doc(groupId) : null;
 
-  const job = await db.runTransaction(async (transaction) => {
+  const result = await db.runTransaction(async (transaction) => {
+    await loadActiveProfile(uid, transaction);
+
     const walletSnapshot = await transaction.get(wallet);
+    const groupSnapshot = groupRef ? await transaction.get(groupRef) : null;
 
     if (!walletSnapshot.exists) {
       throw new HttpsError("failed-precondition", "Wallet is not initialized. Please refresh.");
     }
-
-    if (groupRef) {
-      const groupSnapshot = await transaction.get(groupRef);
-
-      if (!groupSnapshot.exists) {
-        throw new HttpsError("not-found", "The selected group could not be found.");
-      }
+    if (groupRef && !groupSnapshot.exists) {
+      throw new HttpsError("not-found", "The selected group could not be found.");
     }
 
     const balance = Number(walletSnapshot.data().coins || 0);
-
-    if (balance < 1) {
+    if (balance < JOB_POST_COST) {
       throw new HttpsError("failed-precondition", "You need at least 1 coin to post a job.");
     }
 
     const now = Date.now();
-    const nextBalance = balance - 1;
+    const nextBalance = balance - JOB_POST_COST;
 
     const newJob = {
       id: jobRef.id,
       posterId: uid,
       groupId: groupId || null,
       title,
-      location: typeof data.location === "string" ? data.location.trim().slice(0, 150) : "",
+      location: cleanString(data.location, 150),
       skills,
       spotsTotal,
       spotsFilled: 0,
+      applicantCount: 0,
       postType: data.postType === "template" ? "template" : "form",
-      template: typeof data.template === "string" ? data.template.trim().slice(0, 5000) : "",
-      pay: typeof data.pay === "string" ? data.pay.trim().slice(0, 150) : "",
-      endDate: typeof data.endDate === "string" ? data.endDate.trim().slice(0, 50) : "",
+      template: cleanString(data.template, 5000),
+      pay: cleanString(data.pay, 150),
+      endDate: cleanString(data.endDate, 50),
       createdAt: now,
+      // One format everywhere: milliseconds as a number (the 90-day clean-up depends on it).
       lastActivity: now,
       closed: false,
       removed: false
     };
 
-    transaction.update(wallet, {
-      coins: nextBalance,
-      updatedAt: FieldValue.serverTimestamp()
-    });
-
+    transaction.update(wallet, { coins: nextBalance, updatedAt: FieldValue.serverTimestamp() });
     transaction.create(jobRef, newJob);
-
     transaction.create(ledgerEntry, {
       type: "spend",
-      amount: -1,
+      amount: -JOB_POST_COST,
       note: `Post: ${title}`,
       jobId: jobRef.id,
       createdAt: FieldValue.serverTimestamp()
@@ -279,33 +406,39 @@ exports.createJob = onCall(async (request) => {
     return { job: newJob, coins: nextBalance };
   });
 
-  return {
-    success: true,
-    job: job.job,
-    coins: job.coins
-  };
+  return { success: true, job: result.job, coins: result.coins };
 });
 
-// Returns published jobs to authenticated users.
+// Returns open (not removed) jobs, newest first. Paging: pass the previous answer's
+// nextCursor as "startAfter" to get the next page. Default and maximum page size: 100.
 exports.getPublicJobs = onCall(async (request) => {
-  requireAuth(request);
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+
+  const rawLimit = Number(request.data?.limit);
+  const limit = Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 100 ? rawLimit : 100;
+  const startAfter = Number(request.data?.startAfter);
 
   const db = getFirestore();
-  const snapshot = await db.collection("jobs")
-    .orderBy("createdAt", "desc")
-    .limit(500)
-    .get();
+  let query = db.collection("jobs")
+    .where("removed", "==", false)
+    .orderBy("createdAt", "desc");
 
-  const jobs = snapshot.docs.map(doc => ({
-    id: doc.id,
-    ...doc.data()
-  }));
+  if (Number.isFinite(startAfter) && startAfter > 0) {
+    query = query.startAfter(startAfter);
+  }
 
-  return { success: true, jobs };
+  const snapshot = await query.limit(limit).get();
+  const jobs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+  const nextCursor =
+    jobs.length === limit ? Number(jobs[jobs.length - 1].createdAt) || null : null;
+
+  return { success: true, jobs, nextCursor };
 });
 
-
-// Group messaging has been disabled.
+// Group messaging is switched off and stays off (owner decision: groups hold job posts only).
+// Kept only so old copies of the website get a clear message instead of "not found".
+// Delete after the website no longer calls them (see docs/DELETE-CHECKLIST.md).
 exports.sendGroupMessage = onCall(async () => {
   throw new HttpsError("permission-denied", "Group messaging is disabled.");
 });
@@ -314,114 +447,23 @@ exports.getGroupMessages = onCall(async () => {
   throw new HttpsError("permission-denied", "Group messaging is disabled.");
 });
 
-// Only a super-admin can grant coins to another account.
-exports.grantCoins = onCall(async (request) => {
-  const uid = requireAuth(request);
-
-  if (request.auth.token.role !== "super-admin") {
-    throw new HttpsError("permission-denied", "Only Super-Admin can grant coins.");
-  }
-
-  const targetUid = typeof request.data?.targetUid === "string"
-    ? request.data.targetUid.trim()
-    : "";
-  const amount = Number(request.data?.amount);
-  const reason = typeof request.data?.reason === "string"
-    ? request.data.reason.trim().slice(0, 200)
-    : "";
-
-  if (!targetUid || targetUid === uid) {
-    throw new HttpsError("invalid-argument", "Choose a valid target account.");
-  }
-  if (!Number.isInteger(amount) || amount < 1 || amount > 10000) {
-    throw new HttpsError("invalid-argument", "Amount must be between 1 and 10000.");
-  }
-  if (!reason) {
-    throw new HttpsError("invalid-argument", "A reason is required.");
-  }
-
-  const db = getFirestore();
-  const accountRefs = [
-    db.collection("users").doc(targetUid),
-    db.collection("admins").doc(targetUid),
-    db.collection("superAdmins").doc(targetUid)
-  ];
-  const targetWallet = walletRef(db, targetUid);
-  const entry = ledgerRef(db, targetUid).doc();
-
-  const newBalance = await db.runTransaction(async (transaction) => {
-    const [userSnap, adminSnap, superAdminSnap, walletSnap] =
-      await Promise.all(accountRefs.map(ref => transaction.get(ref)).concat([
-        transaction.get(targetWallet)
-      ]));
-
-    if (!userSnap.exists && !adminSnap.exists && !superAdminSnap.exists) {
-      throw new HttpsError("not-found", "Target account was not found.");
-    }
-
-    const currentBalance = walletSnap.exists
-      ? Number(walletSnap.data().coins || 0)
-      : STARTING_COINS;
-    const nextBalance = currentBalance + amount;
-
-    if (!walletSnap.exists) {
-      transaction.create(targetWallet, {
-        uid: targetUid,
-        coins: nextBalance,
-        initialized: true,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp()
-      });
-
-      const welcomeEntry = ledgerRef(db, targetUid).doc();
-      transaction.create(welcomeEntry, {
-        type: "welcome",
-        amount: STARTING_COINS,
-        note: "Welcome bonus",
-        createdAt: FieldValue.serverTimestamp()
-      });
-    } else {
-      transaction.update(targetWallet, {
-        coins: nextBalance,
-        updatedAt: FieldValue.serverTimestamp()
-      });
-    }
-
-    transaction.create(entry, {
-      type: "grant",
-      amount,
-      note: reason,
-      grantedBy: uid,
-      createdAt: FieldValue.serverTimestamp()
-    });
-
-    return nextBalance;
-  });
-
-  return { success: true, coins: newBalance };
-});
-
+// ── Resume Drive ─────────────────────────────────────────────────────────────
 
 // Register a private resume file after verifying its Storage object.
 exports.saveDriveFileMetadata = onCall(async (request) => {
-  const uid = requireAuth(request);
+  const uid = requireVerified(request);
+  assertNotStaff(request, await loadActiveProfile(uid));
 
   const fileId = String(request.data?.fileId || "").trim();
   const name = String(request.data?.name || "").trim();
   const size = Number(request.data?.size);
-  const contentType = String(request.data?.contentType || "");
 
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(fileId)) {
     throw new HttpsError("invalid-argument", "Invalid file ID.");
   }
 
-  const allowedExtensions = [
-    ".pdf", ".jpg", ".jpeg", ".png", ".doc", ".docx"
-  ];
-
   const extension = name.toLowerCase().match(/\.[^.]+$/)?.[0];
-
-  if (!name || name.length > 255 || !allowedExtensions.includes(extension)) {
+  if (!name || name.length > 255 || !ALLOWED_RESUME_TYPES[extension]) {
     throw new HttpsError("invalid-argument", "Unsupported file name or type.");
   }
 
@@ -430,13 +472,9 @@ exports.saveDriveFileMetadata = onCall(async (request) => {
   }
 
   const storagePath = `drive/${uid}/${fileId}`;
-  const bucket = getStorage().bucket(
-  "hiretrainers-acatechnologies.firebasestorage.app"
-);
-  const file = bucket.file(storagePath);
+  const file = getStorage().bucket(STORAGE_BUCKET).file(storagePath);
 
   let objectMetadata;
-
   try {
     [objectMetadata] = await file.getMetadata();
   } catch (error) {
@@ -445,6 +483,7 @@ exports.saveDriveFileMetadata = onCall(async (request) => {
 
   const actualSize = Number(objectMetadata.size || 0);
   const customMetadata = objectMetadata.metadata || {};
+  const storedType = String(objectMetadata.contentType || "").toLowerCase();
 
   if (
     actualSize !== size ||
@@ -454,16 +493,16 @@ exports.saveDriveFileMetadata = onCall(async (request) => {
     throw new HttpsError("permission-denied", "Uploaded file verification failed.");
   }
 
+  // The stored content type must be one of the allowed types AND match the file extension.
+  if (!ALLOWED_RESUME_TYPES[extension].includes(storedType)) {
+    throw new HttpsError("invalid-argument", "The uploaded file type does not match its name.");
+  }
+
   const db = getFirestore();
-  const fileRef = db
-    .collection("driveFiles")
-    .doc(uid)
-    .collection("files")
-    .doc(fileId);
+  const fileRef = db.collection("driveFiles").doc(uid).collection("files").doc(fileId);
 
   await db.runTransaction(async (transaction) => {
     const existing = await transaction.get(fileRef);
-
     if (existing.exists) {
       throw new HttpsError("already-exists", "This file is already registered.");
     }
@@ -473,131 +512,101 @@ exports.saveDriveFileMetadata = onCall(async (request) => {
       ownerId: uid,
       name,
       size: actualSize,
-      contentType: objectMetadata.contentType || contentType,
+      contentType: storedType,
       storagePath,
       hidden: false,
       createdAt: FieldValue.serverTimestamp()
     });
   });
 
-  return {
-    success: true,
-    fileId,
-    storagePath
-  };
+  return { success: true, fileId, storagePath };
 });
 
+// ── Applications ─────────────────────────────────────────────────────────────
 
-// Submit a job application securely.
+// Submit a job application. One per person per job (the document ID is the applicant's ID).
+// Status words in the database: applied, accepted, rejected, withdrawn.
 exports.createJobApplication = onCall(async (request) => {
-  const uid = requireAuth(request);
+  const uid = requireVerified(request);
 
   const jobId = String(request.data?.jobId || "").trim();
   const fileId = String(request.data?.fileId || "").trim();
 
   if (!jobId || !fileId) {
-    throw new HttpsError(
-      "invalid-argument",
-      "Job and resume are required."
-    );
+    throw new HttpsError("invalid-argument", "Job and resume are required.");
+  }
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(fileId) || jobId.includes("/")) {
+    throw new HttpsError("invalid-argument", "Invalid job or resume.");
   }
 
   const db = getFirestore();
-
   const jobRef = db.collection("jobs").doc(jobId);
-  const resumeRef = db
-    .collection("driveFiles")
-    .doc(uid)
-    .collection("files")
-    .doc(fileId);
-
-  // One application per applicant per job.
-  const applicationRef = jobRef
-    .collection("applications")
-    .doc(uid);
-
-
+  const resumeRef = db.collection("driveFiles").doc(uid).collection("files").doc(fileId);
+  const applicationRef = jobRef.collection("applications").doc(uid);
   const now = Date.now();
 
   const application = await db.runTransaction(async (transaction) => {
-    // Read all documents before writing.
+    // All reads first, then all writes.
+    const profile = await loadActiveProfile(uid, transaction);
     const jobSnapshot = await transaction.get(jobRef);
     const resumeSnapshot = await transaction.get(resumeRef);
     const existingApplication = await transaction.get(applicationRef);
 
+    assertNotStaff(request, profile);
+
     if (!jobSnapshot.exists) {
       throw new HttpsError("not-found", "This job no longer exists.");
     }
-
     if (!resumeSnapshot.exists) {
       throw new HttpsError(
         "not-found",
         "The selected resume was not found in your Resume Drive."
       );
     }
-
     if (existingApplication.exists) {
-      throw new HttpsError(
-        "already-exists",
-        "You have already applied for this job."
-      );
+      throw new HttpsError("already-exists", "You have already applied for this job.");
     }
 
     const job = jobSnapshot.data();
     const resume = resumeSnapshot.data();
 
     if (resume.ownerId !== uid) {
-      throw new HttpsError(
-        "permission-denied",
-        "You can only apply using your own resume."
-      );
+      throw new HttpsError("permission-denied", "You can only apply using your own resume.");
     }
-
     if (job.posterId === uid) {
-      throw new HttpsError(
-        "permission-denied",
-        "You cannot apply to your own job."
-      );
+      throw new HttpsError("permission-denied", "You cannot apply to your own job.");
     }
-
     if (job.closed || job.removed) {
-      throw new HttpsError(
-        "failed-precondition",
-        "This job is no longer accepting applications."
-      );
+      throw new HttpsError("failed-precondition", "This job is no longer accepting applications.");
     }
 
     const capacity = Math.max(1, Number(job.spotsTotal) || 0);
     const filled = Number(job.spotsFilled) || 0;
-
     if (filled >= capacity) {
-      throw new HttpsError(
-        "failed-precondition",
-        "All positions for this job are filled."
-      );
+      throw new HttpsError("failed-precondition", "All positions for this job are filled.");
     }
 
-          const newApplication = {
-        id: uid,
-        jobId,
-        applicantId: uid,
-        posterId: job.posterId,
-        fileId,
-        resumeName: resume.name,
-        status: "Under review",
-        appliedAt: now,
-        lastActivity: now,
-        seenByPoster: false
-      };
+    const newApplication = {
+      id: uid,
+      jobId,
+      applicantId: uid,
+      posterId: job.posterId,
+      fileId,
+      resumeName: resume.name,
+      status: "applied",
+      appliedAt: now,
+      lastActivity: now,
+      seenByPoster: false
+    };
 
-      transaction.create(applicationRef, {
-        ...newApplication,
-        createdAt: FieldValue.serverTimestamp()
-      });
-
+    transaction.create(applicationRef, {
+      ...newApplication,
+      createdAt: FieldValue.serverTimestamp()
+    });
 
     transaction.update(jobRef, {
-      lastActivity: FieldValue.serverTimestamp()
+      lastActivity: now,
+      applicantCount: FieldValue.increment(1)
     });
 
     const posterNotificationRef = db
@@ -621,9 +630,5 @@ exports.createJobApplication = onCall(async (request) => {
     return newApplication;
   });
 
-  return {
-    success: true,
-    application
-  };
+  return { success: true, application };
 });
-

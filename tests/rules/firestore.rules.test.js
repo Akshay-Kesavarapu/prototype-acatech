@@ -1,0 +1,142 @@
+// Firestore rules tests. Run with:  npm run test:rules   (needs Java 21+ and the Firebase CLI)
+// They run against the local emulator and never touch the live project.
+const { test, before, after, beforeEach } = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
+const {
+  initializeTestEnvironment,
+  assertSucceeds,
+  assertFails
+} = require('@firebase/rules-unit-testing');
+const { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where, addDoc } =
+  require('firebase/firestore');
+
+let env;
+
+before(async () => {
+  env = await initializeTestEnvironment({
+    projectId: 'demo-hiretrainers-rules',
+    firestore: {
+      rules: fs.readFileSync(path.join(__dirname, '..', '..', 'firestore.rules'), 'utf8'),
+      host: '127.0.0.1',
+      port: 8080
+    }
+  });
+});
+
+after(async () => { await env.cleanup(); });
+
+beforeEach(async () => {
+  await env.clearFirestore();
+  await env.withSecurityRulesDisabled(async ctx => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'groups/g1'), { name: 'Java', type: 'technical' });
+    await setDoc(doc(db, 'jobs/open1'), { posterId: 'poster', removed: false, closed: false, title: 'Open job' });
+    await setDoc(doc(db, 'jobs/gone1'), { posterId: 'poster', removed: true, title: 'Removed job' });
+    await setDoc(doc(db, 'jobs/open1/applications/app1'), {
+      applicantId: 'app1', posterId: 'poster', status: 'applied'
+    });
+    await setDoc(doc(db, 'jobs/open1/threads/app1/messages/m1'), { senderUid: 'app1', text: 'hi' });
+    await setDoc(doc(db, 'wallets/app1'), { coins: 30 });
+    await setDoc(doc(db, 'wallets/app1/ledger/l1'), { amount: 30 });
+    await setDoc(doc(db, 'users/app1'), { email: 'a@example.com', role: 'user' });
+    await setDoc(doc(db, 'notifications/poster/items/n1'), { title: 'x', read: false });
+    await setDoc(doc(db, 'auditLog/a1'), { action: 'test' });
+    await setDoc(doc(db, 'payments/p1'), { amount: 100 });
+  });
+});
+
+const as = (uid, claims = {}) =>
+  env.authenticatedContext(uid, { email_verified: true, ...claims }).firestore();
+const unverified = (uid, claims = {}) =>
+  env.authenticatedContext(uid, { email_verified: false, ...claims }).firestore();
+const anon = () => env.unauthenticatedContext().firestore();
+
+test('anonymous and unverified users read nothing', async () => {
+  await assertFails(getDoc(doc(anon(), 'groups/g1')));
+  await assertFails(getDoc(doc(unverified('u'), 'groups/g1')));
+  await assertFails(getDoc(doc(unverified('u'), 'jobs/open1')));
+});
+
+test('verified users read groups and open jobs', async () => {
+  await assertSucceeds(getDoc(doc(as('u'), 'groups/g1')));
+  await assertSucceeds(getDoc(doc(as('u'), 'jobs/open1')));
+});
+
+test('removed jobs: only the poster and staff can read them', async () => {
+  await assertFails(getDoc(doc(as('u'), 'jobs/gone1')));
+  await assertSucceeds(getDoc(doc(as('poster'), 'jobs/gone1')));
+  await assertSucceeds(getDoc(doc(as('boss', { role: 'admin' }), 'jobs/gone1')));
+  await assertSucceeds(getDoc(doc(as('boss', { role: 'super-admin' }), 'jobs/gone1')));
+});
+
+test('nobody writes jobs, groups, wallets or applications from a client', async () => {
+  await assertFails(setDoc(doc(as('poster'), 'jobs/new1'), { posterId: 'poster' }));
+  await assertFails(updateDoc(doc(as('poster'), 'jobs/open1'), { title: 'changed' }));
+  await assertFails(deleteDoc(doc(as('poster'), 'jobs/open1')));
+  await assertFails(setDoc(doc(as('boss', { role: 'super-admin' }), 'groups/g2'), { name: 'x' }));
+  await assertFails(updateDoc(doc(as('app1'), 'wallets/app1'), { coins: 9999 }));
+  await assertFails(setDoc(doc(as('app1'), 'jobs/open1/applications/app1'), { status: 'accepted' }));
+});
+
+test('applications: applicant and poster read, strangers do not', async () => {
+  await assertSucceeds(getDoc(doc(as('app1'), 'jobs/open1/applications/app1')));
+  await assertSucceeds(getDoc(doc(as('poster'), 'jobs/open1/applications/app1')));
+  await assertFails(getDoc(doc(as('stranger'), 'jobs/open1/applications/app1')));
+});
+
+test('my applications collection-group query works for the applicant only', async () => {
+  const mine = query(collectionGroupRef(as('app1')), where('applicantId', '==', 'app1'));
+  await assertSucceeds(getDocs(mine));
+  const others = query(collectionGroupRef(as('stranger')), where('applicantId', '==', 'app1'));
+  await assertFails(getDocs(others));
+});
+
+function collectionGroupRef(db) {
+  const { collectionGroup } = require('firebase/firestore');
+  return collectionGroup(db, 'applications');
+}
+
+test('job chat: only the two people read, and nobody writes directly', async () => {
+  await assertSucceeds(getDoc(doc(as('app1'), 'jobs/open1/threads/app1/messages/m1')));
+  await assertSucceeds(getDoc(doc(as('poster'), 'jobs/open1/threads/app1/messages/m1')));
+  await assertFails(getDoc(doc(as('stranger'), 'jobs/open1/threads/app1/messages/m1')));
+  await assertFails(setDoc(doc(as('app1'), 'jobs/open1/threads/app1/messages/m2'), {
+    senderUid: 'app1', text: 'direct write', createdAt: new Date()
+  }));
+});
+
+test('wallet and ledger: owner reads, nobody writes', async () => {
+  await assertSucceeds(getDoc(doc(as('app1'), 'wallets/app1')));
+  await assertSucceeds(getDoc(doc(as('app1'), 'wallets/app1/ledger/l1')));
+  await assertFails(getDoc(doc(as('stranger'), 'wallets/app1')));
+  await assertFails(getDoc(doc(as('stranger'), 'wallets/app1/ledger/l1')));
+  await assertFails(setDoc(doc(as('app1'), 'wallets/app1/ledger/l2'), { amount: 100 }));
+});
+
+test('users: owner only', async () => {
+  await assertSucceeds(getDoc(doc(as('app1'), 'users/app1')));
+  await assertFails(getDoc(doc(as('stranger'), 'users/app1')));
+  await assertFails(updateDoc(doc(as('app1'), 'users/app1'), { role: 'super-admin' }));
+});
+
+test('notifications: owner may only flip "read"', async () => {
+  await assertSucceeds(updateDoc(doc(as('poster'), 'notifications/poster/items/n1'), { read: true }));
+  await assertFails(updateDoc(doc(as('poster'), 'notifications/poster/items/n1'), { title: 'hacked' }));
+  await assertFails(updateDoc(doc(as('poster'), 'notifications/poster/items/n1'), { read: 'yes' }));
+  await assertFails(deleteDoc(doc(as('poster'), 'notifications/poster/items/n1')));
+  await assertFails(updateDoc(doc(as('stranger'), 'notifications/poster/items/n1'), { read: true }));
+});
+
+test('audit log: staff read it, normal users do not, nobody writes', async () => {
+  await assertSucceeds(getDoc(doc(as('boss', { role: 'admin' }), 'auditLog/a1')));
+  await assertSucceeds(getDoc(doc(as('boss', { role: 'super-admin' }), 'auditLog/a1')));
+  await assertFails(getDoc(doc(as('u'), 'auditLog/a1')));
+  await assertFails(getDoc(doc(unverified('boss', { role: 'admin' }), 'auditLog/a1')));
+  await assertFails(setDoc(doc(as('boss', { role: 'super-admin' }), 'auditLog/a2'), { action: 'fake' }));
+});
+
+test('money records and unknown collections are closed to everyone', async () => {
+  await assertFails(getDoc(doc(as('boss', { role: 'super-admin' }), 'payments/p1')));
+  await assertFails(getDoc(doc(as('app1'), 'somethingNew/x')));
+});
