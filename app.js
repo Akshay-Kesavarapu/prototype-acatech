@@ -1143,6 +1143,9 @@ function renderUserAppView() {
   const main = document.getElementById('main-content');
   if (!main) return;
 
+  // Leaving the chat screen stops its live connection and polling.
+  if (currentView !== 'chat') stopChatLive();
+
   renderScreenSafely(main, currentView, () => {
     if (currentView === 'groups')            renderGroupsView(main);
     else if (currentView === 'jobs')         renderJobsContainerView(main);
@@ -2412,7 +2415,7 @@ function renderPostingDetail(pane, pid) {
             }
             Object.assign(job, res.job);
             saveState();
-            toast('Job removed. Existing chats are now read-only for 90 days.', 'primary');
+            toast('Job removed. Its chats are now read-only and will be deleted in 5 days.', 'primary');
             selectedPostingId = null;
             renderMyPostingsView(document.getElementById('main-content'));
           }
@@ -2590,6 +2593,103 @@ function renderApplicationDetail(pane, aid) {
 // ═══════════════════════════════════════════════════════════════════════════════
 // CHAT SCREEN (1-ON-1 POSTER <-> APPLICANT)
 // ═══════════════════════════════════════════════════════════════════════════════
+// Live chat state for the one chat that is open. Messages come from the server only.
+let chatLive = { key: null, stop: null, poll: null, fallbackTimer: null, messages: [], chat: null, gotLive: false };
+
+function stopChatLive() {
+  if (chatLive.stop) { try { chatLive.stop(); } catch (e) { /* already stopped */ } }
+  if (chatLive.poll) clearInterval(chatLive.poll);
+  if (chatLive.fallbackTimer) clearTimeout(chatLive.fallbackTimer);
+  chatLive = { key: null, stop: null, poll: null, fallbackTimer: null, messages: [], chat: null, gotLive: false };
+}
+
+// Same rule as the server (chatState in functions-groups/index.js), for showing the screen.
+// The server decides; this only hides the message box when sending would be refused.
+function localChatState(job, app) {
+  if (app.chatDeletedAt) return { open: false, reason: 'deleted' };
+  if (job.removed) return { open: false, reason: 'job_removed' };
+  if (app.status === REJECTED_LABEL) return { open: false, reason: 'rejected' };
+  if (app.status === 'Withdrawn') return { open: false, reason: 'withdrawn' };
+  if (app.status === 'Under review' && job.closed) return { open: false, reason: 'job_closed' };
+  return { open: true, reason: null };
+}
+
+function readOnlyChatNotice(reason, deleteAfter) {
+  const when = deleteAfter ? ` It will be deleted on ${new Date(deleteAfter).toLocaleDateString()}.` : ' It will be deleted 5 days after it became read-only.';
+  const why = {
+    deleted: 'This chat was deleted.',
+    job_removed: 'This job was removed. Chat is read-only.',
+    rejected: `This application was ${REJECTED_LABEL.toLowerCase()}. Chat is read-only.`,
+    withdrawn: 'This application was withdrawn. Chat is read-only.',
+    job_closed: 'This job was closed. Chat is read-only.'
+  }[reason] || 'Chat is read-only.';
+  return reason === 'deleted' ? why : why + when;
+}
+
+function mergeChatMessages(list) {
+  const byId = new Map(chatLive.messages.map(m => [m.id, m]));
+  list.forEach(m => byId.set(m.id, m));
+  chatLive.messages = [...byId.values()].sort((a, b) => a.sentAt - b.sentAt);
+}
+
+function drawChatMessages(userId, emptyText) {
+  const container = document.getElementById('chat-messages-container');
+  if (!container || !container.isConnected) { stopChatLive(); return; }
+  const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 60;
+  container.innerHTML = chatLive.messages.length === 0
+    ? `<div class="text-sm text-muted" style="text-align:center;padding:40px 0">${emptyText}</div>`
+    : chatLive.messages.map(m => {
+        const timeStr = new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        return `
+    <div class="chat-msg ${m.senderId === userId ? 'mine' : 'theirs'}">
+      <div>${escHtml(m.text)}</div>
+      <div class="chat-msg-time">${timeStr}</div>
+    </div>`;
+      }).join('');
+  if (atBottom) container.scrollTop = container.scrollHeight;
+}
+
+// Live updates first. If no live answer arrives within 5 seconds (an ad blocker can block
+// Firestore silently), also ask the server every 10 seconds.
+function startChatLive(key, jobId, applicantId, onChange) {
+  const isCurrent = () => chatLive.key === key;
+
+  const poll = async () => {
+    if (!isCurrent()) return;
+    const res = await API.getJobMessages(jobId, applicantId);
+    if (!isCurrent() || !res.ok) return;
+    mergeChatMessages(res.messages);
+    chatLive.chat = res.chat;
+    onChange();
+  };
+  const startPolling = () => {
+    if (!isCurrent() || chatLive.poll) return;
+    poll();
+    chatLive.poll = setInterval(poll, 10000);
+  };
+
+  chatLive.fallbackTimer = setTimeout(() => { if (!chatLive.gotLive) startPolling(); }, 5000);
+
+  API.watchJobMessages(jobId, applicantId,
+    messages => {
+      if (!isCurrent()) return;
+      chatLive.gotLive = true;
+      mergeChatMessages(messages);
+      onChange();
+    },
+    error => {
+      if (!isCurrent()) return;
+      console.warn('Live chat unavailable, refreshing every 10 seconds instead:', error?.code || error);
+      startPolling();
+    }
+  ).then(stop => {
+    if (isCurrent()) chatLive.stop = stop; else stop();
+  }).catch(error => {
+    console.warn('Live chat could not start, refreshing every 10 seconds instead:', error);
+    startPolling();
+  });
+}
+
 function renderChatView(main) {
   if (!chatContext) {
     main.innerHTML = `<div class="detail-empty">${ICONS.message}<span>No active chat context.</span></div>`;
@@ -2597,8 +2697,11 @@ function renderChatView(main) {
   }
 
   const { jobId, applicationId } = chatContext;
-  const job = (STATE.jobs || []).find(j => j.id === jobId);
   const app = (STATE.applications || []).find(a => a.id === applicationId);
+  // A removed job is no longer in the jobs list, but its read-only chat stays readable
+  // for 5 days, so fall back to what the application remembers about the job.
+  const job = (STATE.jobs || []).find(j => j.id === jobId) ||
+    (app ? { id: jobId, title: app.jobTitle || 'Job posting', posterId: app.posterId, removed: true } : null);
   const user = me();
 
   if (!job || !app) {
@@ -2608,37 +2711,35 @@ function renderChatView(main) {
 
   const isPoster = (job.posterId === user.id);
   const otherUserId = isPoster ? app.applicantId : job.posterId;
-  const otherUser = getUser(otherUserId);
-  const otherHandle = otherUser?.handle || 'user';
+  // The poster sees the applicant's name; the applicant sees "Job poster" (no contact details).
+  const otherHandle = isPoster ? (app.applicantName || 'Applicant') : 'Job poster';
 
-  const isReadOnly = (app.status === REJECTED_LABEL) || Boolean(job.chatReadOnlyAt) || Boolean(job.chatDeletedAt) || Boolean(app.chatDeletedAt);
-  const chatNotice = job.chatDeletedAt || app.chatDeletedAt
-    ? 'This chat was deleted after its 90-day retention period.'
-    : job.chatReadOnlyAt
-      ? `This job was removed. Chat is read-only and will be deleted on ${new Date(job.chatDeleteAfter).toLocaleDateString()}.`
-      : `This application was ${REJECTED_LABEL.toLowerCase()}. Chat is in read-only mode.`;
+  const key = `${jobId}_${app.applicantId}`;
+  if (chatLive.key !== key) {
+    stopChatLive();
+    chatLive.key = key;
+    startChatLive(key, jobId, app.applicantId, () => {
+      // Redraw everything if the server says the chat closed meanwhile; else just the messages.
+      const container = document.getElementById('chat-messages-container');
+      if (!container || !container.isConnected) { stopChatLive(); return; }
+      const shownOpen = Boolean(document.getElementById('chat-input'));
+      if (chatLive.chat && chatLive.chat.open === false && shownOpen) renderChatView(main);
+      else drawChatMessages(user.id, emptyText);
+    });
+  }
 
-  const msgs = (STATE.messages || [])
-    .filter(m => m.jobId === jobId && m.applicationId === applicationId)
-    .sort((a, b) => a.sentAt - b.sentAt);
-
-  const msgsHtml = msgs.map(m => {
-    const isMine = (m.senderId === user.id);
-    const timeStr = new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-    return `
-    <div class="chat-msg ${isMine ? 'mine' : 'theirs'}">
-      <div>${escHtml(m.text)}</div>
-      <div class="chat-msg-time">${timeStr}</div>
-    </div>`;
-  }).join('');
+  const local = localChatState(job, app);
+  const state = chatLive.chat && chatLive.chat.open === false ? chatLive.chat : local;
+  const isReadOnly = !state.open;
+  const chatNotice = readOnlyChatNotice(state.reason, (chatLive.chat && chatLive.chat.deleteAfter) || app.chatDeleteAfter);
+  const emptyText = state.reason === 'deleted' ? 'No messages are retained for this chat.' : 'No messages yet. Send a message to start!';
 
   main.innerHTML = `
   <div class="chat-pane" style="flex:1;height:100%">
     <div class="chat-header">
       <button class="btn-icon" id="chat-back-btn" aria-label="Back">${ICONS.back}</button>
       <div class="avatar avatar-primary" style="width:34px;height:34px">
-        ${otherHandle.slice(0, 2).toUpperCase()}
+        ${escHtml(otherHandle.slice(0, 2).toUpperCase())}
       </div>
       <div>
         <div style="font-weight:700">${escHtml(otherHandle)}</div>
@@ -2649,9 +2750,7 @@ function renderChatView(main) {
       </button>
     </div>
 
-    <div class="chat-messages" id="chat-messages-container">
-      ${msgs.length === 0 ? `<div class="text-sm text-muted" style="text-align:center;padding:40px 0">${job.chatDeletedAt ? 'No messages are retained for this chat.' : 'No messages yet. Send a message to start!'}</div>` : msgsHtml}
-    </div>
+    <div class="chat-messages" id="chat-messages-container"></div>
 
     ${isReadOnly ? `
       <div class="chat-readonly-notice">
@@ -2668,6 +2767,7 @@ function renderChatView(main) {
     `}
   </div>`;
 
+  drawChatMessages(user.id, emptyText);
   const msgContainer = document.getElementById('chat-messages-container');
   if (msgContainer) msgContainer.scrollTop = msgContainer.scrollHeight;
 
@@ -2696,7 +2796,8 @@ function renderChatView(main) {
     }
   });
 
-  const doSendMsg = () => {
+  const sendBtn = document.getElementById('chat-send-btn');
+  const doSendMsg = async () => {
     const txt = chatInp?.value.trim();
     if (!txt) return;
     if (txt.length > POST_MAX_CHARS) {
@@ -2704,24 +2805,30 @@ function renderChatView(main) {
       return;
     }
 
-    if (!STATE.messages) STATE.messages = [];
-    STATE.messages.push({
-      id: uid(),
-      jobId,
-      applicationId,
-      senderId: user.id,
-      text: txt,
-      sentAt: Date.now()
-    });
+    if (sendBtn) sendBtn.disabled = true;
+    const res = await API.sendJobMessage(jobId, app.applicantId, txt);
+    if (sendBtn) sendBtn.disabled = false;
 
-    job.lastActivity = Date.now();
-    app.lastActivity = Date.now();
+    if (!res.ok) {
+      toast(res.error, 'error');
+      // The server says the chat is read-only now: show that.
+      if (res.reason) {
+        chatLive.chat = { open: false, reason: res.reason, deleteAfter: null };
+        renderChatView(main);
+      }
+      return;
+    }
 
-    saveState();
-    renderChatView(main);
+    // Messages are free and do not count as job activity (owner decision).
+    chatInp.value = '';
+    if (counter) counter.textContent = `0 / ${POST_MAX_CHARS}`;
+    mergeChatMessages([res.message]);
+    drawChatMessages(user.id, emptyText);
+    const box = document.getElementById('chat-messages-container');
+    if (box) box.scrollTop = box.scrollHeight;
   };
 
-  document.getElementById('chat-send-btn')?.addEventListener('click', doSendMsg);
+  sendBtn?.addEventListener('click', doSendMsg);
   chatInp?.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -3364,7 +3471,7 @@ function staffRemoveJobPrompt(jid, onDone) {
 
           audit('remove_job', `Removed job "${job.title}" (${jid}) — Reason: ${reason}`);
           saveState();
-          toast('Job removed; notifications sent and chats are read-only for 90 days.', 'success');
+          toast('Job removed; notifications sent. Its chats are read-only and will be deleted in 5 days.', 'success');
           if (onDone) onDone();
           else render();
         }

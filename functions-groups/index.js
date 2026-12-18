@@ -19,7 +19,11 @@ setGlobalOptions({ region: "asia-south1", maxInstances: 5 });
 const STARTING_COINS = 30;
 const JOB_POST_COST = 1;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const CHAT_RETENTION_DAYS = 90;
+// Owner decision: a chat that has become read-only is deleted permanently 5 days later
+// (unless it is reported; the scheduled clean-up must skip chats with an open report).
+const READ_ONLY_CHAT_DAYS = 5;
+const MESSAGE_MAX_CHARS = 2000;
+const MESSAGE_MIN_GAP_MS = 1000; // one message per second per person
 const STORAGE_BUCKET =
   process.env.STORAGE_BUCKET || "hiretrainers-acatechnologies.firebasestorage.app";
 
@@ -73,6 +77,28 @@ function notify(transaction, db, userId, fields) {
   });
 }
 
+// Whether the poster and applicant can still write to each other (owner decision):
+// open while the application is applied or accepted; read-only once it is rejected or
+// withdrawn, the job is removed, or the job is closed while the application is still waiting.
+function chatState(job, application) {
+  if (application.chatDeletedAt) return { open: false, reason: "deleted" };
+  if (job.removed) return { open: false, reason: "job_removed" };
+  if (application.status === "rejected") return { open: false, reason: "rejected" };
+  if (application.status === "withdrawn") return { open: false, reason: "withdrawn" };
+  if (application.status === "applied" && job.closed) return { open: false, reason: "job_closed" };
+  if (application.status === "applied" || application.status === "accepted") {
+    return { open: true, reason: null };
+  }
+  return { open: false, reason: "closed" };
+}
+
+// Fields that start the 5-day countdown for a chat that has just become read-only.
+// Returns {} if the countdown already started.
+function readOnlyChatFields(application, now) {
+  if (application.chatReadOnlyAt) return {};
+  return { chatReadOnlyAt: now, chatDeleteAfter: now + READ_ONLY_CHAT_DAYS * DAY_MS };
+}
+
 // The parts of an application the app shows. Never includes phone or email.
 function publicApplication(id, data) {
   return {
@@ -88,7 +114,9 @@ function publicApplication(id, data) {
     appliedAt: Number(data.appliedAt) || 0,
     decidedAt: Number(data.decidedAt) || null,
     withdrawnAt: Number(data.withdrawnAt) || null,
-    lastActivity: Number(data.lastActivity) || 0
+    lastActivity: Number(data.lastActivity) || 0,
+    chatReadOnlyAt: Number(data.chatReadOnlyAt) || null,
+    chatDeleteAfter: Number(data.chatDeleteAfter) || null
   };
 }
 
@@ -750,8 +778,14 @@ exports.decideApplication = onCall(async (request) => {
     }
 
     const spotsFilled = (Number(job.spotsFilled) || 0) + (decision === "accepted" ? 1 : 0);
+    const changes = {
+      status: decision,
+      decidedAt: now,
+      lastActivity: now,
+      ...(decision === "rejected" ? readOnlyChatFields(application, now) : {})
+    };
 
-    transaction.update(applicationRef, { status: decision, decidedAt: now, lastActivity: now });
+    transaction.update(applicationRef, changes);
     // A decision counts as activity for the 90-day clock (owner decision).
     transaction.update(jobRef, { spotsFilled, lastActivity: now });
     notify(transaction, db, applicantId, {
@@ -765,9 +799,7 @@ exports.decideApplication = onCall(async (request) => {
     });
 
     return {
-      application: publicApplication(applicantId, {
-        ...application, status: decision, decidedAt: now, lastActivity: now
-      }),
+      application: publicApplication(applicantId, { ...application, ...changes }),
       job: { id: jobId, spotsFilled, lastActivity: now }
     };
   });
@@ -804,7 +836,8 @@ exports.withdrawApplication = onCall(async (request) => {
     const wasAccepted = application.status === "accepted";
     const spotsFilled = Math.max(0, (Number(job.spotsFilled) || 0) - (wasAccepted ? 1 : 0));
 
-    transaction.update(applicationRef, { status: "withdrawn", withdrawnAt: now });
+    const changes = { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now) };
+    transaction.update(applicationRef, changes);
     if (wasAccepted) {
       transaction.update(jobRef, { spotsFilled });
     }
@@ -818,7 +851,7 @@ exports.withdrawApplication = onCall(async (request) => {
     });
 
     return {
-      application: publicApplication(uid, { ...application, status: "withdrawn", withdrawnAt: now }),
+      application: publicApplication(uid, { ...application, ...changes }),
       job: { id: jobId, spotsFilled }
     };
   });
@@ -826,7 +859,8 @@ exports.withdrawApplication = onCall(async (request) => {
   return { success: true, ...result };
 });
 
-// The poster stops new applications. Existing applications and chats carry on.
+// The poster stops new applications. Chats with applicants still waiting become read-only;
+// chats with accepted applicants stay open (owner decision).
 exports.closeJob = onCall(async (request) => {
   const uid = requireVerified(request);
   const jobId = cleanId(request.data?.jobId, "job");
@@ -838,6 +872,7 @@ exports.closeJob = onCall(async (request) => {
   await db.runTransaction(async (transaction) => {
     await loadActiveProfile(uid, transaction);
     const jobSnapshot = await transaction.get(jobRef);
+    const applications = await transaction.get(jobRef.collection("applications"));
 
     if (!jobSnapshot.exists) {
       throw new HttpsError("not-found", "This job no longer exists.");
@@ -849,8 +884,15 @@ exports.closeJob = onCall(async (request) => {
     if (job.removed) {
       throw new HttpsError("failed-precondition", "This job was removed.");
     }
-    if (!job.closed) {
-      transaction.update(jobRef, { closed: true, closedAt: now });
+    if (job.closed) return;
+
+    transaction.update(jobRef, { closed: true, closedAt: now });
+    for (const doc of applications.docs) {
+      const application = doc.data();
+      if (application.status === "applied") {
+        const fields = readOnlyChatFields(application, now);
+        if (Object.keys(fields).length) transaction.update(doc.ref, fields);
+      }
     }
   });
 
@@ -858,7 +900,7 @@ exports.closeJob = onCall(async (request) => {
 });
 
 // Removes a job: the poster removes their own, staff can remove any (owner decision).
-// The job disappears from lists, its chats become read-only and are deleted after 90 days.
+// The job disappears from lists, its chats become read-only and are deleted after 5 days.
 // Applicants who are still waiting or accepted are told.
 exports.removeJob = onCall(async (request) => {
   const uid = requireVerified(request);
@@ -886,7 +928,7 @@ exports.removeJob = onCall(async (request) => {
     removedBy: uid,
     removalReason: reason || "Removed by the poster",
     chatReadOnlyAt: now,
-    chatDeleteAfter: now + CHAT_RETENTION_DAYS * DAY_MS
+    chatDeleteAfter: now + READ_ONLY_CHAT_DAYS * DAY_MS
   };
 
   await db.runTransaction(async (transaction) => {
@@ -907,12 +949,15 @@ exports.removeJob = onCall(async (request) => {
 
     const title = job.title || "a job";
     for (const doc of applications.docs) {
+      const fields = readOnlyChatFields(doc.data(), now);
+      if (Object.keys(fields).length) transaction.update(doc.ref, fields);
+
       const status = doc.data().status;
       if (status === "applied" || status === "accepted") {
         notify(transaction, db, doc.id, {
           type: "job_removed",
           title: "Job removed",
-          message: `The job ${title} was removed. Its chat is now read-only.`,
+          message: `The job ${title} was removed. Its chat is read-only and will be deleted in 5 days.`,
           jobId
         });
       }
@@ -987,4 +1032,119 @@ exports.getResumeLink = onCall(async (request) => {
     `${encodeURIComponent(storagePath)}?alt=media&token=${token}`;
 
   return { success: true, url, name: application.resumeName || "" };
+});
+
+// ── Job chat ─────────────────────────────────────────────────────────────────
+// A private thread between a job's poster and one applicant:
+//   jobs/{jobId}/threads/{applicantId}/messages/{messageId}
+// Free (owner decision). Messages do not count as activity for the 90-day clock.
+
+// Loads the job and application and checks the caller is the poster or that applicant.
+// "reader" is a transaction, or { get: ref => ref.get() } outside one.
+async function loadThread(reader, db, uid, jobId, applicantId) {
+  const jobRef = db.collection("jobs").doc(jobId);
+  const applicationRef = jobRef.collection("applications").doc(applicantId);
+  const jobSnapshot = await reader.get(jobRef);
+  const applicationSnapshot = await reader.get(applicationRef);
+
+  if (!jobSnapshot.exists || !applicationSnapshot.exists) {
+    throw new HttpsError("not-found", "This chat no longer exists.");
+  }
+  const job = jobSnapshot.data();
+  const application = applicationSnapshot.data();
+  if (uid !== applicantId && uid !== job.posterId) {
+    throw new HttpsError("permission-denied", "You are not part of this chat.");
+  }
+  return { jobRef, job, application, threadRef: jobRef.collection("threads").doc(applicantId) };
+}
+
+exports.sendJobMessage = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const jobId = cleanId(request.data?.jobId, "job");
+  const applicantId = cleanId(request.data?.applicantId, "applicant");
+  const text = typeof request.data?.text === "string" ? request.data.text.trim() : "";
+
+  if (!text) {
+    throw new HttpsError("invalid-argument", "Please type a message.");
+  }
+  if (text.length > MESSAGE_MAX_CHARS) {
+    throw new HttpsError("invalid-argument", `Messages can be at most ${MESSAGE_MAX_CHARS} characters.`);
+  }
+
+  const db = getFirestore();
+  const now = Date.now();
+
+  const message = await db.runTransaction(async (transaction) => {
+    await loadActiveProfile(uid, transaction);
+    const { job, application, threadRef } =
+      await loadThread(transaction, db, uid, jobId, applicantId);
+    const threadSnapshot = await transaction.get(threadRef);
+
+    const state = chatState(job, application);
+    if (!state.open) {
+      throw new HttpsError("failed-precondition", "This chat is read-only.", { reason: state.reason });
+    }
+
+    const senderRole = uid === applicantId ? "applicant" : "poster";
+    const lastSentKey = `${senderRole}LastSentAt`;
+    const thread = threadSnapshot.exists ? threadSnapshot.data() : {};
+    if (now - (Number(thread[lastSentKey]) || 0) < MESSAGE_MIN_GAP_MS) {
+      throw new HttpsError("resource-exhausted", "You are sending messages too fast.");
+    }
+
+    const messageRef = threadRef.collection("messages").doc();
+    const newMessage = { id: messageRef.id, senderId: uid, text, sentAt: now };
+
+    transaction.create(messageRef, { ...newMessage, createdAt: FieldValue.serverTimestamp() });
+    transaction.set(threadRef, {
+      jobId,
+      applicantId,
+      posterId: job.posterId,
+      lastMessageAt: now,
+      lastSenderId: uid,
+      [lastSentKey]: now
+    }, { merge: true });
+
+    return newMessage;
+  });
+
+  return { success: true, message };
+});
+
+// Returns a chat's messages (oldest first) and whether it is still open. The website uses
+// this when its live connection is blocked (for example by an ad blocker).
+// Pass "after" (a sentAt value) to get only newer messages.
+exports.getJobMessages = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+  const jobId = cleanId(request.data?.jobId, "job");
+  const applicantId = cleanId(request.data?.applicantId, "applicant");
+  const after = Number(request.data?.after) || 0;
+
+  const db = getFirestore();
+  const { job, application, threadRef } = await loadThread(
+    { get: ref => ref.get() }, db, uid, jobId, applicantId
+  );
+  const state = chatState(job, application);
+
+  let messages = [];
+  if (state.reason !== "deleted") {
+    let query = threadRef.collection("messages").orderBy("sentAt", "asc");
+    if (after > 0) query = query.startAfter(after);
+    const snapshot = await query.limit(500).get();
+    messages = snapshot.docs.map(doc => {
+      const data = doc.data();
+      return { id: doc.id, senderId: data.senderId, text: data.text, sentAt: Number(data.sentAt) || 0 };
+    });
+  }
+
+  return {
+    success: true,
+    messages,
+    chat: {
+      open: state.open,
+      reason: state.reason,
+      deleteAfter: Number(application.chatDeleteAfter) || null
+    }
+  };
 });

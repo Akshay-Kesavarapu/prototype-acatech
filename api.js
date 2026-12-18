@@ -1167,6 +1167,49 @@
       }
     },
 
+    // ── Job chat (poster <-> one applicant). Free. ──
+
+    async sendJobMessage(jobId, applicantId, text) {
+      try {
+        const data = await callServer('sendJobMessage', { jobId, applicantId, text });
+        return { ok: true, message: data.message };
+      } catch (error) {
+        console.error('Sending message failed:', error);
+        return {
+          ok: false,
+          reason: error?.details?.reason || null,
+          error: error?.message || 'Could not send your message.'
+        };
+      }
+    },
+
+    // One-off read through the server (used when the live connection is blocked).
+    async getJobMessages(jobId, applicantId) {
+      try {
+        const data = await callServer('getJobMessages', { jobId, applicantId });
+        return { ok: true, messages: data.messages || [], chat: data.chat || null };
+      } catch (error) {
+        console.error('Loading messages failed:', error);
+        return { ok: false, error: error?.message || 'Could not load messages.' };
+      }
+    },
+
+    // Live messages: calls onMessages(list) on every change, onError(error) if the live
+    // connection fails (for example when an ad blocker blocks Firestore).
+    // Returns a function that stops listening.
+    async watchJobMessages(jobId, applicantId, onMessages, onError) {
+      const { db, collection, query, orderBy, limit, onSnapshot } = await getFirebaseDataModules();
+      const messagesRef = collection(db, 'jobs', jobId, 'threads', applicantId, 'messages');
+      return onSnapshot(
+        query(messagesRef, orderBy('sentAt', 'asc'), limit(500)),
+        snapshot => onMessages(snapshot.docs.map(doc => {
+          const d = doc.data();
+          return { id: doc.id, senderId: d.senderId, text: d.text, sentAt: Number(d.sentAt) || 0 };
+        })),
+        error => onError && onError(error)
+      );
+    },
+
     // A link to the resume sent with an application (poster or the applicant only).
     async getResumeLink(jobId, applicantId) {
       try {

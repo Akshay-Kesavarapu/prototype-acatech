@@ -58,3 +58,16 @@ Notes:
 - Applications made before this fix have no applicant name or job title stored; they show "Applicant" / the live job title.
 - In-app notifications are written by the server, but the website's bell still reads only its own memory. Wiring the bell is a separate fix.
 - Removing a job with more than about 450 waiting or accepted applicants would exceed Firestore's 500-writes limit for one transaction. Fine for now.
+
+## Fix 4: job chat (18 Dec 2026)
+New functions in the `groups` codebase: `sendJobMessage`, `getJobMessages`. Changed: `decideApplication`, `withdrawApplication`, `closeJob`, `removeJob` now start the 5-day countdown for chats that become read-only.
+
+```powershell
+firebase deploy --only functions:groups
+```
+The website reads messages live using the Firestore rules from Fix 1 (`jobs/{jobId}/threads/{applicantId}/messages`), so those rules must be the deployed ones. Push the website (`?v=20261218_3`).
+
+Notes:
+- Chat is free and is not 90-day activity. One message per second per person.
+- Read-only chats get `chatReadOnlyAt` and `chatDeleteAfter` (5 days later) on the application. Nothing deletes them yet: the scheduled clean-up fix will, and it must skip chats with an open report.
+- No notification is sent per message yet (the bell is not wired).

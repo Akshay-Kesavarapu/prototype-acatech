@@ -136,7 +136,7 @@ test("close: poster only, blocks new applications, decisions still work", async 
   await decide(jobId, "a1", "accepted");
 });
 
-test("remove by poster: hidden from lists, chats read-only for 90 days, active applicants told", async () => {
+test("remove by poster: hidden from lists, chats read-only, deleted after 5 days, active applicants told", async () => {
   const jobId = await setup({ applicants: 2 });
   await fns.withdrawApplication(asUser("a2", { data: { jobId } }));
   const before = notes("a2").length;
@@ -144,7 +144,7 @@ test("remove by poster: hidden from lists, chats read-only for 90 days, active a
 
   const job = world.get(`jobs/${jobId}`);
   assert.equal(job.removed, true);
-  assert.equal(job.chatDeleteAfter - job.chatReadOnlyAt, 90 * 24 * 60 * 60 * 1000);
+  assert.equal(job.chatDeleteAfter - job.chatReadOnlyAt, 5 * 24 * 60 * 60 * 1000);
   assert.ok(notes("a1").includes("job_removed"));
   assert.equal(notes("a2").length, before);       // already withdrew: not told again
   assert.equal(world.list("auditLog").length, 0); // poster's own removal is not audited
