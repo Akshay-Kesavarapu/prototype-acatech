@@ -55,6 +55,7 @@ class World {
     this.authUsers = new Map(); // uid -> record
     this.files = {};            // storage path -> metadata
     this.calls = [];            // recorded Auth calls
+    this.reads = 0;             // documents read (a query that finds nothing counts 1, like Firestore)
     this.idCounter = 0;
   }
 
@@ -130,7 +131,7 @@ class DocRef {
     this.id = docPath.split("/").pop();
   }
   collection(name) { return new CollRef(this.world, `${this.path}/${name}`); }
-  async get() { return new DocSnapshot(this, this.world.docs.get(this.path)); }
+  async get() { this.world.reads += 1; return new DocSnapshot(this, this.world.docs.get(this.path)); }
   async create(data) { this.world.applyWrite("create", this.path, data); }
   async set(data, options) { this.world.applyWrite("set", this.path, data, options); }
   async update(data) { this.world.applyWrite("update", this.path, data); }
@@ -148,15 +149,18 @@ class Query {
     return Object.assign(q, changes);
   }
   where(field, op, value) {
-    if (op !== "==") throw new Error("fake Firestore only supports == filters");
-    return this.copy({ filters: [...this.filters, [field, value]] });
+    if (!["==", ">", ">=", "<"].includes(op)) throw new Error(`fake Firestore does not support ${op}`);
+    return this.copy({ filters: [...this.filters, [field, op, value]] });
   }
   orderBy(field, dir = "asc") { return this.copy({ order: { field, dir } }); }
   limit(n) { return this.copy({ max: n }); }
   startAfter(value) { return this.copy({ after: value }); }
   async get() {
     let rows = this.group ? this.world.listGroup(this.group) : this.world.list(this.collectionPath);
-    for (const [field, value] of this.filters) rows = rows.filter(r => r.data[field] === value);
+    const test = { "==": (a, b) => a === b, ">": (a, b) => a > b, ">=": (a, b) => a >= b, "<": (a, b) => a < b };
+    for (const [field, op, value] of this.filters) {
+      rows = rows.filter(r => r.data[field] !== undefined && test[op](r.data[field], value));
+    }
     if (this.order) {
       const { field, dir } = this.order;
       const key = r => { const v = r.data[field]; return v && v.toMillis ? v.toMillis() : v; };
@@ -166,6 +170,7 @@ class Query {
       }
     }
     rows = rows.slice(0, this.max);
+    this.world.reads += Math.max(1, rows.length);
     return {
       docs: rows.map(r => new DocSnapshot(new DocRef(this.world, r.path), r.data))
     };

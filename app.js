@@ -4,10 +4,159 @@
 /* ── HireTrainers Application ───────────────────────────────────────────────── */
 'use strict';
 
+// ── List cache (owner decision on freshness) ─────────────────────────────────
+// Other people's changes show within: job posts 2 min (1 min server + 1 min here),
+// groups list 5 min (2 min server + 3 min here). Your own actions show immediately.
+// Kept in sessionStorage so a page reload does not fetch everything again; it is
+// cleared when the tab closes or you sign out.
+const LIST_CACHE_MS = { jobs: 60 * 1000, groups: 3 * 60 * 1000 };
+let listCache = { uid: null, jobsPage: null, groupsAt: 0, myJobsAt: 0, groupFeeds: {} };
+
+function listCacheKey(uid) { return `ht_lists_v1_${uid}`; }
+
+function rememberJobs(list) {
+  if (!Array.isArray(list) || !list.length) return;
+  const byId = new Map((STATE.jobs || []).map(j => [j.id, j]));
+  list.forEach(j => byId.set(j.id, { ...(byId.get(j.id) || {}), ...j }));
+  STATE.jobs = [...byId.values()];
+}
+
+function saveListCache() {
+  if (!listCache.uid) return;
+  try {
+    sessionStorage.setItem(listCacheKey(listCache.uid), JSON.stringify({
+      listCache, jobs: STATE.jobs || [], groups: STATE.groups || []
+    }));
+  } catch (e) { /* storage full or blocked: the cache is optional */ }
+}
+
+function restoreListCache(uid) {
+  if (listCache.uid === uid) return;
+  listCache = { uid, jobsPage: null, groupsAt: 0, myJobsAt: 0, groupFeeds: {} };
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(listCacheKey(uid)) || 'null');
+    if (saved && saved.listCache && saved.listCache.uid === uid) {
+      listCache = saved.listCache;
+      if (Array.isArray(saved.jobs)) rememberJobs(saved.jobs);
+      if (Array.isArray(saved.groups) && saved.groups.length) STATE.groups = saved.groups;
+    }
+  } catch (e) { /* ignore a damaged cache */ }
+}
+
+function clearListCache() {
+  try {
+    Object.keys(sessionStorage).filter(k => k.startsWith('ht_lists_v1_')).forEach(k => sessionStorage.removeItem(k));
+  } catch (e) { /* ignore */ }
+  listCache = { uid: null, jobsPage: null, groupsAt: 0, myJobsAt: 0, groupFeeds: {} };
+}
+
+const isFresh = (at, ms) => at && Date.now() - at < ms;
+
+async function ensureJobsPage({ force = false } = {}) {
+  if (!force && listCache.jobsPage && isFresh(listCache.jobsPage.at, LIST_CACHE_MS.jobs)) return;
+  const res = await API.getJobsPage();
+  if (!res.ok) return;
+  rememberJobs(res.jobs);
+  listCache.jobsPage = { ids: res.jobs.map(j => j.id), nextCursor: res.nextCursor, at: Date.now() };
+  saveListCache();
+}
+
+// "Load next 20" on the Jobs page.
+async function loadMoreJobs() {
+  const page = listCache.jobsPage;
+  if (!page || !page.nextCursor || page.loading) return;
+  page.loading = true;
+  const res = await API.getJobsPage(page.nextCursor);
+  page.loading = false;
+  if (!res.ok) { toast(res.error, 'error'); return; }
+  rememberJobs(res.jobs);
+  page.ids = [...page.ids, ...res.jobs.map(j => j.id).filter(id => !page.ids.includes(id))];
+  page.nextCursor = res.nextCursor;
+  saveListCache();
+}
+
+async function ensureGroups({ force = false } = {}) {
+  if (!force && isFresh(listCache.groupsAt, LIST_CACHE_MS.groups) && (STATE.groups || []).length) return;
+  const groups = await API.getGroups();
+  if (!Array.isArray(groups)) return;
+  STATE.groups = groups;
+  listCache.groupsAt = Date.now();
+  saveListCache();
+}
+
+async function ensureMyJobs({ force = false } = {}) {
+  if (!force && isFresh(listCache.myJobsAt, LIST_CACHE_MS.jobs)) return;
+  const jobs = await API.getMyJobs();
+  if (!Array.isArray(jobs)) return;
+  rememberJobs(jobs);
+  listCache.myJobsAt = Date.now();
+  saveListCache();
+}
+
+async function ensureGroupFeed(gid, { force = false } = {}) {
+  const feed = listCache.groupFeeds[gid];
+  if (!force && feed && isFresh(feed.at, LIST_CACHE_MS.jobs)) return false;
+  const res = await API.getGroupJobs(gid);
+  if (!res.ok) return false;
+  rememberJobs(res.jobs);
+  const ids = res.jobs.map(j => j.id);
+  // Keep older posts already loaded by scrolling up; refresh only the newest part.
+  const keepOlder = feed && feed.ids ? feed.ids.filter(id => !ids.includes(id)) : [];
+  listCache.groupFeeds[gid] = {
+    ids: [...ids, ...keepOlder],
+    nextCursor: keepOlder.length ? feed.nextCursor : res.nextCursor,
+    at: Date.now()
+  };
+  saveListCache();
+  return true;
+}
+
+// Scrolling up in a group: 20 older posts.
+async function loadOlderGroupPosts(gid) {
+  const feed = listCache.groupFeeds[gid];
+  if (!feed || !feed.nextCursor || feed.loading) return false;
+  feed.loading = true;
+  const res = await API.getGroupJobs(gid, feed.nextCursor);
+  feed.loading = false;
+  if (!res.ok) { toast(res.error, 'error'); return false; }
+  rememberJobs(res.jobs);
+  feed.ids = [...feed.ids, ...res.jobs.map(j => j.id).filter(id => !feed.ids.includes(id))];
+  feed.nextCursor = res.nextCursor;
+  saveListCache();
+  return true;
+}
+
+// A job I just posted shows at once in the Jobs list and its group (no waiting for caches).
+function showMyNewJob(job) {
+  rememberJobs([job]);
+  if (listCache.jobsPage) listCache.jobsPage.ids = [job.id, ...listCache.jobsPage.ids.filter(id => id !== job.id)];
+  const feed = job.groupId && listCache.groupFeeds[job.groupId];
+  if (feed) feed.ids = [job.id, ...feed.ids.filter(id => id !== job.id)];
+  const group = (STATE.groups || []).find(g => g.id === job.groupId);
+  if (group) {
+    group.lastPostTitle = job.title;
+    group.lastPostAt = job.createdAt;
+    group.postCount = (Number(group.postCount) || 0) + 1;
+  }
+  saveListCache();
+}
+
 // ── Server State Synchronizer ────────────────────────────────────────────────
-async function syncStateFromApi() {
+// Only one load runs at a time: callers during a load share its result.
+let syncInFlight = null;
+function syncStateFromApi() {
+  if (!syncInFlight) {
+    syncInFlight = runSyncStateFromApi().finally(() => { syncInFlight = null; });
+  }
+  return syncInFlight;
+}
+
+async function runSyncStateFromApi() {
   if (!window.API) return;
   const user = await API.getCurrentUser();
+  // Nothing to load before sign-in (this used to cause "Please sign in first" errors).
+  if (!user) return;
+  restoreListCache(user.id);
   if (user) {
     currentUserId = user.id;
     if (!STATE.users) STATE.users = [];
@@ -56,14 +205,13 @@ async function syncStateFromApi() {
       console.error("Drive synchronization failed:", error);
     }
 
-  const [trainings, jobs, groups] = await Promise.all([
+  const [trainings] = await Promise.all([
     API.getTrainings(),
-    API.getJobs(),
-    API.getGroups()
+    ensureJobsPage(),
+    ensureGroups(),
+    ensureMyJobs()
   ]);
   if (Array.isArray(trainings)) STATE.trainings = trainings;
-  if (Array.isArray(jobs)) STATE.jobs = jobs;
-  if (Array.isArray(groups)) STATE.groups = groups;
 
   // Applications I sent and applications to my jobs (server is the only source).
   const applications = await API.getApplications();
@@ -1380,11 +1528,10 @@ function renderGroupsView(main) {
 
   const listRows = groups.map(g => {
     const isSelected = (g.id === selectedGroupId);
-    const groupJobs = (STATE.jobs || []).filter(j => j.groupId === g.id && !j.removed);
-    const lastJob = groupJobs[groupJobs.length - 1];
-    const poster = lastJob ? getUser(lastJob.posterId) : null;
-    const preview = lastJob ? `${poster?.handle || 'user'}: ${lastJob.title}` : 'No posts yet';
-    const time = lastJob ? timeAgoShort(lastJob.createdAt) : '';
+    // Latest post and post count are kept on the group by the server (no need to load jobs).
+    const preview = g.lastPostTitle ? g.lastPostTitle : 'No posts yet';
+    const time = g.lastPostAt ? timeAgoShort(g.lastPostAt) : '';
+    const postCount = Number(g.postCount) || 0;
 
     return `
     <div class="list-row ${isSelected ? 'selected' : ''}" data-gid="${g.id}">
@@ -1397,7 +1544,7 @@ function renderGroupsView(main) {
       </div>
       <div class="list-row-right">
         <span class="list-row-time">${time}</span>
-        ${isSelected ? `<span class="badge badge-accent">${groupJobs.length}</span>` : `<span class="badge badge-neutral">${groupJobs.length}</span>`}
+        ${isSelected ? `<span class="badge badge-accent">${postCount}</span>` : `<span class="badge badge-neutral">${postCount}</span>`}
       </div>
     </div>`;
   }).join('');
@@ -1423,7 +1570,30 @@ function renderGroupsView(main) {
   if (detailPane) renderNormalGroupFeed(detailPane, selectedGroupId);
 }
 
-function renderNormalGroupFeed(pane, gid) {
+// Redraws an open group without losing what the person was typing.
+// scrollMode: 'bottom' (newest post) or { prevHeight, prevTop } to stay in place after
+// older posts were added above.
+function redrawGroupFeed(pane, gid, scrollMode = 'bottom') {
+  if (!pane.isConnected || selectedGroupId !== gid) return;
+  const title = document.getElementById('composer-title')?.value || '';
+  const template = document.getElementById('composer-template')?.value || '';
+  renderNormalGroupFeed(pane, gid, scrollMode);
+  const t = document.getElementById('composer-title');
+  const m = document.getElementById('composer-template');
+  if (t) t.value = title;
+  if (m) m.value = template;
+}
+
+async function loadOlderInGroup(pane, gid) {
+  const feedEl = document.getElementById('group-feed-container');
+  const before = feedEl ? { prevHeight: feedEl.scrollHeight, prevTop: feedEl.scrollTop } : 'bottom';
+  const btn = document.getElementById('group-load-older-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Loading…'; }
+  if (await loadOlderGroupPosts(gid)) redrawGroupFeed(pane, gid, before);
+  else if (btn) { btn.disabled = false; btn.textContent = 'Load older posts'; }
+}
+
+function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
   const group = (STATE.groups || []).find(g => g.id === gid);
   if (!group) {
     pane.innerHTML = `<div class="detail-empty">${ICONS.users}<span>Select a group to view posts</span></div>`;
@@ -1431,7 +1601,19 @@ function renderNormalGroupFeed(pane, gid) {
   }
   updateImmersiveMode();
 
-  const jobs = (STATE.jobs || []).filter(j => j.groupId === gid && !j.removed);
+  // Posts come from the server a page at a time: today's (at least 25), then 20 older ones
+  // each time the person scrolls to the top. Refreshed after 1 minute.
+  const feed = listCache.groupFeeds[gid];
+  if (!feed || !isFresh(feed.at, LIST_CACHE_MS.jobs)) {
+    ensureGroupFeed(gid).then(changed => { if (changed) redrawGroupFeed(pane, gid); });
+  }
+  const byId = new Map((STATE.jobs || []).map(j => [j.id, j]));
+  // WhatsApp order: oldest at the top, newest at the bottom.
+  const jobs = (feed ? feed.ids : [])
+    .map(id => byId.get(id))
+    .filter(j => j && !j.removed)
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  const postCount = Math.max(Number(group.postCount) || 0, jobs.length);
   const user = me();
 
   const bubbleRows = jobs.map(j => {
@@ -1487,13 +1669,18 @@ function renderNormalGroupFeed(pane, gid) {
       </div>
       <div style="min-width:0">
         <div style="font-size:15px;font-weight:700;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);">${escHtml(group.name)}</div>
-        <div class="text-xs text-muted" style="line-height:1.2;">${jobs.length} postings · 1 coin per post</div>
+        <div class="text-xs text-muted" style="line-height:1.2;">${postCount} postings · 1 coin per post</div>
       </div>
     </div>
   </div>
 
   <div class="group-feed" id="group-feed-container">
-    ${jobs.length === 0 ? '<div class="text-sm text-muted" style="text-align:center;padding:40px 0">No posts in this group yet. Post the first trainer role below!</div>' : bubbleRows}
+    ${feed && feed.nextCursor ? `
+      <div style="text-align:center;padding:8px 0 4px">
+        <button class="btn btn-ghost btn-sm" id="group-load-older-btn">Load older posts</button>
+      </div>` : ''}
+    ${!feed ? '<div class="text-sm text-muted" style="text-align:center;padding:40px 0">Loading posts…</div>'
+      : jobs.length === 0 ? '<div class="text-sm text-muted" style="text-align:center;padding:40px 0">No posts in this group yet. Post the first trainer role below!</div>' : bubbleRows}
   </div>
 
   
@@ -1519,7 +1706,20 @@ function renderNormalGroupFeed(pane, gid) {
   </div>`;
 
   const feedEl = document.getElementById('group-feed-container');
-  if (feedEl) feedEl.scrollTop = feedEl.scrollHeight;
+  if (feedEl) {
+    // Open at the newest post; after loading older posts, stay where the reader was.
+    feedEl.scrollTop = scrollMode === 'bottom'
+      ? feedEl.scrollHeight
+      : feedEl.scrollHeight - scrollMode.prevHeight + scrollMode.prevTop;
+
+    // Scrolling to the top loads older posts (the button does the same).
+    feedEl.addEventListener('scroll', () => {
+      if (feedEl.scrollTop < 60 && listCache.groupFeeds[gid]?.nextCursor && !listCache.groupFeeds[gid].loading) {
+        loadOlderInGroup(pane, gid);
+      }
+    });
+  }
+  document.getElementById('group-load-older-btn')?.addEventListener('click', () => loadOlderInGroup(pane, gid));
   
   
   document.getElementById('group-feed-back')?.addEventListener('click', () => {
@@ -1595,10 +1795,8 @@ async function createJobPost(jobData, options = {}) {
   user.coins = result.coins;
   API.setCurrentUser(user);
 
-  // Keep the app's shared job list updated.
-  STATE.jobs = STATE.jobs || [];
-  STATE.jobs = STATE.jobs.filter(job => job.id !== result.job.id);
-  STATE.jobs.unshift(result.job);
+  // Show my new job at once in the Jobs list and its group.
+  showMyNewJob(result.job);
 
   // Refresh the actual wallet ledger from Firebase.
   try {
@@ -1979,7 +2177,14 @@ let jobFilter = 'all'; // all | technical | non-technical
 let jobSearch = '';
 
 function renderJobsView(main) {
-  const jobs = (STATE.jobs || []).filter(j => !j.removed && !j.closed);
+  // Only the pages loaded so far (20 per page). Search and filters apply to these.
+  const page = listCache.jobsPage;
+  if (!page) {
+    ensureJobsPage().then(() => { if (currentView === 'jobs' && listCache.jobsPage) renderJobsView(main); });
+  }
+  const pageIds = page ? page.ids : [];
+  const byId = new Map((STATE.jobs || []).map(j => [j.id, j]));
+  const jobs = pageIds.map(id => byId.get(id)).filter(j => j && !j.removed && !j.closed);
 
   const filtered = jobs.filter(j => {
     const group = (STATE.groups || []).find(g => g.id === j.groupId);
@@ -2029,7 +2234,12 @@ function renderJobsView(main) {
       </div>
     </div>
     <div class="list-pane-body">
-      ${filtered.length === 0 ? '<div class="text-sm text-muted" style="padding:24px;text-align:center">No jobs found matching criteria.</div>' : listRows}
+      ${!page ? '<div class="text-sm text-muted" style="padding:24px;text-align:center">Loading jobs…</div>'
+        : filtered.length === 0 ? '<div class="text-sm text-muted" style="padding:24px;text-align:center">No jobs found matching criteria.</div>' : listRows}
+      ${page && page.nextCursor ? `
+        <div style="padding:14px;text-align:center">
+          <button class="btn btn-ghost btn-sm" id="jobs-load-more-btn">Load next 20 jobs</button>
+        </div>` : ''}
     </div>
   </div>
   <div class="detail-pane ${selectedJobId ? 'open' : ''}" id="jobs-detail-pane"></div>`;
@@ -2048,6 +2258,17 @@ function renderJobsView(main) {
 
   document.getElementById('jobs-post-btn')?.addEventListener('click', () => {
     openJobFormModal();
+  });
+
+  document.getElementById('jobs-load-more-btn')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    e.currentTarget.textContent = 'Loading…';
+    const body = main.querySelector('.list-pane-body');
+    const keepTop = body ? body.scrollTop : 0;
+    await loadMoreJobs();
+    renderJobsView(main);
+    const newBody = main.querySelector('.list-pane-body');
+    if (newBody) newBody.scrollTop = keepTop;
   });
 
   main.querySelectorAll('.list-row[data-jid]').forEach(row => {
@@ -3122,6 +3343,13 @@ function renderStaffGroupsView(mount) {
       return;
     }
 
+    // Screen unchanged; behind it, the group's posts now come from the server feed.
+    const staffFeed = listCache.groupFeeds[group.id];
+    if (!staffFeed || !isFresh(staffFeed.at, LIST_CACHE_MS.jobs)) {
+      ensureGroupFeed(group.id).then(changed => {
+        if (changed && mount.isConnected && staffSelectedGroupId === group.id) renderStaffGroupsView(mount);
+      });
+    }
     const groupJobs = (STATE.jobs || []).filter(j => j.groupId === group.id && !j.removed);
 
     const postBubbles = groupJobs.map(j => {
@@ -3265,8 +3493,9 @@ function renderStaffGroupsView(mount) {
               toast(result?.error || 'Group creation failed.', 'error');
               return false;
             }
-            const groups = await API.getGroups();
-            STATE.groups = Array.isArray(groups) ? groups : [];
+            // The server list is cached for 2 minutes, so add the new group here at once.
+            STATE.groups = [result.group, ...(STATE.groups || []).filter(g => g.id !== result.group.id)];
+            saveListCache();
             audit('create_group', `Created group "${result.group.name}" (${result.group.type})`);
             saveState();
             toast('Group created successfully', 'success');

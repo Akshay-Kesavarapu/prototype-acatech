@@ -463,6 +463,8 @@ exports.createJob = onCall(async (request) => {
       pay: cleanString(data.pay, 150),
       endDate: cleanString(data.endDate, 50),
       createdAt: now,
+      // Any change to a job sets updatedAt; the cached feeds use it to pick up changes.
+      updatedAt: now,
       // One format everywhere: milliseconds as a number (the 90-day clean-up depends on it).
       lastActivity: now,
       closed: false,
@@ -471,6 +473,15 @@ exports.createJob = onCall(async (request) => {
 
     transaction.update(wallet, { coins: nextBalance, updatedAt: FieldValue.serverTimestamp() });
     transaction.create(jobRef, newJob);
+    // The groups list shows each group's latest post and post count without loading jobs.
+    if (groupRef) {
+      transaction.update(groupRef, {
+        lastPostAt: now,
+        lastPostTitle: title,
+        postCount: FieldValue.increment(1),
+        updatedAt: now
+      });
+    }
     transaction.create(ledgerEntry, {
       type: "spend",
       amount: -JOB_POST_COST,
@@ -485,31 +496,215 @@ exports.createJob = onCall(async (request) => {
   return { success: true, job: result.job, coins: result.coins };
 });
 
-// Returns open (not removed) jobs, newest first. Paging: pass the previous answer's
-// nextCursor as "startAfter" to get the next page. Default and maximum page size: 100.
+// ── Cached feeds and paged lists ─────────────────────────────────────────────
+// Lists are served from small "feed" documents (feeds/{id}) instead of reading every job on
+// every visit. A refresh reads only the items changed since the last one (by updatedAt).
+// Owner decision on freshness for other people's changes:
+//   job posts (Jobs page, group posts): within 2 minutes = 1 min here + 1 min in the website
+//   groups list:                        within 5 minutes = 2 min here + 3 min in the website
+
+const JOB_FEED_TTL_MS = 60 * 1000;
+const GROUPS_FEED_TTL_MS = 2 * 60 * 1000;
+const FEED_OVERLAP_MS = 60 * 1000; // re-read a little before the last refresh, in case of late commits
+const JOBS_FEED_SIZE = 40;
+const GROUP_FEED_SIZE = 50;
+const GROUPS_FEED_SIZE = 500;
+const PAGE_SIZE = 20;
+const GROUP_FIRST_LOAD_MIN = 25;
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+// Midnight today in India, as milliseconds.
+function startOfTodayIndia(now = Date.now()) {
+  return Math.floor((now + IST_OFFSET_MS) / DAY_MS) * DAY_MS - IST_OFFSET_MS;
+}
+
+// Returns { items, mayHaveMore } for one feed, refreshing it if it is older than "ttl".
+//   fullQuery():         the newest items, already ordered (limit is added here)
+//   changedQuery(since): items whose updatedAt is after "since"
+//   keep(item):          whether an item belongs in the feed
+//   sortKey(item):       newest first by this number
+async function readFeed(db, feedId, { fullQuery, changedQuery, keep, sortKey, size, ttl }) {
+  const ref = db.collection("feeds").doc(feedId);
+  const snapshot = await ref.get();
+  const now = Date.now();
+  const feed = snapshot.exists ? snapshot.data() : null;
+
+  if (feed && now - Number(feed.builtAt) < ttl) {
+    return { items: feed.items || [], mayHaveMore: Boolean(feed.mayHaveMore) };
+  }
+
+  const toItem = doc => ({ id: doc.id, ...doc.data() });
+  const finish = list => list.filter(keep).sort((x, y) => sortKey(y) - sortKey(x));
+
+  let items = null;
+  let mayHaveMore = false;
+
+  if (feed) {
+    const changed = await changedQuery(Number(feed.builtAt) - FEED_OVERLAP_MS).limit(200).get();
+    if (changed.docs.length < 200) {
+      const byId = new Map((feed.items || []).map(item => [item.id, item]));
+      for (const doc of changed.docs) byId.set(doc.id, toItem(doc));
+      const merged = finish([...byId.values()]);
+      mayHaveMore = Boolean(feed.mayHaveMore) || merged.length > size;
+      items = merged.slice(0, size);
+      // Items dropped out (removed or closed) and older ones may exist: rebuild fully.
+      if (items.length < size && feed.mayHaveMore) items = null;
+    }
+  }
+
+  if (items === null) {
+    const full = await fullQuery().limit(size + 1).get();
+    const list = finish(full.docs.map(toItem));
+    mayHaveMore = full.docs.length > size;
+    items = list.slice(0, size);
+  }
+
+  await ref.set({ items, mayHaveMore, builtAt: now });
+  return { items, mayHaveMore };
+}
+
+function openJobsFeed(db) {
+  const jobs = db.collection("jobs");
+  return readFeed(db, "jobs", {
+    fullQuery: () => jobs.where("removed", "==", false).where("closed", "==", false)
+      .orderBy("createdAt", "desc"),
+    changedQuery: since => jobs.where("updatedAt", ">", since),
+    keep: job => !job.removed && !job.closed,
+    sortKey: job => Number(job.createdAt) || 0,
+    size: JOBS_FEED_SIZE,
+    ttl: JOB_FEED_TTL_MS
+  });
+}
+
+function groupJobsFeed(db, groupId) {
+  const jobs = db.collection("jobs");
+  return readFeed(db, `group_${groupId}`, {
+    fullQuery: () => jobs.where("groupId", "==", groupId).where("removed", "==", false)
+      .orderBy("createdAt", "desc"),
+    changedQuery: since => jobs.where("groupId", "==", groupId).where("updatedAt", ">", since),
+    keep: job => !job.removed && job.groupId === groupId,
+    sortKey: job => Number(job.createdAt) || 0,
+    size: GROUP_FEED_SIZE,
+    ttl: JOB_FEED_TTL_MS
+  });
+}
+
+// Next page after "cursor" (a createdAt value): from the feed when it holds a full page,
+// otherwise straight from the jobs collection.
+async function pageAfter(feed, cursor, liveQuery) {
+  const fromFeed = feed.items.filter(job => Number(job.createdAt) < cursor);
+  if (fromFeed.length >= PAGE_SIZE || !feed.mayHaveMore) {
+    const page = fromFeed.slice(0, PAGE_SIZE);
+    const hasMore = fromFeed.length > PAGE_SIZE || feed.mayHaveMore;
+    return { jobs: page, hasMore };
+  }
+  const snapshot = await liveQuery().startAfter(cursor).limit(PAGE_SIZE + 1).get();
+  const jobs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+  return { jobs: jobs.slice(0, PAGE_SIZE), hasMore: jobs.length > PAGE_SIZE };
+}
+
+const nextCursorOf = (jobs, hasMore) =>
+  hasMore && jobs.length ? Number(jobs[jobs.length - 1].createdAt) || null : null;
+
+// Jobs page: open jobs, newest first, 20 at a time (owner decision).
+// No cursor: the first page. Then pass the answer's nextCursor to get the next 20.
 exports.getPublicJobs = onCall(async (request) => {
   const uid = requireVerified(request);
   await loadActiveProfile(uid);
-
-  const rawLimit = Number(request.data?.limit);
-  const limit = Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 100 ? rawLimit : 100;
-  const startAfter = Number(request.data?.startAfter);
+  const cursor = Number(request.data?.cursor);
 
   const db = getFirestore();
-  let query = db.collection("jobs")
-    .where("removed", "==", false)
-    .orderBy("createdAt", "desc");
+  const feed = await openJobsFeed(db);
 
-  if (Number.isFinite(startAfter) && startAfter > 0) {
-    query = query.startAfter(startAfter);
+  let jobs;
+  let hasMore;
+  if (Number.isFinite(cursor) && cursor > 0) {
+    ({ jobs, hasMore } = await pageAfter(feed, cursor, () =>
+      db.collection("jobs").where("removed", "==", false).where("closed", "==", false)
+        .orderBy("createdAt", "desc")));
+  } else {
+    jobs = feed.items.slice(0, PAGE_SIZE);
+    hasMore = feed.items.length > PAGE_SIZE || feed.mayHaveMore;
   }
 
-  const snapshot = await query.limit(limit).get();
-  const jobs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-  const nextCursor =
-    jobs.length === limit ? Number(jobs[jobs.length - 1].createdAt) || null : null;
+  return { success: true, jobs, nextCursor: nextCursorOf(jobs, hasMore) };
+});
 
-  return { success: true, jobs, nextCursor };
+// A group's posts, newest first (the website shows them WhatsApp-style, newest at the bottom).
+// First load (no "before"): today's posts (India time), but at least 25 when today has fewer.
+// Older posts: pass the answer's nextCursor as "before" to get 20 more.
+exports.getGroupJobs = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+  const groupId = cleanId(request.data?.groupId, "group");
+  const before = Number(request.data?.before);
+
+  const db = getFirestore();
+  const feed = await groupJobsFeed(db, groupId);
+
+  let jobs;
+  let hasMore;
+  if (Number.isFinite(before) && before > 0) {
+    ({ jobs, hasMore } = await pageAfter(feed, before, () =>
+      db.collection("jobs").where("groupId", "==", groupId).where("removed", "==", false)
+        .orderBy("createdAt", "desc")));
+  } else {
+    const today = startOfTodayIndia();
+    const todays = feed.items.filter(job => Number(job.createdAt) >= today);
+    jobs = todays.length >= GROUP_FIRST_LOAD_MIN ? todays : feed.items.slice(0, GROUP_FIRST_LOAD_MIN);
+    hasMore = feed.items.length > jobs.length || feed.mayHaveMore;
+  }
+
+  return { success: true, jobs, nextCursor: nextCursorOf(jobs, hasMore) };
+});
+
+// The groups list, most recently active first (like WhatsApp), with each group's latest
+// post title and post count.
+exports.getGroups = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+
+  const db = getFirestore();
+  const groups = db.collection("groups");
+  const lastActive = group => Number(group.lastPostAt) || Number(group.createdAt) || 0;
+  const feed = await readFeed(db, "groups", {
+    fullQuery: () => groups.orderBy("createdAt", "desc"),
+    changedQuery: since => groups.where("updatedAt", ">", since),
+    keep: () => true,
+    sortKey: lastActive,
+    size: GROUPS_FEED_SIZE,
+    ttl: GROUPS_FEED_TTL_MS
+  });
+
+  return {
+    success: true,
+    groups: feed.items.map(group => ({
+      id: group.id,
+      name: group.name,
+      type: group.type,
+      createdAt: Number(group.createdAt) || 0,
+      lastPostAt: Number(group.lastPostAt) || null,
+      lastPostTitle: group.lastPostTitle || "",
+      postCount: Number(group.postCount) || 0
+    }))
+  };
+});
+
+// "My postings": the signed-in person's own jobs (not removed), newest first.
+exports.getMyJobs = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+
+  const snapshot = await getFirestore().collection("jobs")
+    .where("posterId", "==", uid)
+    .orderBy("createdAt", "desc")
+    .limit(200)
+    .get();
+
+  return {
+    success: true,
+    jobs: snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).filter(job => !job.removed)
+  };
 });
 
 // Group messaging is switched off and stays off (owner decision: groups hold job posts only).
@@ -683,6 +878,7 @@ exports.createJobApplication = onCall(async (request) => {
 
     transaction.update(jobRef, {
       lastActivity: now,
+      updatedAt: now,
       applicantCount: FieldValue.increment(1)
     });
 
@@ -787,7 +983,7 @@ exports.decideApplication = onCall(async (request) => {
 
     transaction.update(applicationRef, changes);
     // A decision counts as activity for the 90-day clock (owner decision).
-    transaction.update(jobRef, { spotsFilled, lastActivity: now });
+    transaction.update(jobRef, { spotsFilled, lastActivity: now, updatedAt: now });
     notify(transaction, db, applicantId, {
       type: decision === "accepted" ? "application_accepted" : "application_rejected",
       title: decision === "accepted" ? "Application accepted" : "Application not selected",
@@ -839,7 +1035,7 @@ exports.withdrawApplication = onCall(async (request) => {
     const changes = { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now) };
     transaction.update(applicationRef, changes);
     if (wasAccepted) {
-      transaction.update(jobRef, { spotsFilled });
+      transaction.update(jobRef, { spotsFilled, updatedAt: now });
     }
     notify(transaction, db, job.posterId, {
       type: "application_withdrawn",
@@ -886,7 +1082,7 @@ exports.closeJob = onCall(async (request) => {
     }
     if (job.closed) return;
 
-    transaction.update(jobRef, { closed: true, closedAt: now });
+    transaction.update(jobRef, { closed: true, closedAt: now, updatedAt: now });
     for (const doc of applications.docs) {
       const application = doc.data();
       if (application.status === "applied") {
@@ -927,14 +1123,19 @@ exports.removeJob = onCall(async (request) => {
     removedAt: now,
     removedBy: uid,
     removalReason: reason || "Removed by the poster",
+    updatedAt: now,
     chatReadOnlyAt: now,
     chatDeleteAfter: now + READ_ONLY_CHAT_DAYS * DAY_MS
   };
+
+  const groupId = preview.data().groupId;
+  const groupRef = groupId ? db.collection("groups").doc(groupId) : null;
 
   await db.runTransaction(async (transaction) => {
     if (!byStaff) await loadActiveProfile(uid, transaction);
     const jobSnapshot = await transaction.get(jobRef);
     const applications = await transaction.get(jobRef.collection("applications"));
+    const groupSnapshot = groupRef ? await transaction.get(groupRef) : null;
 
     if (!jobSnapshot.exists) {
       throw new HttpsError("not-found", "This job no longer exists.");
@@ -946,6 +1147,9 @@ exports.removeJob = onCall(async (request) => {
     }
 
     transaction.update(jobRef, removal);
+    if (groupSnapshot && groupSnapshot.exists && Number(groupSnapshot.data().postCount) > 0) {
+      transaction.update(groupRef, { postCount: FieldValue.increment(-1), updatedAt: now });
+    }
 
     const title = job.title || "a job";
     for (const doc of applications.docs) {

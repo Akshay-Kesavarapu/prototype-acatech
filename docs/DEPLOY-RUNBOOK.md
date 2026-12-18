@@ -71,3 +71,20 @@ Notes:
 - Chat is free and is not 90-day activity. One message per second per person.
 - Read-only chats get `chatReadOnlyAt` and `chatDeleteAfter` (5 days later) on the application. Nothing deletes them yet: the scheduled clean-up fix will, and it must skip chats with an open report.
 - No notification is sent per message yet (the bell is not wired).
+
+## Fix 5: caching and paging (18 Dec 2026)
+New functions in `groups`: `getGroupJobs`, `getGroups`, `getMyJobs`. Changed: `getPublicJobs` (20 per page + cursor), `createJob`/`removeJob` (keep each group's latest post and post count), every job write now sets `updatedAt`. New collection `feeds` (server only; clients have no access). Five job indexes.
+
+```powershell
+firebase deploy --only firestore:indexes
+firebase deploy --only functions:groups
+```
+Wait until all indexes show **Enabled** (Firestore, Indexes, Composite) before testing. Push the website (`?v=20261218_4`).
+
+Freshness (owner decision): job posts within 2 minutes (1 min server + 1 min browser), groups list within 5 minutes (2 + 3). Your own new post shows immediately.
+
+Notes:
+- Jobs created before this fix have no `updatedAt`, so a change to them only shows after a full feed rebuild. Test data only.
+- Groups created before this fix show 0 posts and no preview until their next post.
+- Search on the Jobs page searches the jobs loaded so far (20 per page). Searching all jobs needs a search service later.
+- The staff Jobs screen lists only jobs already loaded on that device.

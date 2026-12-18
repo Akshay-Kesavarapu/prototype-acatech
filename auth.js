@@ -1326,6 +1326,9 @@ async function doSignOut() {
 
   currentUserId = null;
   if (window.API && typeof API.setCurrentUser === 'function') API.setCurrentUser(null);
+  // Forget cached lists and close any open chat connection.
+  if (typeof clearListCache === 'function') clearListCache();
+  if (typeof stopChatLive === 'function') stopChatLive();
   firebaseGoogleUser = null;
   selectedTrainingId = null;
   resetSignupState();

@@ -736,22 +736,44 @@
     // Jobs & Postings (Firebase)
     // ─────────────────────────────────────────────
 
+    // First page of the Jobs list (20 newest open jobs). Kept for older callers.
     async getJobs() {
+      const page = await this.getJobsPage();
+      if (page.ok) DB.jobs = clone(page.jobs);
+      return clone(DB.jobs);
+    },
+
+    // Jobs page, 20 at a time. Pass the previous answer's nextCursor for the next 20.
+    async getJobsPage(cursor) {
       try {
-        const { functions, httpsCallable } = await getFirebaseDataModules();
-
-        const getPublicJobs = httpsCallable(functions, 'getPublicJobs');
-        const result = await getPublicJobs();
-
-        const jobs = result.data?.jobs || [];
-
-        DB.jobs = clone(jobs);
-
-        return clone(DB.jobs);
+        const data = await callServer('getPublicJobs', cursor ? { cursor } : {});
+        return { ok: true, jobs: data.jobs || [], nextCursor: data.nextCursor || null };
       } catch (error) {
-        console.error('Firebase getJobs failed:', error);
+        console.error('Loading jobs failed:', error);
+        return { ok: false, error: error?.message || 'Could not load jobs.' };
+      }
+    },
 
-        return clone(DB.jobs);
+    // A group's posts, newest first. No "before": today's posts (at least 25).
+    // Pass the previous answer's nextCursor as "before" for 20 older posts.
+    async getGroupJobs(groupId, before) {
+      try {
+        const data = await callServer('getGroupJobs', before ? { groupId, before } : { groupId });
+        return { ok: true, jobs: data.jobs || [], nextCursor: data.nextCursor || null };
+      } catch (error) {
+        console.error('Loading group posts failed:', error);
+        return { ok: false, error: error?.message || 'Could not load posts.' };
+      }
+    },
+
+    // The signed-in person's own jobs (for "My postings").
+    async getMyJobs() {
+      try {
+        const data = await callServer('getMyJobs');
+        return data.jobs || [];
+      } catch (error) {
+        console.error('Loading my postings failed:', error);
+        return null;
       }
     },
 
@@ -831,24 +853,18 @@
     // Groups (Firestore / Firebase)
     // ─────────────────────────────────────────────
 
+    // Groups list from the server (cached there; works even when an ad blocker blocks
+    // direct Firestore reads). Each group carries lastPostTitle, lastPostAt and postCount.
     async getGroups() {
-      const { auth, db, collection, getDocs } =
-        await getFirebaseDataModules();
-
-      if (!auth.currentUser) return [];
-
-      const snapshot = await getDocs(collection(db, 'groups'));
-
-      const groups = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      }));
-
-      groups.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-
-      DB.groups = groups;
-
-      return clone(groups);
+      try {
+        if (!currentUserId) return [];
+        const data = await callServer('getGroups');
+        DB.groups = data.groups || [];
+        return clone(DB.groups);
+      } catch (error) {
+        console.error('Loading groups failed:', error);
+        return null;
+      }
     },
 
     async createGroup({ name, type } = {}) {

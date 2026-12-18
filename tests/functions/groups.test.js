@@ -150,20 +150,25 @@ test("createJob: input checks", async () => {
   assert.equal(ok.job.skills[0].length, 40);
 });
 
-test("getPublicJobs: removed jobs are hidden and paging works", async () => {
+test("getPublicJobs: removed and closed jobs are hidden; 20 per page with a cursor", async () => {
   addUser("u1");
-  for (let i = 1; i <= 5; i++) {
-    world.seed(`jobs/j${i}`, { id: `j${i}`, title: `Job ${i}`, createdAt: 1000 + i, removed: i === 3 });
+  for (let i = 1; i <= 45; i++) {
+    world.seed(`jobs/j${i}`, {
+      id: `j${i}`, title: `Job ${i}`, createdAt: 1000 + i, updatedAt: 1000 + i,
+      removed: i === 45, closed: i === 44
+    });
   }
-  const all = await fns.getPublicJobs(asUser("u1"));
-  assert.deepEqual(all.jobs.map(j => j.id), ["j5", "j4", "j2", "j1"]);
-  assert.equal(all.nextCursor, null);
+  const page1 = await fns.getPublicJobs(asUser("u1"));
+  assert.equal(page1.jobs.length, 20);
+  assert.equal(page1.jobs[0].id, "j43");
+  assert.equal(page1.nextCursor, page1.jobs[19].createdAt);
 
-  const page1 = await fns.getPublicJobs(asUser("u1", { data: { limit: 2 } }));
-  assert.deepEqual(page1.jobs.map(j => j.id), ["j5", "j4"]);
-  assert.equal(page1.nextCursor, 1004);
-  const page2 = await fns.getPublicJobs(asUser("u1", { data: { limit: 2, startAfter: page1.nextCursor } }));
-  assert.deepEqual(page2.jobs.map(j => j.id), ["j2", "j1"]);
+  const page2 = await fns.getPublicJobs(asUser("u1", { data: { cursor: page1.nextCursor } }));
+  assert.deepEqual(page2.jobs.map(j => j.id), Array.from({ length: 20 }, (_, k) => `j${23 - k}`));
+
+  const page3 = await fns.getPublicJobs(asUser("u1", { data: { cursor: page2.nextCursor } }));
+  assert.deepEqual(page3.jobs.map(j => j.id), ["j3", "j2", "j1"]);
+  assert.equal(page3.nextCursor, null);
 });
 
 // ── Coins ───────────────────────────────────────────────────────────────────
