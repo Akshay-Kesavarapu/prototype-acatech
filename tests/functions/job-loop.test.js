@@ -198,3 +198,19 @@ test("resume link: strangers refused, withdrawn applications refused, deleted fi
   delete world.files["drive/a1/f1"];
   await expectCode(fns.getResumeLink(asUser("poster", { data: { jobId, applicantId: "a1" } })), "not-found");
 });
+
+test("getMyJobApplications: a missing index is reported clearly, not as INTERNAL", async () => {
+  addUser("u1");
+  const proto = Object.getPrototypeOf(require("firebase-admin/firestore").getFirestore());
+  const original = proto.collectionGroup;
+  proto.collectionGroup = () => ({ where: () => ({ limit: () => ({ get: async () => {
+    const e = new Error("9 FAILED_PRECONDITION: The query requires an index."); e.code = 9; throw e;
+  } }) }) });
+  const silence = console.error; console.error = () => {};
+  try {
+    await expectCode(fns.getMyJobApplications(asUser("u1")), "failed-precondition");
+  } finally {
+    proto.collectionGroup = original;
+    console.error = silence;
+  }
+});

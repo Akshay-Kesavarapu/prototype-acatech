@@ -681,10 +681,25 @@ exports.getMyJobApplications = onCall(async (request) => {
   await loadActiveProfile(uid);
 
   const db = getFirestore();
-  const [sent, received] = await Promise.all([
-    db.collectionGroup("applications").where("applicantId", "==", uid).limit(500).get(),
-    db.collectionGroup("applications").where("posterId", "==", uid).limit(500).get()
-  ]);
+  let sent;
+  let received;
+  try {
+    [sent, received] = await Promise.all([
+      db.collectionGroup("applications").where("applicantId", "==", uid).limit(500).get(),
+      db.collectionGroup("applications").where("posterId", "==", uid).limit(500).get()
+    ]);
+  } catch (error) {
+    // Code 9 (FAILED_PRECONDITION) here means a database index is missing or still building
+    // (firestore.indexes.json: applications.applicantId / applications.posterId).
+    console.error("getMyJobApplications query failed:", error);
+    if (error?.code === 9 || /index/i.test(String(error?.message))) {
+      throw new HttpsError(
+        "failed-precondition",
+        "The applications list is not ready yet: a database index is missing or still building."
+      );
+    }
+    throw error;
+  }
 
   return {
     success: true,
