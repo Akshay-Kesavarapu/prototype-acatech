@@ -151,3 +151,25 @@ test("syncMyAccount: carries details over from an old admins record, and leaves 
   assert.equal(saved.migratedFrom, "admins/a1");
   assert.ok(world.get("admins/a1"), "the old record must not be deleted automatically");
 });
+
+test("syncMyAccount: returns the saved phone even when the app sends a blank one (after a reload)", async () => {
+  await sync("n1", { displayName: "Asha", phone: "9876543210" });
+  const result = await sync("n1", { displayName: "", phone: "" });
+  assert.equal(result.profile.phone, "9876543210");
+  assert.equal(result.profile.displayName, "Asha");
+  assert.equal(result.profile.status, "active");
+});
+
+test("syncMyAccount: returns phone carried over from an old admins record", async () => {
+  world.seed("admins/a1", { phone: "9000000001", status: "active" });
+  const result = await sync("a1", {}, { role: "admin" });
+  assert.equal(result.profile.phone, "9000000001");
+});
+
+test("syncMyAccount: accepts +91 and 0 prefixes, refuses bad numbers without saving", async () => {
+  assert.equal((await sync("n1", { phone: "+91 98765 43210" })).profile.phone, "9876543210");
+  assert.equal((await sync("n2", { phone: "09876543210" })).profile.phone, "9876543210");
+  await expectCode(sync("n1", { phone: "12345" }), "invalid-argument");
+  await expectCode(sync("n1", { phone: "5876543210" }), "invalid-argument");
+  assert.equal(world.get("users/n1").phone, "9876543210");
+});

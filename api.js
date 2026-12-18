@@ -451,12 +451,10 @@
     },
 
     // ─────────────────────────────────────────────
-    // Profile Management (currently local-only)
+    // Profile Management (name and phone are saved to users/{uid} on the server)
     // ─────────────────────────────────────────────
 
     async updateProfile(userId, { displayName, phone, photo } = {}) {
-      await delay(180);
-
       const targetId = userId || currentUserId;
 
       if (!targetId) return { ok: false, error: 'Authentication required' };
@@ -464,6 +462,13 @@
       const user = DB.users.find(u => u.id === targetId);
 
       if (!user) return { ok: false, error: 'User not found' };
+
+      // Work out the new values first; change nothing until the server has saved them.
+      const next = {
+        displayName: user.displayName,
+        phone: user.phone,
+        photo: user.photo
+      };
 
       if (displayName !== undefined) {
         const cleanName = (displayName || '').trim();
@@ -475,7 +480,7 @@
           };
         }
 
-        user.displayName = cleanName;
+        next.displayName = cleanName;
       }
 
       if (phone !== undefined) {
@@ -493,12 +498,33 @@
           };
         }
 
-        user.phone = cleanDigits;
+        next.phone = cleanDigits;
       }
 
       if (photo !== undefined) {
-        user.photo = photo;
+        next.photo = photo;
       }
+
+      // Save to users/{uid} on the server; before this, the change was lost on reload.
+      // The server keeps only https photo links; any other photo stays on this device.
+      try {
+        const { functions, httpsCallable } = await getFirebaseDataModules();
+        const syncMyAccount = httpsCallable(functions, 'syncMyAccount');
+        await syncMyAccount({
+          displayName: next.displayName || '',
+          phone: next.phone || '',
+          photoURL:
+            typeof next.photo === 'string' && next.photo.startsWith('https://') ? next.photo : ''
+        });
+      } catch (error) {
+        console.error('Saving profile failed:', error);
+        return {
+          ok: false,
+          error: error?.message || 'Could not save your profile. Please try again.'
+        };
+      }
+
+      Object.assign(user, next);
 
       DB.auditLog.unshift({
         id: uid(),
@@ -853,68 +879,10 @@
     // Group Messaging & Wallet Administration
     // ─────────────────────────────────────────────
 
-    async getGroupMessages(groupId) {
-      try {
-        const { functions, httpsCallable } = await getFirebaseDataModules();
+    // Group chat is off (owner decision): getGroupMessages / sendGroupMessage removed.
 
-        const call = httpsCallable(functions, 'getGroupMessages');
-        const result = await call({ groupId });
-
-        return {
-          ok: true,
-          messages: result.data?.messages || []
-        };
-      } catch (error) {
-        console.error('Loading group messages failed:', error);
-
-        return {
-          ok: false,
-          error: error?.message || 'Could not load group messages.'
-        };
-      }
-    },
-
-    async sendGroupMessage(groupId, text) {
-      try {
-        const cleanText = String(text || '').trim();
-
-        if (!cleanText) {
-          return { ok: false, error: 'Please enter a message.' };
-        }
-
-        const { functions, httpsCallable } = await getFirebaseDataModules();
-
-        const call = httpsCallable(functions, 'sendGroupMessage');
-
-        const result = await call({
-          groupId,
-          text: cleanText
-        });
-
-        const data = result.data || {};
-
-        const user = DB.users.find(u => u.id === currentUserId);
-
-        if (user) {
-          user.coins = Number(data.coins || 0);
-        }
-
-        return {
-          ok: !!data.success,
-          message: data.message || null,
-          coins: Number(data.coins || 0)
-        };
-      } catch (error) {
-        console.error('Sending group message failed:', error);
-
-        return {
-          ok: false,
-          error: error?.message || 'Could not send your message.'
-        };
-      }
-    },
-
-    async grantCoins(targetUid, amount, reason) {
+    // requestId makes the grant pay once even if the same request reaches the server twice.
+    async grantCoins(targetUid, amount, reason, requestId) {
       try {
         const { functions, httpsCallable } = await getFirebaseDataModules();
 
@@ -923,7 +891,8 @@
         const result = await call({
           targetUid,
           amount: Number(amount),
-          reason: String(reason || '').trim()
+          reason: String(reason || '').trim(),
+          requestId: requestId || crypto.randomUUID()
         });
 
         return {

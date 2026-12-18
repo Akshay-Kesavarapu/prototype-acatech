@@ -9,7 +9,7 @@ They are still in the code (as disabled or unused stubs) on purpose. Deleting a 
 - I cannot see the live invocation logs.
 
 ## Steps (do them in order; stop if any check fails)
-1. Remove the group-chat screens and the two API methods from the website. Bump `?v=` in `index.html`. Push to GitHub Pages.
+1. Remove the group-chat screens and the two API methods from the website. Bump `?v=` in `index.html`. Push to GitHub Pages. (Done in code on 18 Dec 2026, `?v=20261218_1`; counts only once pushed to the live site.)
 2. Remove `deductCoins` from `api.js` (same push).
 3. In the Firebase console, open Functions, then each of the three functions, then Logs / Metrics. Wait until you see **0 invocations for 7 days** after step 1.
 4. Delete the three functions from `functions-groups/index.js` and the matching tests. Run `npm run test:functions`.

@@ -122,6 +122,40 @@ function friendlyFirebaseAuthError(error) {
     'Authentication failed. Please try again.';
 }
 
+/* Sends what the app knows to users/{uid} and returns the saved record
+   ({ displayName, phone, photoURL, status }). Blank values never erase saved ones. */
+async function syncAccountWithServer(details = {}) {
+  const [{ app }, functionsApi] = await Promise.all([
+    import('./firebase.js'),
+    import('https://www.gstatic.com/firebasejs/11.10.0/firebase-functions.js')
+  ]);
+
+  const functions = functionsApi.getFunctions(app, 'asia-south1');
+  const syncMyAccount = functionsApi.httpsCallable(functions, 'syncMyAccount');
+
+  const result = await syncMyAccount({
+    displayName: details.displayName || '',
+    phone: details.phone || '',
+    photoURL: details.photo || ''
+  });
+
+  return result.data?.profile || null;
+}
+
+/* The app keeps profiles in memory only, so after a reload it must take the saved
+   phone, name and photo from the server. Returns true if anything changed. */
+function applySavedProfile(user, saved) {
+  if (!user || !saved) return false;
+  let changed = false;
+  if (saved.phone && saved.phone !== user.phone) { user.phone = saved.phone; changed = true; }
+  if (saved.displayName && saved.displayName !== user.displayName) {
+    user.displayName = saved.displayName; changed = true;
+  }
+  if (saved.photoURL && saved.photoURL !== user.photo) { user.photo = saved.photoURL; changed = true; }
+  if (changed) saveState();
+  return changed;
+}
+
 async function connectApiSession(user) {
   if (window.API && typeof API.setCurrentUser === 'function') {
     API.setCurrentUser(user || null);
@@ -129,24 +163,13 @@ async function connectApiSession(user) {
 
   if (user) {
     try {
-      const [{ app }, functionsApi] = await Promise.all([
-        import('./firebase.js'),
-        import('https://www.gstatic.com/firebasejs/11.10.0/firebase-functions.js')
-      ]);
-
-      const functions = functionsApi.getFunctions(app, 'asia-south1');
-      const syncMyAccount = functionsApi.httpsCallable(
-        functions,
-        'syncMyAccount'
-      );
-
-      await syncMyAccount({
-        displayName: user.displayName || '',
-        phone: user.phone || '',
-        photoURL: user.photo || ''
-      });
-
+      const saved = await syncAccountWithServer(user);
+      const changed = applySavedProfile(user, saved);
       console.info('Firestore account synchronized:', user.id);
+      if (changed) {
+        if (window.API && typeof API.setCurrentUser === 'function') API.setCurrentUser(user);
+        if (typeof render === 'function') render();
+      }
     } catch (error) {
       console.error('Firestore account synchronization failed:', error);
     }
@@ -997,8 +1020,19 @@ async function handleGoogleDoor() {
     const isNew = typeof getAdditionalUserInfo === 'function'
       ? !!getAdditionalUserInfo(result)?.isNewUser
       : false;
-    const existing = findFirebaseProfile(firebaseGoogleUser);
-    const needsPage2 = isNew || (existing && !existing.phone);
+    // A returning person is asked for a phone only if the SAVED record has none.
+    // (The in-memory profile is empty after every reload, so it cannot decide this.)
+    let needsPage2 = isNew;
+    if (!isNew) {
+      try {
+        const saved = await syncAccountWithServer({});
+        needsPage2 = !saved?.phone;
+      } catch (error) {
+        console.error('Could not read the saved profile:', error);
+        const existing = findFirebaseProfile(firebaseGoogleUser);
+        needsPage2 = !!(existing && !existing.phone);
+      }
+    }
 
     if (!needsPage2) {
       const { user } = ensureFirebaseProfile(firebaseGoogleUser);

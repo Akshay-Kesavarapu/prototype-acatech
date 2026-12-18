@@ -26,6 +26,19 @@ function cleanPhotoUrl(value) {
   return /^https:\/\/[^\s]+$/i.test(url) ? url : "";
 }
 
+// Indian mobile numbers only: 10 digits starting 6-9, with an optional +91 or 0 in front.
+// Blank means "not sent". Anything else is refused, so a bad number is never saved.
+function cleanPhone(value) {
+  if (typeof value !== "string" || !value.trim()) return "";
+  let digits = value.replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
+  if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+  if (!/^[6-9]\d{9}$/.test(digits)) {
+    throw new HttpsError("invalid-argument", "Please enter a valid 10-digit Indian mobile number.");
+  }
+  return digits;
+}
+
 // Saves the signed-in person's profile to users/{uid}. This is the one record for every role;
 // the role itself comes from the custom claim and is copied here for the server to read.
 // It deliberately does NOT require a verified email, so a new sign-up can save the phone
@@ -47,8 +60,7 @@ exports.syncMyAccount = onCall(async (request) => {
     role,
     displayName:
       typeof input.displayName === "string" ? input.displayName.trim().slice(0, 100) : "",
-    phone:
-      typeof input.phone === "string" ? input.phone.replace(/\D/g, "").slice(-10) : "",
+    phone: cleanPhone(input.phone),
     photoURL: cleanPhotoUrl(input.photoURL),
     updatedAt: FieldValue.serverTimestamp()
   };
@@ -65,7 +77,7 @@ exports.syncMyAccount = onCall(async (request) => {
   const ref = db.collection("users").doc(uid);
   const legacyRefs = LEGACY_COLLECTIONS.map(name => db.collection(name).doc(uid));
 
-  await db.runTransaction(async (transaction) => {
+  const saved = await db.runTransaction(async (transaction) => {
     // Read everything before writing.
     const current = await transaction.get(ref);
     const legacySnapshots = current.exists
@@ -89,7 +101,22 @@ exports.syncMyAccount = onCall(async (request) => {
     }
 
     transaction.set(ref, { ...carriedOver, ...profile }, { merge: true });
+
+    // What the record holds after this write, for the app to show.
+    return { ...(current.exists ? current.data() : {}), ...carriedOver, ...profile };
   });
 
-  return { success: true, uid, role, collection: "users" };
+  // The app keeps its profile in memory only, so it shows these saved values after a reload.
+  return {
+    success: true,
+    uid,
+    role,
+    collection: "users",
+    profile: {
+      displayName: saved.displayName || "",
+      phone: saved.phone || "",
+      photoURL: saved.photoURL || "",
+      status: saved.status || "active"
+    }
+  };
 });
