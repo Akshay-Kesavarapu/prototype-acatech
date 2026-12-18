@@ -64,6 +64,10 @@ async function syncStateFromApi() {
   if (Array.isArray(trainings)) STATE.trainings = trainings;
   if (Array.isArray(jobs)) STATE.jobs = jobs;
   if (Array.isArray(groups)) STATE.groups = groups;
+
+  // Applications I sent and applications to my jobs (server is the only source).
+  const applications = await API.getApplications();
+  if (Array.isArray(applications)) STATE.applications = applications;
 }
 
 
@@ -288,8 +292,20 @@ function addNotification(userId, text) {
   });
 }
 
+// spotsTotal 0 means unlimited spots (owner decision); the server uses the same rule.
+function isJobFull(job) {
+  const total = Number(job.spotsTotal) || 0;
+  return total > 0 && (Number(job.spotsFilled) || 0) >= total;
+}
+
+function spotsText(job) {
+  const filled = Number(job.spotsFilled) || 0;
+  const total = Number(job.spotsTotal) || 0;
+  return total > 0 ? `${filled} of ${total} spots filled` : `${filled} accepted · unlimited spots`;
+}
+
 function hasAvailableSlot(job) {
-  return !job.closed && !job.removed && (job.spotsFilled || 0) < (job.spotsTotal || 1);
+  return !job.closed && !job.removed && !isJobFull(job);
 }
 
 function applicationKeepsFile(fileId) {
@@ -1422,7 +1438,7 @@ function renderNormalGroupFeed(pane, gid) {
     const spotsFilled = j.spotsFilled || 0;
     const spotsTotal = j.spotsTotal || 1;
     const canApply = !isMine && hasAvailableSlot(j);
-    const appsCount = (STATE.applications || []).filter(a => a.jobId === j.id).length;
+    const appsCount = Number(j.applicantCount) || 0;
 
     let contentHtml = '';
     if (j.postType === 'template') {
@@ -1431,7 +1447,7 @@ function renderNormalGroupFeed(pane, gid) {
       const skillsHtml = (j.skills || []).map(s => `<span class="chip skill">${escHtml(s)}</span>`).join('');
       contentHtml = `
       <div class="bubble-skills">${skillsHtml}</div>
-      <div class="bubble-meta-line">${escHtml(j.location || 'Remote')} · ${spotsFilled} of ${spotsTotal} spots filled</div>`;
+      <div class="bubble-meta-line">${escHtml(j.location || 'Remote')} · ${spotsText(j)}</div>`;
     }
 
     return `
@@ -1445,7 +1461,7 @@ function renderNormalGroupFeed(pane, gid) {
         ${contentHtml}
         <div class="bubble-footer">
           ${isMine ? `
-            <span class="text-xs text-muted">${spotsFilled} of ${spotsTotal} spots filled</span>
+            <span class="text-xs text-muted">${spotsText(j)}</span>
           ` : canApply ? `
             <a href="#" class="bubble-footer-link apply-link" data-jid="${j.id}">${ICONS.paperclip} Attach resume to apply</a>
           ` : `
@@ -1633,7 +1649,7 @@ function openJobFormModal(defaultGroupId = null) {
         </div>
         <div>
           <label class="auth-label">Total spots</label>
-          <input class="input" type="number" id="fm-spots" min="1" max="50" placeholder="Number of openings" required>
+          <input class="input" type="number" id="fm-spots" min="0" max="50" placeholder="Number of openings (0 = unlimited)" required>
         </div>
         <div>
           <label class="auth-label">Pay / Rate (optional)</label>
@@ -1652,12 +1668,14 @@ function openJobFormModal(defaultGroupId = null) {
           const location = document.getElementById('fm-location')?.value.trim() || '';
           const skillsRaw = document.getElementById('fm-skills')?.value || '';
           const skills = skillsRaw.split(',').map(s => s.trim()).filter(Boolean);
-          const spotsTotal = parseInt(document.getElementById('fm-spots')?.value, 10) || 0;
+          const spotsRaw = (document.getElementById('fm-spots')?.value || '').trim();
+          const spotsTotal = /^\d{1,2}$/.test(spotsRaw) ? parseInt(spotsRaw, 10) : NaN;
 
-          if (!Number.isInteger(spotsTotal) || spotsTotal < 1 || spotsTotal > 50) {
-  toast('Please enter between 1 and 50 openings.', 'error');
-  return;
-}
+          // 0 means unlimited spots.
+          if (!Number.isInteger(spotsTotal) || spotsTotal < 0 || spotsTotal > 50) {
+            toast('Enter 0 to 50 openings (0 = unlimited).', 'error');
+            return;
+          }
 
           const pay = document.getElementById('fm-pay')?.value.trim();
 
@@ -1985,7 +2003,7 @@ function renderJobsView(main) {
         <div class="list-row-meta">${escHtml(j.location || 'Remote')} · ${timeAgo(j.createdAt)}</div>
       </div>
       <div class="list-row-right">
-        <span class="badge ${j.spotsFilled >= j.spotsTotal ? 'badge-neutral' : 'badge-green'}">${j.spotsFilled}/${j.spotsTotal} spots</span>
+        <span class="badge ${isJobFull(j) ? 'badge-neutral' : 'badge-green'}">${(Number(j.spotsTotal) || 0) > 0 ? `${j.spotsFilled || 0}/${j.spotsTotal} spots` : 'Unlimited spots'}</span>
       </div>
     </div>`;
   }).join('');
@@ -2067,7 +2085,7 @@ function renderJobDetail(pane, jid) {
       <div class="detail-title" style="margin:0;">${escHtml(job.title)}</div>
     </div>
     <div class="detail-meta">
-      ${escHtml(group?.name || 'Group')} · Posted ${timeAgo(job.createdAt)} · ${job.spotsFilled} of ${job.spotsTotal} spots filled
+      ${escHtml(group?.name || 'Group')} · Posted ${timeAgo(job.createdAt)} · ${spotsText(job)}
     </div>
     <div class="countdown ${isLowActivity ? 'warn' : ''}" style="margin-top:6px">
       Removed in ${remainingDays} days if there is no activity
@@ -2164,14 +2182,14 @@ function renderMyPostingsView(main) {
     const isTech = group?.type === 'technical';
     const apps = (STATE.applications || []).filter(a => a.jobId === j.id);
     const unreadCount = apps.filter(a => !a.seenByPoster).length;
-    const isFilled = j.spotsFilled >= j.spotsTotal;
+    const isFilled = isJobFull(j);
 
     return `
     <div class="list-row ${isSelected ? 'selected' : ''}" data-pid="${j.id}">
       <span class="status-dot ${isTech ? 'dot-primary' : 'dot-jade'}"></span>
       <div class="list-row-content">
         <div class="list-row-title">${escHtml(j.title)}</div>
-        <div class="list-row-meta">${j.spotsFilled} of ${j.spotsTotal} spots filled</div>
+        <div class="list-row-meta">${spotsText(j)}</div>
       </div>
       <div class="list-row-right">
         ${unreadCount > 0
@@ -2223,40 +2241,43 @@ function renderPostingDetail(pane, pid) {
   const apps = (STATE.applications || []).filter(a => a.jobId === pid);
   const remainingDays = Math.ceil(daysRemaining(job.lastActivity || job.createdAt));
   const isLowActivity = remainingDays <= WARN_DAYS;
-  const isFull = job.spotsFilled >= job.spotsTotal;
+  const isFull = isJobFull(job);
 
   // Mark unseen as seen
   apps.forEach(a => { a.seenByPoster = true; });
   saveState();
 
   const applicantRows = apps.map(a => {
-    const applicant = getUser(a.applicantId);
-    const handle = applicant?.handle || 'user-unknown';
-    const file = a.fileId ? (STATE.driveFiles || []).find(f => f.id === a.fileId) : null;
+    // Name and resume name come with the application (the poster cannot read other
+    // people's profiles or drives). Phone and email are never shown.
+    const handle = a.applicantName || 'Applicant';
     const isAccepted = a.status === 'Accepted';
     const isRejected = a.status === REJECTED_LABEL;
+    const isWithdrawn = a.status === 'Withdrawn';
 
     return `
-    <div class="applicant-row ${isRejected ? 'dimmed' : ''}">
+    <div class="applicant-row ${(isRejected || isWithdrawn) ? 'dimmed' : ''}">
       <div class="avatar avatar-primary">${handle.slice(0, 2).toUpperCase()}</div>
       <div class="applicant-info">
         <div class="applicant-handle">${escHtml(handle)}</div>
-        ${file ? `
-          <div class="applicant-file">
+        ${a.resumeName && !isWithdrawn ? `
+          <a href="#" class="applicant-file view-resume-link" data-aid="${a.id}" title="Open resume">
             <span style="display:inline-flex;align-items:center;width:14px;height:14px;flex-shrink:0">
               <svg width="14" height="14" style="width:14px;height:14px;flex-shrink:0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
               </svg>
             </span>
-            <span>${escHtml(file.name)}</span>
-          </div>
-        ` : `<div class="text-xs text-muted">No resume attached</div>`}
+            <span>${escHtml(a.resumeName)}</span>
+          </a>
+        ` : `<div class="text-xs text-muted">${isWithdrawn ? 'Withdrew their application' : 'No resume attached'}</div>`}
       </div>
       <div class="applicant-actions">
         ${isAccepted ? `
           <span class="badge badge-green">Accepted</span>
         ` : isRejected ? `
           <span class="badge badge-bad">${REJECTED_LABEL}</span>
+        ` : isWithdrawn ? `
+          <span class="badge badge-bad">Withdrawn</span>
         ` : `
           <button class="btn btn-sm btn-ghost accept-app-btn" data-aid="${a.id}" ${isFull ? 'disabled' : ''} style="font-size:clamp(11px, 1.8vw, 12px); padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 10px);">Accept</button>
           <button class="btn btn-sm btn-danger reject-app-btn" data-aid="${a.id}" style="font-size:clamp(11px, 1.8vw, 12px); padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 10px);">${REJECTED_LABEL}</button>
@@ -2274,7 +2295,7 @@ function renderPostingDetail(pane, pid) {
       </button>
       <div class="detail-title" style="margin:0;">${escHtml(job.title)}</div>
     </div>
-    <div class="detail-meta">${job.spotsFilled} of ${job.spotsTotal} spots filled</div>
+    <div class="detail-meta">${spotsText(job)}</div>
     <div class="countdown ${isLowActivity ? 'warn' : ''}" style="margin-top:4px">
       ${remainingDays} days remaining before auto-removal
     </div>
@@ -2300,56 +2321,52 @@ function renderPostingDetail(pane, pid) {
     updateImmersiveMode();
   });
 
-  pane.querySelectorAll('.accept-app-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const aid = btn.dataset.aid;
-      const app = (STATE.applications || []).find(a => a.id === aid);
-      if (!app) return;
-      if (job.spotsFilled >= job.spotsTotal) {
-        toast('All spots are already filled!', 'error');
-        return;
-      }
-      app.status = 'Accepted';
-      app.lastActivity = Date.now();
-      job.spotsFilled += 1;
-      job.lastActivity = Date.now();
+  // Accept or reject through the server. Decisions are final.
+  async function decide(btn, decision) {
+    const app = (STATE.applications || []).find(a => a.id === btn.dataset.aid);
+    if (!app) return;
+    pane.querySelectorAll('.accept-app-btn, .reject-app-btn').forEach(b => { b.disabled = true; });
 
-      if (!STATE.notifications) STATE.notifications = [];
-      STATE.notifications.push({
-        id: uid(),
-        userId: app.applicantId,
-        text: `Congratulations! Your application to "${job.title}" was accepted.`,
-        read: false,
-        createdAt: Date.now()
-      });
-
-      saveState();
-      toast('Applicant accepted!', 'success');
+    const res = await API.decideApplication(job.id, app.applicantId, decision);
+    if (!res.ok) {
+      toast(res.error, 'error');
       renderPostingDetail(pane, pid);
-    });
+      return;
+    }
+    Object.assign(app, res.application);
+    Object.assign(job, res.job);
+    saveState();
+    toast(decision === 'accepted' ? 'Applicant accepted!' : `Applicant marked as ${REJECTED_LABEL}`,
+      decision === 'accepted' ? 'success' : 'primary');
+    renderPostingDetail(pane, pid);
+  }
+
+  pane.querySelectorAll('.accept-app-btn').forEach(btn => {
+    btn.addEventListener('click', () => decide(btn, 'accepted'));
+  });
+  pane.querySelectorAll('.reject-app-btn').forEach(btn => {
+    btn.addEventListener('click', () => decide(btn, 'rejected'));
   });
 
-  pane.querySelectorAll('.reject-app-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const aid = btn.dataset.aid;
-      const app = (STATE.applications || []).find(a => a.id === aid);
+  pane.querySelectorAll('.view-resume-link').forEach(link => {
+    link.addEventListener('click', async (e) => {
+      e.preventDefault();
+      const app = (STATE.applications || []).find(a => a.id === link.dataset.aid);
       if (!app) return;
-      app.status = REJECTED_LABEL;
-      app.lastActivity = Date.now();
-      job.lastActivity = Date.now();
-
-      if (!STATE.notifications) STATE.notifications = [];
-      STATE.notifications.push({
-        id: uid(),
-        userId: app.applicantId,
-        text: `Your application to "${job.title}" was ${REJECTED_LABEL.toLowerCase()}.`,
-        read: false,
-        createdAt: Date.now()
-      });
-
-      saveState();
-      toast(`Applicant marked as ${REJECTED_LABEL}`, 'primary');
-      renderPostingDetail(pane, pid);
+      // Open the tab now (browsers block pop-ups opened after a wait), then load the link.
+      const tab = window.open('', '_blank');
+      const res = await API.getResumeLink(job.id, app.applicantId);
+      if (!res.ok) {
+        if (tab) tab.close();
+        toast(res.error, 'error');
+        return;
+      }
+      if (tab) {
+        tab.opener = null;
+        tab.location.href = res.url;
+      } else {
+        window.location.href = res.url;
+      }
     });
   });
 
@@ -2364,9 +2381,15 @@ function renderPostingDetail(pane, pid) {
     });
   });
 
-  document.getElementById('close-job-btn')?.addEventListener('click', () => {
+  document.getElementById('close-job-btn')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    const res = await API.closeJob(job.id);
+    if (!res.ok) {
+      toast(res.error, 'error');
+      renderPostingDetail(pane, pid);
+      return;
+    }
     job.closed = true;
-    job.lastActivity = Date.now();
     saveState();
     toast('Job closed to new applicants', 'primary');
     renderPostingDetail(pane, pid);
@@ -2381,8 +2404,13 @@ function renderPostingDetail(pane, pid) {
           id: 'remove',
           label: 'Remove',
           cls: 'btn-danger',
-          fn: () => {
-            removeJobWithLifecycle(job, 'Removed by the poster');
+          fn: async () => {
+            const res = await API.removeJob(job.id);
+            if (!res.ok) {
+              toast(res.error, 'error');
+              return;
+            }
+            Object.assign(job, res.job);
             saveState();
             toast('Job removed. Existing chats are now read-only for 90 days.', 'primary');
             selectedPostingId = null;
@@ -2416,7 +2444,7 @@ function renderMyApplicationsView(main) {
     return `
     <div class="list-row ${isSelected ? 'selected' : ''} ${(isRejected || isWithdrawn) ? 'dimmed' : ''}" data-aid="${a.id}">
       <div class="list-row-content">
-        <div class="list-row-title">${escHtml(job?.title || 'Job posting')}</div>
+        <div class="list-row-title">${escHtml(job?.title || a.jobTitle || 'Job posting')}</div>
         <div class="list-row-meta">Applied ${timeAgo(a.appliedAt)}</div>
       </div>
       <div class="list-row-right">
@@ -2456,7 +2484,10 @@ function renderApplicationDetail(pane, aid) {
   updateImmersiveMode();
 
   const job = (STATE.jobs || []).find(j => j.id === app.jobId);
-  const file = app.fileId ? (STATE.driveFiles || []).find(f => f.id === app.fileId) : null;
+  const file = app.fileId
+    ? (STATE.driveFiles || []).find(f => f.id === app.fileId) ||
+      (app.resumeName ? { name: app.resumeName, size: 0 } : null)
+    : null;
   const isUnderReview = (app.status === 'Under review');
   const isAccepted = (app.status === 'Accepted');
   const isRejected = (app.status === REJECTED_LABEL);
@@ -2469,7 +2500,7 @@ function renderApplicationDetail(pane, aid) {
       <button class="chat-inline-back-btn" id="app-detail-back" aria-label="Back to applications" title="Back to applications">
         ${ICONS.back}
       </button>
-      <div class="detail-title" style="margin:0;">${escHtml(job?.title || 'Job posting')}</div>
+      <div class="detail-title" style="margin:0;">${escHtml(job?.title || app.jobTitle || 'Job posting')}</div>
     </div>
     <div class="detail-meta">Applied ${timeAgo(app.appliedAt)}</div>
   </div>
@@ -2492,7 +2523,7 @@ function renderApplicationDetail(pane, aid) {
           <div class="pdf-icon">PDF</div>
           <div>
             <div style="font-weight:600;font-size:13px">${escHtml(file.name)}</div>
-            <div class="text-xs text-muted">${fmtFileSize(file.size)}</div>
+            <div class="text-xs text-muted">${file.size ? fmtFileSize(file.size) : ""}</div>
           </div>
         </div>
       ` : '<div class="text-sm text-muted">No resume was attached with this application.</div>'}
@@ -2526,16 +2557,15 @@ function renderApplicationDetail(pane, aid) {
           id: 'withdraw',
           label: 'Withdraw',
           cls: 'btn-danger',
-          fn: () => {
+          fn: async () => {
             const wasAccepted = app.status === 'Accepted';
-            app.status = 'Withdrawn';
-            app.withdrawnAt = Date.now();
-            app.lastActivity = Date.now();
-            if (wasAccepted && job) {
-              job.spotsFilled = Math.max(0, (job.spotsFilled || 0) - 1);
-              job.lastActivity = Date.now();
+            const res = await API.withdrawApplication(app.jobId);
+            if (!res.ok) {
+              toast(res.error, 'error');
+              return;
             }
-            addNotification(job?.posterId, `${me()?.handle || 'An applicant'} withdrew their application for "${job?.title || 'your job'}"${wasAccepted ? '. A slot is available again.' : '.'}`);
+            Object.assign(app, res.application);
+            if (job) Object.assign(job, res.job);
             finalizeHiddenFiles();
             saveState();
             toast(wasAccepted ? 'Application withdrawn. The poster was notified and a slot reopened.' : 'Application withdrawn. The poster was notified.', 'primary');
@@ -2992,7 +3022,7 @@ function renderStaffGroupsView(mount) {
       const posterHandle = poster?.handle || 'user-unknown';
       const spotsFilled = j.spotsFilled || 0;
       const spotsTotal = j.spotsTotal || 1;
-      const appsCount = (STATE.applications || []).filter(a => a.jobId === j.id).length;
+      const appsCount = Number(j.applicantCount) || 0;
 
       let contentHtml = '';
       if (j.postType === 'template') {
@@ -3001,7 +3031,7 @@ function renderStaffGroupsView(mount) {
         const skillsHtml = (j.skills || []).map(s => `<span class="chip skill">${escHtml(s)}</span>`).join('');
         contentHtml = `
         <div class="bubble-skills">${skillsHtml}</div>
-        <div class="bubble-meta-line">${escHtml(j.location || 'Remote')} · ${spotsFilled} of ${spotsTotal} spots filled</div>`;
+        <div class="bubble-meta-line">${escHtml(j.location || 'Remote')} · ${spotsText(j)}</div>`;
       }
 
       return `
@@ -3019,7 +3049,7 @@ function renderStaffGroupsView(mount) {
           ${contentHtml}
           <!-- Read-only footer: NO apply link! -->
           <div class="bubble-footer">
-            <span class="text-xs text-muted">${spotsFilled} of ${spotsTotal} spots filled</span>
+            <span class="text-xs text-muted">${spotsText(j)}</span>
             <span class="bubble-footer-meta">${appsCount} applied · ${timeAgoShort(j.createdAt)}</span>
           </div>
         </div>
@@ -3316,7 +3346,7 @@ function staffRemoveJobPrompt(jid, onDone) {
         id: 'remove',
         label: 'Remove job',
         cls: 'btn-danger',
-        fn: () => {
+        fn: async () => {
           const reason = document.getElementById('staff-rm-reason-txt')?.value.trim();
           if (!reason) {
             toast('A reason is required to remove a job posting.', 'error');
@@ -3324,7 +3354,13 @@ function staffRemoveJobPrompt(jid, onDone) {
           }
           const job = (STATE.jobs || []).find(j => j.id === jid);
           if (!job) return;
-          removeJobWithLifecycle(job, reason);
+          // The server removes it, notifies people and writes the audit log entry.
+          const res = await API.removeJob(jid, reason);
+          if (!res.ok) {
+            toast(res.error, 'error');
+            return false;
+          }
+          Object.assign(job, res.job);
 
           audit('remove_job', `Removed job "${job.title}" (${jid}) — Reason: ${reason}`);
           saveState();

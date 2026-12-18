@@ -72,6 +72,31 @@
     return firebaseDataModulesPromise;
   }
 
+  // Calls a Cloud Function and returns its data. Throws the server's error.
+  async function callServer(name, payload = {}) {
+    const { functions, httpsCallable } = await getFirebaseDataModules();
+    const result = await httpsCallable(functions, name)(payload);
+    return result.data || {};
+  }
+
+  // Server status words -> the labels the screens already use.
+  const APPLICATION_LABELS = {
+    applied: 'Under review',
+    accepted: 'Accepted',
+    rejected: 'Rejected',
+    withdrawn: 'Withdrawn'
+  };
+
+  // The server keys an application by applicant ID inside its job, so one person's
+  // applications to two jobs share that ID. The screens need one unique ID per application.
+  function toUiApplication(app) {
+    return {
+      ...app,
+      id: `${app.jobId}_${app.applicantId}`,
+      status: APPLICATION_LABELS[app.status] || app.status
+    };
+  }
+
   const API = {
 
     // ─────────────────────────────────────────────
@@ -1074,13 +1099,7 @@
 
         return {
           ok: true,
-          // The server now stores "applied"; the screens still show "Under review".
-          application: {
-            ...data.application,
-            status: data.application.status === 'applied'
-              ? 'Under review'
-              : data.application.status
-          }
+          application: toUiApplication(data.application)
         };
       } catch (error) {
         console.error('Job application submission failed:', error);
@@ -1092,22 +1111,71 @@
       }
     },
 
-    // NOTE: This is still local-only.
-    // We will replace it with a secure Firebase callable function.
-    async getApplications(filter = {}) {
-      await delay(100);
-
-      let apps = DB.applications;
-
-      if (filter.jobId) {
-        apps = apps.filter(a => a.jobId === filter.jobId);
+    // Applications the signed-in person sent, plus applications sent to their jobs.
+    async getApplications() {
+      try {
+        if (!currentUserId) return [];
+        const data = await callServer('getMyJobApplications');
+        const all = [...(data.sent || []), ...(data.received || [])].map(toUiApplication);
+        const byId = new Map(all.map(a => [a.id, a]));
+        return [...byId.values()];
+      } catch (error) {
+        console.error('Loading applications failed:', error);
+        return null; // null = keep what the screen already shows
       }
+    },
 
-      if (filter.applicantId) {
-        apps = apps.filter(a => a.applicantId === filter.applicantId);
+    // decision: 'accepted' or 'rejected'. Final once made.
+    async decideApplication(jobId, applicantId, decision) {
+      try {
+        const data = await callServer('decideApplication', { jobId, applicantId, decision });
+        return { ok: true, application: toUiApplication(data.application), job: data.job };
+      } catch (error) {
+        console.error('Decision failed:', error);
+        return { ok: false, error: error?.message || 'Could not save your decision.' };
       }
+    },
 
-      return clone(apps);
+    async withdrawApplication(jobId) {
+      try {
+        const data = await callServer('withdrawApplication', { jobId });
+        return { ok: true, application: toUiApplication(data.application), job: data.job };
+      } catch (error) {
+        console.error('Withdraw failed:', error);
+        return { ok: false, error: error?.message || 'Could not withdraw the application.' };
+      }
+    },
+
+    async closeJob(jobId) {
+      try {
+        const data = await callServer('closeJob', { jobId });
+        return { ok: true, job: data.job };
+      } catch (error) {
+        console.error('Closing the job failed:', error);
+        return { ok: false, error: error?.message || 'Could not close the job.' };
+      }
+    },
+
+    // reason is required when staff remove someone else's job.
+    async removeJob(jobId, reason) {
+      try {
+        const data = await callServer('removeJob', { jobId, reason: reason || '' });
+        return { ok: true, job: data.job };
+      } catch (error) {
+        console.error('Removing the job failed:', error);
+        return { ok: false, error: error?.message || 'Could not remove the job.' };
+      }
+    },
+
+    // A link to the resume sent with an application (poster or the applicant only).
+    async getResumeLink(jobId, applicantId) {
+      try {
+        const data = await callServer('getResumeLink', { jobId, applicantId });
+        return { ok: true, url: data.url, name: data.name };
+      } catch (error) {
+        console.error('Opening the resume failed:', error);
+        return { ok: false, error: error?.message || 'Could not open the resume.' };
+      }
     },
 
     // ─────────────────────────────────────────────

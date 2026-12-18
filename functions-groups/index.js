@@ -18,6 +18,8 @@ setGlobalOptions({ region: "asia-south1", maxInstances: 5 });
 
 const STARTING_COINS = 30;
 const JOB_POST_COST = 1;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const CHAT_RETENTION_DAYS = 90;
 const STORAGE_BUCKET =
   process.env.STORAGE_BUCKET || "hiretrainers-acatechnologies.firebasestorage.app";
 
@@ -42,6 +44,52 @@ function ledgerRef(db, uid) {
 
 function cleanString(value, max) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+// spotsTotal 0 means "unlimited" (owner decision). Otherwise the job is full when every
+// spot is filled.
+function isJobFull(job) {
+  const total = Number(job.spotsTotal) || 0;
+  return total > 0 && (Number(job.spotsFilled) || 0) >= total;
+}
+
+function cleanId(value, label) {
+  const id = cleanString(value, 128);
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+    throw new HttpsError("invalid-argument", `Invalid ${label}.`);
+  }
+  return id;
+}
+
+// Queues an in-app notification. Use inside a transaction, after every read.
+function notify(transaction, db, userId, fields) {
+  const ref = db.collection("notifications").doc(userId).collection("items").doc();
+  transaction.create(ref, {
+    id: ref.id,
+    userId,
+    read: false,
+    createdAt: FieldValue.serverTimestamp(),
+    ...fields
+  });
+}
+
+// The parts of an application the app shows. Never includes phone or email.
+function publicApplication(id, data) {
+  return {
+    id,
+    jobId: data.jobId,
+    jobTitle: data.jobTitle || "",
+    applicantId: data.applicantId,
+    applicantName: data.applicantName || "Applicant",
+    posterId: data.posterId,
+    fileId: data.fileId,
+    resumeName: data.resumeName || "",
+    status: data.status,
+    appliedAt: Number(data.appliedAt) || 0,
+    decidedAt: Number(data.decidedAt) || null,
+    withdrawnAt: Number(data.withdrawnAt) || null,
+    lastActivity: Number(data.lastActivity) || 0
+  };
 }
 
 // Creates a wallet with the welcome bonus (plus an optional extra amount) and its ledger
@@ -580,9 +628,7 @@ exports.createJobApplication = onCall(async (request) => {
       throw new HttpsError("failed-precondition", "This job is no longer accepting applications.");
     }
 
-    const capacity = Math.max(1, Number(job.spotsTotal) || 0);
-    const filled = Number(job.spotsFilled) || 0;
-    if (filled >= capacity) {
+    if (isJobFull(job)) {
       throw new HttpsError("failed-precondition", "All positions for this job are filled.");
     }
 
@@ -591,6 +637,9 @@ exports.createJobApplication = onCall(async (request) => {
       jobId,
       applicantId: uid,
       posterId: job.posterId,
+      // Copied in so lists can show them without reading other records.
+      jobTitle: job.title || "",
+      applicantName: profile.displayName || "Applicant",
       fileId,
       resumeName: resume.name,
       status: "applied",
@@ -609,26 +658,318 @@ exports.createJobApplication = onCall(async (request) => {
       applicantCount: FieldValue.increment(1)
     });
 
-    const posterNotificationRef = db
-      .collection("notifications")
-      .doc(job.posterId)
-      .collection("items")
-      .doc();
-
-    transaction.create(posterNotificationRef, {
-      id: posterNotificationRef.id,
-      userId: job.posterId,
+    notify(transaction, db, job.posterId, {
       type: "application",
       title: "New job application",
       message: `Someone applied for ${job.title || "your job"}.`,
       jobId,
-      applicationId: uid,
-      read: false,
-      createdAt: FieldValue.serverTimestamp()
+      applicationId: uid
     });
 
     return newApplication;
   });
 
-  return { success: true, application };
+  return { success: true, application: publicApplication(uid, application) };
+});
+
+// ── Job loop: lists, decisions, withdraw, close, remove, resumes ─────────────
+
+// Everything the signed-in person needs for "My applications" and "My postings":
+// the applications they sent, and the applications other people sent to their jobs.
+exports.getMyJobApplications = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+
+  const db = getFirestore();
+  const [sent, received] = await Promise.all([
+    db.collectionGroup("applications").where("applicantId", "==", uid).limit(500).get(),
+    db.collectionGroup("applications").where("posterId", "==", uid).limit(500).get()
+  ]);
+
+  return {
+    success: true,
+    sent: sent.docs.map(doc => publicApplication(doc.id, doc.data())),
+    received: received.docs.map(doc => publicApplication(doc.id, doc.data()))
+  };
+});
+
+// The poster accepts or rejects an application. Decisions are final (owner decision);
+// an accepted applicant can still withdraw.
+exports.decideApplication = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const jobId = cleanId(request.data?.jobId, "job");
+  const applicantId = cleanId(request.data?.applicantId, "applicant");
+  const decision = request.data?.decision;
+
+  if (decision !== "accepted" && decision !== "rejected") {
+    throw new HttpsError("invalid-argument", "Decision must be accepted or rejected.");
+  }
+
+  const db = getFirestore();
+  const jobRef = db.collection("jobs").doc(jobId);
+  const applicationRef = jobRef.collection("applications").doc(applicantId);
+  const now = Date.now();
+
+  const result = await db.runTransaction(async (transaction) => {
+    await loadActiveProfile(uid, transaction);
+    const jobSnapshot = await transaction.get(jobRef);
+    const applicationSnapshot = await transaction.get(applicationRef);
+
+    if (!jobSnapshot.exists || !applicationSnapshot.exists) {
+      throw new HttpsError("not-found", "This application no longer exists.");
+    }
+    const job = jobSnapshot.data();
+    const application = applicationSnapshot.data();
+
+    if (job.posterId !== uid) {
+      throw new HttpsError("permission-denied", "Only the person who posted this job can decide.");
+    }
+    if (job.removed) {
+      throw new HttpsError("failed-precondition", "This job was removed.");
+    }
+    if (application.status !== "applied") {
+      throw new HttpsError("failed-precondition", "A decision was already made on this application.");
+    }
+    if (decision === "accepted" && isJobFull(job)) {
+      throw new HttpsError("failed-precondition", "All spots are already filled.");
+    }
+
+    const spotsFilled = (Number(job.spotsFilled) || 0) + (decision === "accepted" ? 1 : 0);
+
+    transaction.update(applicationRef, { status: decision, decidedAt: now, lastActivity: now });
+    // A decision counts as activity for the 90-day clock (owner decision).
+    transaction.update(jobRef, { spotsFilled, lastActivity: now });
+    notify(transaction, db, applicantId, {
+      type: decision === "accepted" ? "application_accepted" : "application_rejected",
+      title: decision === "accepted" ? "Application accepted" : "Application not selected",
+      message: decision === "accepted"
+        ? `Congratulations! Your application for ${job.title || "a job"} was accepted.`
+        : `Your application for ${job.title || "a job"} was not selected.`,
+      jobId,
+      applicationId: applicantId
+    });
+
+    return {
+      application: publicApplication(applicantId, {
+        ...application, status: decision, decidedAt: now, lastActivity: now
+      }),
+      job: { id: jobId, spotsFilled, lastActivity: now }
+    };
+  });
+
+  return { success: true, ...result };
+});
+
+// The applicant withdraws. Withdrawing an accepted application frees its spot.
+// Withdrawing is not "activity" for the 90-day clock (owner's list does not include it).
+exports.withdrawApplication = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const jobId = cleanId(request.data?.jobId, "job");
+
+  const db = getFirestore();
+  const jobRef = db.collection("jobs").doc(jobId);
+  const applicationRef = jobRef.collection("applications").doc(uid);
+  const now = Date.now();
+
+  const result = await db.runTransaction(async (transaction) => {
+    await loadActiveProfile(uid, transaction);
+    const jobSnapshot = await transaction.get(jobRef);
+    const applicationSnapshot = await transaction.get(applicationRef);
+
+    if (!jobSnapshot.exists || !applicationSnapshot.exists) {
+      throw new HttpsError("not-found", "This application no longer exists.");
+    }
+    const job = jobSnapshot.data();
+    const application = applicationSnapshot.data();
+
+    if (application.status !== "applied" && application.status !== "accepted") {
+      throw new HttpsError("failed-precondition", "This application can no longer be withdrawn.");
+    }
+
+    const wasAccepted = application.status === "accepted";
+    const spotsFilled = Math.max(0, (Number(job.spotsFilled) || 0) - (wasAccepted ? 1 : 0));
+
+    transaction.update(applicationRef, { status: "withdrawn", withdrawnAt: now });
+    if (wasAccepted) {
+      transaction.update(jobRef, { spotsFilled });
+    }
+    notify(transaction, db, job.posterId, {
+      type: "application_withdrawn",
+      title: "Application withdrawn",
+      message: `An applicant withdrew from ${job.title || "your job"}.` +
+        (wasAccepted ? " A spot is available again." : ""),
+      jobId,
+      applicationId: uid
+    });
+
+    return {
+      application: publicApplication(uid, { ...application, status: "withdrawn", withdrawnAt: now }),
+      job: { id: jobId, spotsFilled }
+    };
+  });
+
+  return { success: true, ...result };
+});
+
+// The poster stops new applications. Existing applications and chats carry on.
+exports.closeJob = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const jobId = cleanId(request.data?.jobId, "job");
+
+  const db = getFirestore();
+  const jobRef = db.collection("jobs").doc(jobId);
+  const now = Date.now();
+
+  await db.runTransaction(async (transaction) => {
+    await loadActiveProfile(uid, transaction);
+    const jobSnapshot = await transaction.get(jobRef);
+
+    if (!jobSnapshot.exists) {
+      throw new HttpsError("not-found", "This job no longer exists.");
+    }
+    const job = jobSnapshot.data();
+    if (job.posterId !== uid) {
+      throw new HttpsError("permission-denied", "Only the person who posted this job can close it.");
+    }
+    if (job.removed) {
+      throw new HttpsError("failed-precondition", "This job was removed.");
+    }
+    if (!job.closed) {
+      transaction.update(jobRef, { closed: true, closedAt: now });
+    }
+  });
+
+  return { success: true, job: { id: jobId, closed: true } };
+});
+
+// Removes a job: the poster removes their own, staff can remove any (owner decision).
+// The job disappears from lists, its chats become read-only and are deleted after 90 days.
+// Applicants who are still waiting or accepted are told.
+exports.removeJob = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const jobId = cleanId(request.data?.jobId, "job");
+  const reason = cleanString(request.data?.reason, 200);
+
+  const db = getFirestore();
+  const jobRef = db.collection("jobs").doc(jobId);
+
+  // Staff removing someone else's job are checked against the live account.
+  const preview = await jobRef.get();
+  if (!preview.exists) {
+    throw new HttpsError("not-found", "This job no longer exists.");
+  }
+  const byStaff = preview.data().posterId !== uid;
+  const actor = byStaff ? await requireStaff(request) : null;
+  if (byStaff && !reason) {
+    throw new HttpsError("invalid-argument", "A reason is required when staff remove a job.");
+  }
+
+  const now = Date.now();
+  const removal = {
+    removed: true,
+    removedAt: now,
+    removedBy: uid,
+    removalReason: reason || "Removed by the poster",
+    chatReadOnlyAt: now,
+    chatDeleteAfter: now + CHAT_RETENTION_DAYS * DAY_MS
+  };
+
+  await db.runTransaction(async (transaction) => {
+    if (!byStaff) await loadActiveProfile(uid, transaction);
+    const jobSnapshot = await transaction.get(jobRef);
+    const applications = await transaction.get(jobRef.collection("applications"));
+
+    if (!jobSnapshot.exists) {
+      throw new HttpsError("not-found", "This job no longer exists.");
+    }
+    const job = jobSnapshot.data();
+    if (job.removed) return;
+    if (!byStaff && job.posterId !== uid) {
+      throw new HttpsError("permission-denied", "Only the poster or staff can remove this job.");
+    }
+
+    transaction.update(jobRef, removal);
+
+    const title = job.title || "a job";
+    for (const doc of applications.docs) {
+      const status = doc.data().status;
+      if (status === "applied" || status === "accepted") {
+        notify(transaction, db, doc.id, {
+          type: "job_removed",
+          title: "Job removed",
+          message: `The job ${title} was removed. Its chat is now read-only.`,
+          jobId
+        });
+      }
+    }
+
+    if (byStaff) {
+      notify(transaction, db, job.posterId, {
+        type: "job_removed",
+        title: "Your job was removed",
+        message: `Your job ${title} was removed by HireTrainers staff. Reason: ${reason}`,
+        jobId
+      });
+      await writeAudit(transaction, {
+        actor,
+        action: "removeJob",
+        targetType: "job",
+        targetId: jobId,
+        detail: { reason, posterId: job.posterId }
+      });
+    }
+  });
+
+  return { success: true, job: { id: jobId, ...removal } };
+});
+
+// Gives the poster (or the applicant) a link to the resume sent with an application.
+// Owner decision: the link does not expire. It is the file's Firebase download link, so
+// anyone who has it can open the file; it stops working only if the file is deleted.
+exports.getResumeLink = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+  const jobId = cleanId(request.data?.jobId, "job");
+  const applicantId = cleanId(request.data?.applicantId, "applicant");
+
+  const db = getFirestore();
+  const applicationSnapshot = await db
+    .collection("jobs").doc(jobId)
+    .collection("applications").doc(applicantId)
+    .get();
+
+  if (!applicationSnapshot.exists) {
+    throw new HttpsError("not-found", "This application no longer exists.");
+  }
+  const application = applicationSnapshot.data();
+
+  if (application.posterId !== uid && application.applicantId !== uid) {
+    throw new HttpsError("permission-denied", "You cannot open this resume.");
+  }
+  if (application.status === "withdrawn" && application.applicantId !== uid) {
+    throw new HttpsError("failed-precondition", "This application was withdrawn.");
+  }
+
+  const storagePath = `drive/${application.applicantId}/${application.fileId}`;
+  const file = getStorage().bucket(STORAGE_BUCKET).file(storagePath);
+
+  let objectMetadata;
+  try {
+    [objectMetadata] = await file.getMetadata();
+  } catch (error) {
+    throw new HttpsError("not-found", "The resume file was deleted.");
+  }
+
+  // Reuse the file's download token, or create one the first time.
+  let token = String(objectMetadata.metadata?.firebaseStorageDownloadTokens || "")
+    .split(",")[0].trim();
+  if (!token) {
+    token = crypto.randomUUID();
+    await file.setMetadata({ metadata: { firebaseStorageDownloadTokens: token } });
+  }
+
+  const url = `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/` +
+    `${encodeURIComponent(storagePath)}?alt=media&token=${token}`;
+
+  return { success: true, url, name: application.resumeName || "" };
 });

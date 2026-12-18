@@ -43,3 +43,18 @@ Indexes take a few minutes to build. Wait for them in the console before testing
 
 ## Rollback
 Rules: re-publish the old text in the console (Firestore, Rules, History). Functions: `git revert` and redeploy that codebase only.
+
+## Fix 3: job loop (18 Dec 2026)
+New functions in the `groups` codebase: `getMyJobApplications`, `decideApplication`, `withdrawApplication`, `closeJob`, `removeJob`, `getResumeLink`. A new index lets the server list applications sent to a poster's jobs.
+
+```powershell
+firebase deploy --only firestore:indexes
+firebase deploy --only functions:groups
+```
+Wait until the new index shows **Enabled** (Firestore, Indexes, Single field) before testing "My postings". Then push the website (`?v=20261218_2`).
+
+Notes:
+- Resume links do not expire (owner decision). Anyone who gets a link can open the file until the file is deleted.
+- Applications made before this fix have no applicant name or job title stored; they show "Applicant" / the live job title.
+- In-app notifications are written by the server, but the website's bell still reads only its own memory. Wiring the bell is a separate fix.
+- Removing a job with more than about 450 waiting or accepted applicants would exceed Firestore's 500-writes limit for one transaction. Fine for now.

@@ -66,7 +66,13 @@ class World {
   list(collectionPath) {
     return [...this.docs.entries()]
       .filter(([p]) => parentOf(p) === collectionPath)
-      .map(([p, data]) => ({ id: p.split("/").pop(), data }));
+      .map(([p, data]) => ({ id: p.split("/").pop(), path: p, data }));
+  }
+  // Every document in any collection with this name (like collectionGroup).
+  listGroup(name) {
+    return [...this.docs.entries()]
+      .filter(([p]) => parentOf(p).split("/").pop() === name)
+      .map(([p, data]) => ({ id: p.split("/").pop(), path: p, data }));
   }
   addAuthUser(uid, record = {}) {
     this.authUsers.set(uid, {
@@ -136,17 +142,20 @@ class Query {
     this.world = world; this.collectionPath = collectionPath;
     this.filters = filters; this.order = order; this.max = max; this.after = after;
   }
+  copy(changes) {
+    const q = new Query(this.world, this.collectionPath, this.filters, this.order, this.max, this.after);
+    q.group = this.group;
+    return Object.assign(q, changes);
+  }
   where(field, op, value) {
     if (op !== "==") throw new Error("fake Firestore only supports == filters");
-    return new Query(this.world, this.collectionPath, [...this.filters, [field, value]], this.order, this.max, this.after);
+    return this.copy({ filters: [...this.filters, [field, value]] });
   }
-  orderBy(field, dir = "asc") {
-    return new Query(this.world, this.collectionPath, this.filters, { field, dir }, this.max, this.after);
-  }
-  limit(n) { return new Query(this.world, this.collectionPath, this.filters, this.order, n, this.after); }
-  startAfter(value) { return new Query(this.world, this.collectionPath, this.filters, this.order, this.max, value); }
+  orderBy(field, dir = "asc") { return this.copy({ order: { field, dir } }); }
+  limit(n) { return this.copy({ max: n }); }
+  startAfter(value) { return this.copy({ after: value }); }
   async get() {
-    let rows = this.world.list(this.collectionPath);
+    let rows = this.group ? this.world.listGroup(this.group) : this.world.list(this.collectionPath);
     for (const [field, value] of this.filters) rows = rows.filter(r => r.data[field] === value);
     if (this.order) {
       const { field, dir } = this.order;
@@ -158,7 +167,7 @@ class Query {
     }
     rows = rows.slice(0, this.max);
     return {
-      docs: rows.map(r => new DocSnapshot(new DocRef(this.world, `${this.collectionPath}/${r.id}`), r.data))
+      docs: rows.map(r => new DocSnapshot(new DocRef(this.world, r.path), r.data))
     };
   }
 }
@@ -186,6 +195,11 @@ class Transaction {
 class FakeFirestore {
   constructor(world) { this.world = world; }
   collection(name) { return new CollRef(this.world, name); }
+  collectionGroup(name) {
+    const q = new Query(this.world, null);
+    q.group = name;
+    return q;
+  }
   async runTransaction(fn) {
     const transaction = new Transaction(this.world);
     const result = await fn(transaction);
@@ -248,6 +262,13 @@ const fakes = {
           async getMetadata() {
             const meta = world.files[filePath];
             if (!meta) throw new Error("No such object");
+            return [meta];
+          },
+          // Like Cloud Storage: custom metadata keys are merged, not replaced.
+          async setMetadata(changes) {
+            const meta = world.files[filePath];
+            if (!meta) throw new Error("No such object");
+            meta.metadata = { ...(meta.metadata || {}), ...(changes.metadata || {}) };
             return [meta];
           }
         })
