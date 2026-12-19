@@ -44,37 +44,56 @@ test("setUserRole: a demoted super-admin with an old token is refused at once", 
   assert.equal(world.calls.length, 0);
 });
 
-test("setUserRole: changes the claim, ends sessions, updates the profile, writes the audit entry", async () => {
+test("setUserRole: refuses every role change (people are never moved between roles)", async () => {
   setup();
-  const result = await staff.setUserRole(asSuper({ uid: "u1", role: "admin" }));
-  assert.equal(result.success, true);
-  assert.equal(world.authUsers.get("u1").customClaims.role, "admin");
-  assert.ok(world.calls.some(c => c[0] === "revokeRefreshTokens" && c[1] === "u1"));
-  assert.equal(world.get("users/u1").role, "admin");
-  const audit = world.list("auditLog");
-  assert.equal(audit.length, 1);
-  assert.equal(audit[0].data.action, "setUserRole");
-  assert.deepEqual(audit[0].data.detail, { from: "user", to: "admin" });
+  for (const role of ["admin", "super-admin", "user"]) {
+    await expectCode(staff.setUserRole(asSuper({ uid: "u1", role })), "failed-precondition");
+  }
+  assert.equal(world.authUsers.get("u1").customClaims.role, "user");
 });
 
-test("setUserRole: your own role, bad roles, unverified or disabled targets are refused", async () => {
+// ── createStaffAccount ──────────────────────────────────────────────────────
+
+const newStaff = (over = {}) => ({ email: "New.Admin@Example.com", displayName: "New Admin", role: "admin", ...over });
+
+test("createStaffAccount: super-admin creates an admin with role, profile and audit entry", async () => {
   setup();
-  await expectCode(staff.setUserRole(asSuper({ uid: "s1", role: "user" })), "failed-precondition");
-  await expectCode(staff.setUserRole(asSuper({ uid: "u1", role: "owner" })), "invalid-argument");
-  world.authUsers.get("u1").emailVerified = false;
-  await expectCode(staff.setUserRole(asSuper({ uid: "u1", role: "admin" })), "failed-precondition");
-  world.authUsers.get("u1").emailVerified = true;
-  world.authUsers.get("u1").disabled = true;
-  await expectCode(staff.setUserRole(asSuper({ uid: "u1", role: "admin" })), "failed-precondition");
-  assert.equal(world.list("auditLog").length, 0);
+  const result = await staff.createStaffAccount(asSuper(newStaff()));
+  assert.equal(result.email, "new.admin@example.com");
+  const record = world.authUsers.get(result.uid);
+  assert.equal(record.customClaims.role, "admin");
+  assert.equal(record.emailVerified, false);
+  const profile = world.get(`users/${result.uid}`);
+  assert.equal(profile.role, "admin");
+  assert.equal(profile.status, "active");
+  assert.equal(profile.createdBy, "s1");
+  assert.equal(world.get(`wallets/${result.uid}`), undefined);
+  const audit = world.list("auditLog").find(e => e.data.action === "createStaffAccount");
+  assert.deepEqual(audit.data.detail, { email: "new.admin@example.com", role: "admin" });
 });
 
-test("setUserRole: works for a person who has no profile record yet", async () => {
-  addUser("s1", { role: "super-admin" });
-  world.addAuthUser("newbie", { customClaims: {} });
-  await staff.setUserRole(asSuper({ uid: "newbie", role: "admin" }));
-  assert.equal(world.authUsers.get("newbie").customClaims.role, "admin");
-  assert.equal(world.get("users/newbie"), undefined);
+test("createStaffAccount: an email that already has an account is refused (no conversions)", async () => {
+  setup();                                   // u1@example.com exists as a normal user
+  await expectCode(staff.createStaffAccount(asSuper(newStaff({ email: "u1@example.com" }))), "already-exists");
+  assert.equal(world.authUsers.get("u1").customClaims.role, "user");
+});
+
+test("createStaffAccount: a super-admin needs the confirmation flag", async () => {
+  setup();
+  await expectCode(staff.createStaffAccount(asSuper(newStaff({ role: "super-admin" }))), "failed-precondition");
+  const ok = await staff.createStaffAccount(asSuper(newStaff({ role: "super-admin", confirmSuperAdmin: true })));
+  assert.equal(world.authUsers.get(ok.uid).customClaims.role, "super-admin");
+});
+
+test("createStaffAccount: only a live super-admin; bad input refused", async () => {
+  setup(); addUser("a1", { role: "admin" });
+  await expectCode(staff.createStaffAccount(asUser("a1", { role: "admin", data: newStaff() })), "permission-denied");
+  world.authUsers.get("s1").customClaims = { role: "user" };   // demoted, old token
+  await expectCode(staff.createStaffAccount(asSuper(newStaff())), "permission-denied");
+  world.authUsers.get("s1").customClaims = { role: "super-admin" };
+  await expectCode(staff.createStaffAccount(asSuper(newStaff({ email: "nope" }))), "invalid-argument");
+  await expectCode(staff.createStaffAccount(asSuper(newStaff({ displayName: "" }))), "invalid-argument");
+  await expectCode(staff.createStaffAccount(asSuper(newStaff({ role: "user" }))), "invalid-argument");
 });
 
 // ── setUserDisabled ─────────────────────────────────────────────────────────

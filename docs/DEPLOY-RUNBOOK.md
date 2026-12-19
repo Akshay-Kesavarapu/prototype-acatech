@@ -88,3 +88,20 @@ Notes:
 - Groups created before this fix show 0 posts and no preview until their next post.
 - Search on the Jobs page searches the jobs loaded so far (20 per page). Searching all jobs needs a search service later.
 - The staff Jobs screen lists only jobs already loaded on that device.
+
+## Fix 6: staff rules, staff accounts, 10 MB per user (19 Dec 2026)
+Changed functions:
+- `default` codebase: new `createStaffAccount`; `setUserRole` now refuses every change (people are never moved between roles).
+- `groups` codebase: staff post for free and have no wallet (`createJob`, `ensureMyWallet`, `getMyWallet`); `grantCoins` refuses staff; `saveDriveFileMetadata` enforces 10 MB per user; new `deleteDriveFile`, `getDriveUsage`, and the upload trigger `enforceDriveQuota` (Storage, asia-south1).
+
+```powershell
+firebase deploy --only functions:groups
+firebase deploy --only functions:default
+```
+The first deploy of `enforceDriveQuota` may ask to enable Eventarc / grant the Storage service account a role: answer yes. Push the website (`?v=20261219_1`).
+
+Notes:
+- New staff: Roles page, "Add an admin or super-admin". The email must never have been used on HireTrainers. They get Firebase's set-password email, then verify their email on first sign-in.
+- Super-admins switch between the console and the normal app with "Post & chat" / "Console".
+- Existing test staff accounts keep any old wallet document; it is simply no longer used.
+- `setUserRole` is now on docs/DELETE-CHECKLIST.md (delete only after you confirm).

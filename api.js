@@ -1078,6 +1078,22 @@
       }
     },
 
+    // Deletes one of my resumes. If it is attached to open applications the server answers
+    // FILE_IN_USE first: { ok:false, inUse:[{ jobId, jobTitle, status }] }. Call again with
+    // withdraw = true (after the person confirms) to withdraw them and delete the file.
+    async deleteDriveFile(fileId, withdraw = false) {
+      try {
+        const data = await callServer('deleteDriveFile', { fileId, withdrawApplications: withdraw === true });
+        return { ok: true, withdrawn: data.withdrawn || 0, usedBytes: data.usedBytes, quotaBytes: data.quotaBytes };
+      } catch (error) {
+        if (error?.details?.reason === 'FILE_IN_USE') {
+          return { ok: false, inUse: error.details.applications || [] };
+        }
+        console.error('Deleting the file failed:', error);
+        return { ok: false, error: error?.message || 'Could not delete the file.' };
+      }
+    },
+
     // ─────────────────────────────────────────────
     // Job Applications
     // ─────────────────────────────────────────────

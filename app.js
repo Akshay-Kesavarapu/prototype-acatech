@@ -415,6 +415,10 @@ function isStaff(user = me()) {
   return isAdmin(user) || isSuperAdmin(user);
 }
 
+// Owner decision: super-admins also post jobs and chat from the normal app, alongside their
+// console. This flag says which of the two a super-admin is looking at.
+let superAdminInApp = false;
+
 // ── Audit Log ─────────────────────────────────────────────────────────────────
 function audit(action, detail) {
   if (!STATE.auditLog) STATE.auditLog = [];
@@ -791,7 +795,7 @@ function showModal(opts = {}) {
 // ── Coin Display & Float Animation ────────────────────────────────────────────
 function updateCoinDisplay(animateSpend = false) {
   const user = me();
-  if (!user || isSuperAdmin(user)) return;
+  if (!user || isStaff(user)) return;
   const chip = document.getElementById('topbar-coin-chip');
   const bal = document.getElementById('topbar-coin-amount');
   if (bal) bal.textContent = user.coins;
@@ -813,7 +817,7 @@ function updateCoinDisplay(animateSpend = false) {
 // ── Wallet Sheet Modal ────────────────────────────────────────────────────────
 function showWalletSheet() {
   const user = me();
-  if (!user || isSuperAdmin(user)) return;
+  if (!user || isStaff(user)) return;
 
   if (user.coins === 0) {
     showOutOfCoinsModal();
@@ -1009,7 +1013,13 @@ function handleHashRoute() {
 
   const user = me();
 
-  if (user && isSuperAdmin(user)) {
+  // A super-admin in the normal app who opens a console address goes back to the console.
+  if (user && isSuperAdmin(user) && superAdminInApp &&
+      ['overview', 'audit', 'users', 'roles', 'coins', 'reports', 'post_training', 'staff'].includes(route)) {
+    superAdminInApp = false;
+  }
+
+  if (user && isSuperAdmin(user) && !superAdminInApp) {
     const validViews = ['overview', 'groups', 'jobs', 'trainings', 'audit', 'users', 'roles', 'coins', 'me', 'profile', 'post_training'];
     if (route === 'staff' && param && validViews.includes(param)) {
       staffSubTab = param;
@@ -1036,7 +1046,7 @@ function handleHashRoute() {
     if (route === 'trainings') {
       currentView = 'trainings';
       selectedTrainingId = param || null;
-    } else if (route === 'learning') {
+    } else if (route === 'learning' && !isStaff(user)) {
       currentView = 'learning';
       selectedTrainingId = null;
     } else if (route === 'jobs') {
@@ -1064,7 +1074,7 @@ function handleHashRoute() {
       selectedTrainingId = null;
       selectedJobId = null;
       selectedAppId = null;
-    } else if (route === 'drive') {
+    } else if (route === 'drive' && !isStaff(user)) {
       currentView = 'drive';
       selectedTrainingId = null;
     } else if (route === 'staff') {
@@ -1130,7 +1140,7 @@ function render() {
       return;
     }
 
-    if (isSuperAdmin(user)) {
+    if (isSuperAdmin(user) && !superAdminInApp) {
       renderSuperAdminApp(appEl);
     } else {
       renderUserApp(appEl);
@@ -1177,20 +1187,22 @@ function renderUserApp(app) {
     }).length;
 
   const userIsAdmin = isAdmin(user);
+  const userIsStaff = isStaff(user);
 
   app.innerHTML = `
-  <!-- Top Bar (Coin chip always visible for user & admin) -->
+  <!-- Top Bar (Coin chip for users only; staff post for free) -->
   <header class="topbar" role="banner">
     <div class="topbar-brand">
       <div class="topbar-logo">H</div>
       <span class="topbar-title">HireTrainers</span>
     </div>
     <div class="topbar-actions">
-      <!-- Live Coin Chip -->
+      ${!userIsStaff ? `
+      <!-- Live Coin Chip (not for staff: they post for free) -->
       <button class="coin-chip ${user.coins === 0 ? 'zero' : user.coins <= 5 ? 'low' : ''}" id="topbar-coin-chip" aria-label="${user.coins} coins. Open wallet">
         ${ICONS.coin}
         <span id="topbar-coin-amount">${user.coins}</span>
-      </button>
+      </button>` : ''}
 
       <!-- Notifications Bell -->
       <button class="topbar-btn" id="topbar-bell-btn" aria-label="Notifications">
@@ -1226,22 +1238,28 @@ function renderUserApp(app) {
         <span class="rail-label">Trainings</span>
       </button>
 
-      <!-- Tab 4: My Learning (Mobile & Desktop) -->
+      ${!userIsStaff ? `
+      <!-- Tab 4: My Learning (Mobile & Desktop). Not for staff: they never enrol. -->
       <button class="rail-btn ${currentView === 'learning' ? 'active' : ''}" data-view="learning" aria-label="My Learning">
         ${ICONS.book}
         <span class="rail-label">My Learning</span>
       </button>
 
-      <!-- Desktop-only flat navigation items -->
+      <!-- Desktop-only flat navigation items. No drive for staff: they never apply. -->
       <button class="rail-btn rail-desktop-only ${currentView === 'drive' ? 'active' : ''}" data-view="drive" aria-label="Drive">
         ${ICONS.folder}
         <span class="rail-label">Drive</span>
-      </button>
+      </button>` : ''}
 
       ${userIsAdmin ? `
       <button class="rail-btn rail-desktop-only ${currentView === 'staff' ? 'active' : ''}" data-view="staff" aria-label="Staff tools">
         ${ICONS.shield}
         <span class="rail-label">Staff</span>
+      </button>` : ''}
+      ${isSuperAdmin(user) ? `
+      <button class="rail-btn" id="rail-back-to-console" aria-label="Back to the super-admin console">
+        ${ICONS.shield}
+        <span class="rail-label">Console</span>
       </button>` : ''}
 
       <div class="rail-spacer"></div>
@@ -1262,6 +1280,11 @@ function renderUserApp(app) {
 
   // Attach Top Bar Events
   document.getElementById('topbar-coin-chip')?.addEventListener('click', showWalletSheet);
+  document.getElementById('rail-back-to-console')?.addEventListener('click', () => {
+    superAdminInApp = false;
+    staffSubTab = 'overview';
+    navigateTo('#/overview');
+  });
   document.getElementById('topbar-bell-btn')?.addEventListener('click', toggleNotificationsSlideover);
   document.getElementById('topbar-theme-toggle')?.addEventListener('click', toggleTheme);
 
@@ -1300,6 +1323,8 @@ function renderUserAppView() {
     else if (currentView === 'postings')     { jobsSegment = 'posted'; renderJobsContainerView(main); }
     else if (currentView === 'applications') { jobsSegment = 'applied'; renderJobsContainerView(main); }
     else if (currentView === 'trainings')    renderTrainingsOrDetailView(main);
+    else if (currentView === 'learning' && isStaff())     { currentView = 'groups'; renderGroupsView(main); }
+    else if (currentView === 'drive' && isStaff())        { currentView = 'groups'; renderGroupsView(main); }
     else if (currentView === 'learning')     renderMyLearningView(main);
     else if (currentView === 'profile')      renderProfileView(main);
     else if (currentView === 'me')           renderMeView(main);
@@ -1342,6 +1367,8 @@ function renderSuperAdminApp(app) {
       </button>
 
       <span class="role-pill superadmin" style="font-size:clamp(10px, 1.8vw, 11px); padding:clamp(2px, 0.6vw, 3px) clamp(6px, 1.5vw, 8px);">Super-admin</span>
+
+      <button class="btn btn-primary" id="superadmin-open-app" title="Post jobs and chat as a poster" style="font-size:clamp(11.5px, 2vw, 12px); padding:clamp(4px, 1vw, 5px) clamp(8px, 2vw, 12px);">Post &amp; chat</button>
 
       <button class="btn btn-ghost" id="superadmin-topbar-signout" style="font-size:clamp(11.5px, 2vw, 12px); padding:clamp(4px, 1vw, 5px) clamp(8px, 2vw, 12px);">Sign out</button>
     </div>
@@ -1408,6 +1435,11 @@ function renderSuperAdminApp(app) {
   // Attach Top Bar Events
   document.getElementById('topbar-theme-toggle')?.addEventListener('click', toggleTheme);
   document.getElementById('superadmin-topbar-signout')?.addEventListener('click', doSignOut);
+  document.getElementById('superadmin-open-app')?.addEventListener('click', () => {
+    superAdminInApp = true;
+    currentView = 'groups';
+    navigateTo('#/groups');
+  });
 
   // Attach Rail Nav Events
   app.querySelectorAll('.rail-btn[data-staff-view]').forEach(btn => {
@@ -1622,7 +1654,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     const isMine = (j.posterId === user.id);
     const spotsFilled = j.spotsFilled || 0;
     const spotsTotal = j.spotsTotal || 1;
-    const canApply = !isMine && hasAvailableSlot(j);
+    const canApply = !isMine && !isStaff(user) && hasAvailableSlot(j);
     const appsCount = Number(j.applicantCount) || 0;
 
     let contentHtml = '';
@@ -1669,7 +1701,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       </div>
       <div style="min-width:0">
         <div style="font-size:15px;font-weight:700;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);">${escHtml(group.name)}</div>
-        <div class="text-xs text-muted" style="line-height:1.2;">${postCount} postings · 1 coin per post</div>
+        <div class="text-xs text-muted" style="line-height:1.2;">${postCount} postings${isStaff(user) ? '' : ' · 1 coin per post'}</div>
       </div>
     </div>
   </div>
@@ -1700,7 +1732,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       </div>
       <div class="composer-footer">
         <a href="#" id="composer-form-link" class="link-utility">Use the form instead</a>
-        <span class="text-muted text-xs">Cost: 1 coin</span>
+        <span class="text-muted text-xs">${isStaff(user) ? 'Free for staff' : 'Cost: 1 coin'}</span>
       </div>
     </div>
   </div>`;
@@ -1767,8 +1799,8 @@ async function createJobPost(jobData, options = {}) {
   const user = me();
   if (!user) return;
 
-  // Preserve the existing KYC verification flow.
-  if (!user.verified && !options.skipKyc) {
+  // Preserve the existing KYC verification flow. Staff skip KYC (owner decision).
+  if (!user.verified && !options.skipKyc && !isStaff(user)) {
     if (queueKycAction(user.id, 'post', jobData)) {
       currentView = 'kyc';
       render();
@@ -1791,8 +1823,8 @@ async function createJobPost(jobData, options = {}) {
     return;
   }
 
-  // Update the user's balance only after Firebase confirms success.
-  user.coins = result.coins;
+  // Update the user's balance only after Firebase confirms success (staff have no coins).
+  if (!isStaff(user)) user.coins = result.coins;
   API.setCurrentUser(user);
 
   // Show my new job at once in the Jobs list and its group.
@@ -1814,7 +1846,7 @@ async function createJobPost(jobData, options = {}) {
   updateCoinDisplay(true);
 
   toast(
-    `Job published successfully! You have ${user.coins} coins left.`,
+    isStaff(user) ? 'Job published successfully!' : `Job published successfully! You have ${user.coins} coins left.`,
     'accent'
   );
 
@@ -1857,11 +1889,11 @@ function openJobFormModal(defaultGroupId = null) {
           <input class="input" id="fm-pay" placeholder="e.g. ₹1,000/hour">
         </div>
       </div>
-      <div style="font-size:11px;color:var(--muted);margin-top:10px">Posting costs 1 coin.</div>`,
+      <div style="font-size:11px;color:var(--muted);margin-top:10px">${isStaff() ? 'Free for staff.' : 'Posting costs 1 coin.'}</div>`,
     actions: [
       {
         id: 'post',
-        label: 'Post role (1 coin)',
+        label: isStaff() ? 'Post role' : 'Post role (1 coin)',
         cls: 'btn-primary',
         fn: async () => {
           if (!title) { toast('Job title is required', 'error'); return; }
@@ -1900,6 +1932,10 @@ function openJobFormModal(defaultGroupId = null) {
 function applyToJob(jid, options = {}) {
   const user = me();
   if (!user) return;
+  if (isStaff(user)) {
+    toast('Staff accounts do not apply for jobs.', 'info');
+    return;
+  }
 
   const job = (STATE.jobs || []).find(j => j.id === jid);
   if (!job) return;
@@ -2349,6 +2385,9 @@ function renderJobDetail(pane, jid) {
         <button class="btn btn-ghost" id="simulate-inactivity-btn" style="font-size:clamp(11.5px, 2vw, 12px);">Simulate 26 quiet days</button>
       ` : existingApp ? `
         <span class="badge badge-green">Applied (${existingApp.status})</span>
+        <button class="btn btn-ghost" id="job-report-btn" style="min-height:clamp(38px, 5.5vw, 44px); padding:clamp(6px, 1.5vw, 8px) clamp(14px, 3vw, 20px); font-size:clamp(12px, 2vw, 13px); color:var(--bad);">🚩 Report</button>
+      ` : isStaff(user) ? `
+        <span class="badge badge-neutral">Staff accounts do not apply</span>
         <button class="btn btn-ghost" id="job-report-btn" style="min-height:clamp(38px, 5.5vw, 44px); padding:clamp(6px, 1.5vw, 8px) clamp(14px, 3vw, 20px); font-size:clamp(12px, 2vw, 13px); color:var(--bad);">🚩 Report</button>
       ` : !isAvailable ? `
         <span class="badge badge-neutral">${job.closed ? 'Applications closed' : 'Currently filled — may reopen'}</span>
@@ -3062,9 +3101,14 @@ function renderChatView(main) {
 // DRIVE SCREEN (SECTION 4: ONLY ROUND '+' BUTTON DIRECT TO FILE CHOOSER)
 // Remove "Upload file" button everywhere. No dropdown menu. No "app storage".
 // ═══════════════════════════════════════════════════════════════════════════════
+// Owner decision: every user has their own 10 MB drive in total.
+const DRIVE_QUOTA_BYTES = 10 * 1024 * 1024;
+
 function renderDriveView(main) {
   const user = me();
   const files = (STATE.driveFiles || []).filter(f => f.ownerId === user.id && !f.hidden);
+  const usedBytes = files.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+  const usedPct = Math.min(100, Math.round((usedBytes / DRIVE_QUOTA_BYTES) * 100));
 
   main.innerHTML = `
   <div class="list-pane" style="flex:1;min-width:0;width:auto;max-width:none;border-right:none">
@@ -3074,6 +3118,12 @@ function renderDriveView(main) {
       <button class="btn-round" id="drive-add-device-btn" aria-label="Add file from device" title="Add file from device">
         ${ICONS.plus}
       </button>
+    </div>
+    <div style="padding:4px 20px 10px">
+      <div class="text-xs text-muted" style="margin-bottom:4px">${(usedBytes / 1048576).toFixed(1)} MB of 10 MB used</div>
+      <div style="height:6px;border-radius:3px;background:var(--surface2);overflow:hidden">
+        <div style="height:100%;width:${usedPct}%;background:${usedPct >= 90 ? 'var(--bad)' : 'var(--primary)'}"></div>
+      </div>
     </div>
     <div id="drive-upload-error" class="hidden" style="margin:8px 16px">
       <div class="auth-error" id="drive-upload-error-text"></div>
@@ -3085,7 +3135,7 @@ function renderDriveView(main) {
             <span>Tap + to add a file from this device.</span>
           </div>`
         : files.map(f => {
-            const usedCount = (STATE.applications || []).filter(a => a.fileId === f.id).length;
+            const usedCount = (STATE.applications || []).filter(a => a.fileId === f.id && a.applicantId === user.id).length;
             const meta = usedCount > 0 ? `Used in ${usedCount} application${usedCount === 1 ? '' : 's'}` : 'Not used yet';
             return `
             <div class="drive-row">
@@ -3104,6 +3154,10 @@ function renderDriveView(main) {
 
   const fileInput = document.getElementById('drive-file-input');
 
+  main.querySelectorAll('.delete-file-btn').forEach(btn => {
+    btn.addEventListener('click', () => deleteDriveFile(btn.dataset.fid, main));
+  });
+
   // Tapping '+' immediately opens browser file chooser directly with no menu
   document.getElementById('drive-add-device-btn')?.addEventListener('click', () => {
     fileInput?.click();
@@ -3119,6 +3173,11 @@ function renderDriveView(main) {
 
     if (file.size > UPLOAD_MAX_BYTES) {
       showDriveError('File exceeds 10 MB limit. Please select a smaller file.');
+      return;
+    }
+    // Check the space left before uploading (the server checks again).
+    if (usedBytes + file.size > DRIVE_QUOTA_BYTES) {
+      showDriveError(`Not enough space: ${(usedBytes / 1048576).toFixed(1)} MB of 10 MB used. Delete a file to make space.`);
       return;
     }
 
@@ -3180,21 +3239,57 @@ function hideDriveError() {
   document.getElementById('drive-upload-error')?.classList.add('hidden');
 }
 
-function deleteDriveFile(fid, main) {
+// Deletes a resume through the server. If open applications use it, warn first; if the
+// person confirms, those applications are withdrawn and then the file is deleted.
+async function deleteDriveFile(fid, main) {
   const f = (STATE.driveFiles || []).find(x => x.id === fid);
   if (!f) return;
-  const inUse = applicationKeepsFile(fid);
-  if (inUse) {
-    f.hidden = true;
-    saveState();
-    toast('Removed when no application uses it', 'primary');
-    renderDriveView(main);
-  } else {
+
+  const finish = async (withdraw) => {
+    const res = await API.deleteDriveFile(fid, withdraw);
+    if (!res.ok) {
+      if (res.inUse) return askToWithdraw(res.inUse);
+      toast(res.error, 'error');
+      return;
+    }
     STATE.driveFiles = (STATE.driveFiles || []).filter(x => x.id !== fid);
+    if (res.withdrawn) {
+      const applications = await API.getApplications();
+      if (Array.isArray(applications)) STATE.applications = applications;
+    }
     saveState();
-    toast('File deleted from Drive', 'primary');
-    renderDriveView(main);
-  }
+    toast(res.withdrawn
+      ? `File deleted. ${res.withdrawn} application${res.withdrawn === 1 ? ' was' : 's were'} withdrawn.`
+      : 'File deleted from Drive', 'primary');
+    if (main && main.isConnected) renderDriveView(main);
+  };
+
+  const askToWithdraw = (inUse) => {
+    const list = inUse.map(a =>
+      `<li><b>${escHtml(a.jobTitle || 'A job')}</b> (${a.status === 'accepted' ? 'accepted' : 'under review'})</li>`).join('');
+    showModal({
+      title: 'This resume is in use',
+      body: `
+        <div style="line-height:1.5">"${escHtml(f.name)}" is attached to ${inUse.length === 1 ? 'an application' : 'applications'} that ${inUse.length === 1 ? 'is' : 'are'} still open:</div>
+        <ul style="margin:8px 0 8px 18px;line-height:1.6">${list}</ul>
+        <div style="line-height:1.5">Deleting it will <b>withdraw ${inUse.length === 1 ? 'this application' : 'these applications'}</b>.
+          The poster will be told, an accepted place will be given up, and the chat becomes read-only.
+          This cannot be undone.</div>`,
+      actions: [
+        { id: 'withdraw-delete', label: 'Withdraw and delete', cls: 'btn-danger', fn: () => { finish(true); } },
+        { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
+      ]
+    });
+  };
+
+  showModal({
+    title: 'Delete file',
+    body: `Delete "${escHtml(f.name)}" from your drive?`,
+    actions: [
+      { id: 'delete', label: 'Delete', cls: 'btn-danger', fn: () => { finish(false); } },
+      { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
+    ]
+  });
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3985,12 +4080,30 @@ function renderSuperAdminUsersView(mount) {
 async function renderSuperAdminRolesView(mount) {
   mount.innerHTML = `
     <div class="list-pane-title" style="margin-bottom:8px">
-      Roles Management
+      Staff accounts
     </div>
     <p class="text-xs text-muted" style="margin-bottom:16px">
-      Real Firebase accounts. Roles are stored as Firebase custom claims.
-      Disabling an account prevents future sign-ins; it does not delete data.
+      People are never moved between roles. Create a new admin or super-admin account with an
+      email that has never been used on HireTrainers. To remove someone's access, disable the
+      account (it is not deleted).
     </p>
+
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);
+      padding:16px;margin-bottom:20px;max-width:700px">
+      <div style="font-weight:700;margin-bottom:10px">Add an admin or super-admin</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <input class="input" id="new-staff-name" placeholder="Full name" maxlength="100">
+        <input class="input" id="new-staff-email" type="email" placeholder="Email (never used here before)">
+        <select class="input" id="new-staff-role">
+          <option value="admin">Admin</option>
+          <option value="super-admin">Super-admin</option>
+        </select>
+        <button class="btn btn-primary" id="new-staff-create">Create account</button>
+      </div>
+      <div class="text-xs text-muted" style="margin-top:8px">
+        They will get an email to set their password, then verify their email on first sign-in.
+      </div>
+    </div>
     <div style="display:flex;gap:10px;margin-bottom:16px;max-width:700px">
       <input class="input" id="firebase-account-search"
         placeholder="Search by email, name, or UID..." style="flex:1">
@@ -4082,23 +4195,6 @@ async function renderSuperAdminRolesView(mount) {
           <td>
             <div style="display:flex;flex-direction:column;gap:6px;
               min-width:150px">
-              <select class="input firebase-role-select"
-                data-uid="${escHtml(account.uid)}"
-                ${isSelf ? 'disabled' : ''}>
-                <option value="user" ${role === 'user' ? 'selected' : ''}>
-                  User
-                </option>
-                <option value="admin" ${role === 'admin' ? 'selected' : ''}>
-                  Admin
-                </option>
-                <option value="super-admin"
-                  ${role === 'super-admin' ? 'selected' : ''}>
-                  Super-admin
-                </option>
-              </select>
-              <button class="btn btn-primary firebase-save-role"
-                data-uid="${escHtml(account.uid)}"
-                ${isSelf ? 'disabled' : ''}>Save role</button>
               <button class="btn btn-ghost firebase-toggle-account"
                 data-uid="${escHtml(account.uid)}"
                 data-disabled="${account.disabled ? 'true' : 'false'}"
@@ -4109,42 +4205,6 @@ async function renderSuperAdminRolesView(mount) {
           </td>
         </tr>`;
     }).join('');
-
-    body.querySelectorAll('.firebase-save-role').forEach(button => {
-      button.addEventListener('click', async () => {
-        const uid = button.dataset.uid;
-        const select = body.querySelector(
-          `.firebase-role-select[data-uid="${CSS.escape(uid)}"]`
-        );
-
-        if (!select) return;
-
-        button.disabled = true;
-
-        try {
-          const { auth } = await getFirebaseAuthModules();
-          const { getFunctions, httpsCallable } = await import(
-            'https://www.gstatic.com/firebasejs/11.10.0/firebase-functions.js'
-          );
-
-          const functions = getFunctions(auth.app, 'asia-south1');
-          const setUserRole = httpsCallable(functions, 'setUserRole');
-
-          await setUserRole({ uid, role: select.value });
-
-          toast('Firebase role updated successfully.', 'success');
-          await loadAccounts();
-        } catch (error) {
-          console.error('Could not update Firebase role:', error);
-          toast(
-            error?.message || 'Could not update role. Check permissions.',
-            'error'
-          );
-        } finally {
-          button.disabled = false;
-        }
-      });
-    });
 
     body.querySelectorAll('.firebase-toggle-account').forEach(button => {
       button.addEventListener('click', async () => {
@@ -4193,6 +4253,68 @@ async function renderSuperAdminRolesView(mount) {
       });
     });
   }
+
+  // Create a new staff account. A super-admin needs a second, explicit confirmation.
+  async function createStaff(confirmSuperAdmin) {
+    const displayName = mount.querySelector('#new-staff-name').value.trim();
+    const email = mount.querySelector('#new-staff-email').value.trim();
+    const role = mount.querySelector('#new-staff-role').value;
+    const button = mount.querySelector('#new-staff-create');
+    button.disabled = true;
+    try {
+      const { auth, sendPasswordResetEmail } = await getFirebaseAuthModules();
+      const { getFunctions, httpsCallable } = await import(
+        'https://www.gstatic.com/firebasejs/11.10.0/firebase-functions.js'
+      );
+      const createStaffAccount = httpsCallable(getFunctions(auth.app, 'asia-south1'), 'createStaffAccount');
+      const result = await createStaffAccount({ displayName, email, role, confirmSuperAdmin });
+
+      // Firebase's own "set your password" email; no email service needed.
+      let mailed = true;
+      try { await sendPasswordResetEmail(auth, result.data.email); } catch (e) { mailed = false; console.error(e); }
+
+      toast(mailed
+        ? `${role === 'super-admin' ? 'Super-admin' : 'Admin'} account created. A set-password email was sent to ${result.data.email}.`
+        : `Account created, but the set-password email could not be sent. Ask them to use "Forgot password" on the sign-in page.`,
+        mailed ? 'success' : 'error');
+      mount.querySelector('#new-staff-name').value = '';
+      mount.querySelector('#new-staff-email').value = '';
+      mount.querySelector('#new-staff-role').value = 'admin';
+      await loadAccounts();
+    } catch (error) {
+      console.error('Could not create staff account:', error);
+      toast(error?.message || 'Could not create the account.', 'error');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  mount.querySelector('#new-staff-create').addEventListener('click', () => {
+    const displayName = mount.querySelector('#new-staff-name').value.trim();
+    const email = mount.querySelector('#new-staff-email').value.trim();
+    const role = mount.querySelector('#new-staff-role').value;
+    if (displayName.length < 2) { toast('Enter the person\'s full name.', 'error'); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('Enter a valid email address.', 'error'); return; }
+
+    if (role !== 'super-admin') { createStaff(false); return; }
+
+    showModal({
+      title: 'Create a super-admin?',
+      body: `
+        <div style="line-height:1.5">
+          <b>${escHtml(displayName)}</b> (${escHtml(email)}) will get <b>full control</b> of HireTrainers:
+          creating admins and super-admins, disabling accounts, granting coins and refunds.
+        </div>
+        <div style="margin-top:10px;line-height:1.5">
+          This cannot be changed into a normal account later; it can only be disabled.
+          Only continue if you are sure.
+        </div>`,
+      actions: [
+        { id: 'create-sa', label: 'Yes, create super-admin', cls: 'btn-danger', fn: () => { createStaff(true); } },
+        { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
+      ]
+    });
+  });
 
   async function loadAccounts() {
     status.textContent = 'Loading real Firebase accounts…';
@@ -4759,6 +4881,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 // ── 1. JOBS CONTAINER (Browse | Applied | Posted) ────────────────────────────
 function renderJobsContainerView(main) {
   const user = me();
+  // Staff never apply, so they have no "Applied" tab.
+  if (isStaff(user) && jobsSegment === 'applied') jobsSegment = 'browse';
   const unreadMsgCount = (STATE.applications || [])
     .filter(a => {
       const job = (STATE.jobs || []).find(j => j.id === a.jobId);
@@ -4774,9 +4898,9 @@ function renderJobsContainerView(main) {
           <button class="jobs-segment-btn ${jobsSegment === 'browse' ? 'active' : ''}" data-segment="browse" role="tab" aria-selected="${jobsSegment === 'browse'}">
             Browse
           </button>
-          <button class="jobs-segment-btn ${jobsSegment === 'applied' ? 'active' : ''}" data-segment="applied" role="tab" aria-selected="${jobsSegment === 'applied'}">
+          ${!isStaff(user) ? `<button class="jobs-segment-btn ${jobsSegment === 'applied' ? 'active' : ''}" data-segment="applied" role="tab" aria-selected="${jobsSegment === 'applied'}">
             Applied ${appliedCount > 0 ? `<span class="jobs-segment-badge">${appliedCount}</span>` : ''}
-          </button>
+          </button>` : ''}
           <button class="jobs-segment-btn ${jobsSegment === 'posted' ? 'active' : ''}" data-segment="posted" role="tab" aria-selected="${jobsSegment === 'posted'}">
             Posted ${unreadMsgCount > 0 ? `<span class="jobs-segment-badge">${unreadMsgCount}</span>` : ''}
           </button>
@@ -5189,7 +5313,7 @@ function renderTrainingCardHTML(t, user) {
           <span class="badge-enrolled" onclick="event.stopPropagation();"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px; height:14px; flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg> Enrolled</span>
         ` : isSoldOut ? `
           <button class="btn-sold-out" onclick="event.stopPropagation();" disabled>Sold out</button>
-        ` : !isSuperAdmin(user) ? `
+        ` : !isStaff(user) ? `
           <button class="btn-enroll btn-enroll-card" data-id="${t.id}" onclick="event.stopPropagation();">Enroll</button>
         ` : ''}
       </div>
@@ -5533,7 +5657,7 @@ function renderTrainingDescriptionView(main, tid) {
   // Sticky Bar HTML
   let stickyBarHTML = '';
   if (!enrolled) {
-    if (!isSuperAdmin(user)) {
+    if (!isStaff(user)) {
       stickyBarHTML = `
         <div class="training-sticky-bar">
           <div>
@@ -5746,7 +5870,7 @@ function renderTrainingDescriptionView(main, tid) {
           <div style="font-size:13px; color:var(--muted); margin-bottom:16px;">
             Enroll to unlock your Google Meet session link and join all live seminar sessions.
           </div>
-          ${!isSuperAdmin(user) ? `
+          ${!isStaff(user) ? `
             <button type="button" class="btn btn-green" id="locked-card-enroll-btn" style="display:inline-flex; align-items:center; gap:6px; padding:clamp(8px, 1.8vw, 10px) clamp(14px, 3.5vw, 22px); font-size:clamp(12px, 2.2vw, 14px); min-height:clamp(36px, 5.5vw, 42px);">
               ${ICONS.lock}
               <span>Enroll to unlock your session link</span>
@@ -5883,8 +6007,8 @@ function startEnrollFlow(trainingId) {
     return;
   }
 
-  // Super-admin never sees or uses Enroll
-  if (isSuperAdmin(user)) {
+  // Staff (admin and super-admin) never enrol (owner decision)
+  if (isStaff(user)) {
     toast('Staff accounts cannot enrol in trainings.', 'info');
     return;
   }
@@ -5906,7 +6030,7 @@ function startEnrollFlow(trainingId) {
 
   // Step 2: KYC Gate Check
   // Verification status comes from the connected data source.
-  const isKycOk = Boolean(user.verified || user.kycVerified || isAdmin(user));
+  const isKycOk = Boolean(user.verified || user.kycVerified);
   if (!isKycOk) {
     showKycEnrollSheet(trainingId);
     return;
@@ -6324,7 +6448,7 @@ function renderMyLearningCardHTML(t, user) {
 // REFER & EARN PROGRAM (PART 2)
 // ═══════════════════════════════════════════════════════════════════════════════
 function renderReferAndEarnCard(user) {
-  if (!user || isSuperAdmin(user)) return '';
+  if (!user || isStaff(user)) return '';
   const code = user.referralCode;
   if (!code) return '';
   const refCount = user.referralCount || 0;
@@ -6372,7 +6496,7 @@ function renderReferAndEarnCard(user) {
 }
 
 function bindReferCardEvents(user) {
-  if (!user || isSuperAdmin(user)) return;
+  if (!user || isStaff(user)) return;
   const code = user.referralCode;
   if (!code) return;
 
@@ -6512,9 +6636,9 @@ function renderMeView(main) {
           </div>
           <div style="font-size:12px; color:var(--muted); margin-top:2px;">${escHtml(user.email)} · ${escHtml(user.handle)}</div>
 
-          <!-- KYC Verified Status Badge -->
+          <!-- KYC Verified Status Badge (staff skip KYC) -->
           <div>
-            ${isKycVerified ? `
+            ${isStaff(user) ? '' : isKycVerified ? `
               <span class="me-badge-kyc-verified">${ICONS.check} KYC Verified</span>
             ` : `
               <button class="me-badge-kyc-unverified" id="me-kyc-start-btn" style="border:none; cursor:pointer;" title="Click to verify identity">
@@ -6539,13 +6663,13 @@ function renderMeView(main) {
           <span>&rarr;</span>
         </button>
 
-        <button class="me-nav-item" id="me-nav-drive">
+        ${!isStaff(user) ? `<button class="me-nav-item" id="me-nav-drive">
           <div class="me-nav-item-left">
             ${ICONS.folder}
             <span>Drive (Cloud Resumes & Documents)</span>
           </div>
           <span>&rarr;</span>
-        </button>
+        </button>` : ''}
 
         ${userIsAdmin ? `
           <button class="me-nav-item" id="me-nav-staff" style="color:var(--primary);">

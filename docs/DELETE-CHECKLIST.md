@@ -22,3 +22,10 @@ firebase functions:delete spendCoins --region asia-south1
 ```
 
 6. Never run plain `firebase deploy`. Always `firebase deploy --only functions:groups` (or `:accounts`, `:default`).
+
+## Also to delete later: `setUserRole`
+Since 19 Dec 2026 it refuses every call (roles are never changed; staff accounts are created with `createStaffAccount`). Delete it the same way once the live website has been updated and the console shows no calls for 7 days:
+
+```powershell
+firebase functions:delete setUserRole --region asia-south1
+```

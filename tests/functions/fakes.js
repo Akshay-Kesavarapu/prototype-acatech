@@ -245,6 +245,21 @@ class FakeAuth {
     this.world.calls.push(["updateUser", uid, fields]);
   }
   async listUsers() { return { users: [...this.world.authUsers.values()], pageToken: undefined }; }
+  async getUserByEmail(email) {
+    const record = [...this.world.authUsers.values()].find(u => u.email === email);
+    if (!record) { const e = new Error("no user"); e.code = "auth/user-not-found"; throw e; }
+    return record;
+  }
+  async createUser(fields) {
+    const uid = this.world.nextId();
+    this.world.addAuthUser(uid, { ...fields, customClaims: {} });
+    this.world.calls.push(["createUser", uid, fields]);
+    return this.world.authUsers.get(uid);
+  }
+  async deleteUser(uid) {
+    this.world.authUsers.delete(uid);
+    this.world.calls.push(["deleteUser", uid]);
+  }
 }
 
 // Loads one of the functions folders with every Firebase module replaced by the fakes.
@@ -254,6 +269,7 @@ const world = new World();
 const fakes = {
   "firebase-functions/v2/https": { onCall: handler => handler, HttpsError },
   "firebase-functions/v2": { setGlobalOptions() {} },
+  "firebase-functions/v2/storage": { onObjectFinalized: (options, handler) => handler },
   "firebase-admin/app": { initializeApp() {} },
   "firebase-admin/firestore": {
     getFirestore: () => new FakeFirestore(world),
@@ -263,7 +279,16 @@ const fakes = {
   "firebase-admin/storage": {
     getStorage: () => ({
       bucket: () => ({
+        async getFiles({ prefix = "" } = {}) {
+          return [Object.keys(world.files)
+            .filter(name => name.startsWith(prefix))
+            .map(name => ({ name, metadata: world.files[name] }))];
+        },
         file: filePath => ({
+          async delete() {
+            if (!world.files[filePath]) throw new Error("No such object");
+            delete world.files[filePath];
+          },
           async getMetadata() {
             const meta = world.files[filePath];
             if (!meta) throw new Error("No such object");

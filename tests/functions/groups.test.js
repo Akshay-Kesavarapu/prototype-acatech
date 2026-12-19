@@ -128,14 +128,32 @@ test("createJob: refused with no coins, and no job is saved", async () => {
   assert.equal(world.list("jobs").length, 0);
 });
 
-test("createJob: admins and super-admins CAN post jobs", async () => {
+test("staff post jobs for free, have no wallet and see no coins", async () => {
   for (const [uid, role] of [["a1", "admin"], ["s1", "super-admin"]]) {
     addUser(uid, { role });
-    await fns.ensureMyWallet(asUser(uid, { role }));
+    const wallet = await fns.ensureMyWallet(asUser(uid, { role }));
+    assert.equal(wallet.unlimited, true);
+    assert.equal(wallet.coins, null);
+    assert.equal(world.get(`wallets/${uid}`), undefined);
+
     const result = await fns.createJob(asUser(uid, { role, data: goodJob }));
-    assert.equal(result.coins, 29);
     assert.equal(world.get(`jobs/${result.job.id}`).posterId, uid);
+    assert.equal(result.coins, null);
+    assert.equal((await fns.getMyWallet(asUser(uid, { role }))).unlimited, true);
   }
+  assert.equal(world.list("wallets").length, 0);
+});
+
+test("a freshly made admin whose token still says user also posts free", async () => {
+  addUser("a2", { role: "admin" });
+  const result = await fns.createJob(asUser("a2", { data: goodJob }));
+  assert.equal(result.coins, null);
+});
+
+test("grantCoins refuses staff accounts", async () => {
+  addUser("a1", { role: "admin" });
+  addUser("s1", { role: "super-admin" });
+  await expectCode(fns.grantCoins(asUser("s1", { role: "super-admin", data: grant({ targetUid: "a1" }) })), "failed-precondition");
 });
 
 test("createJob: input checks", async () => {

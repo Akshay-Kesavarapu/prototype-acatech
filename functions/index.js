@@ -14,8 +14,6 @@ setGlobalOptions({
   maxInstances: 5
 });
 
-const ALLOWED_ROLES = ["user", "admin", "super-admin"];
-
 // Updates the server-written profile record, if the person has one yet. A person who has
 // never signed in after sign-up has no record; syncMyAccount creates it with the right role.
 async function mirrorToProfile(db, writer, uid, fields) {
@@ -26,75 +24,98 @@ async function mirrorToProfile(db, writer, uid, fields) {
   }
 }
 
-/**
- * Assign a role (user, admin or super-admin) as a trusted Firebase custom claim.
- * Only a super-admin can call this. The caller's CURRENT account is checked, not just the
- * token, so a demoted or disabled super-admin loses this power at once.
- */
+// Owner decision (19 Dec 2026): people are never moved between roles. A normal user stays a
+// user; staff accounts are created as staff (createStaffAccount below). This function is kept
+// only so old copies of the website get a clear answer; delete it once the website no longer
+// calls it (see docs/DELETE-CHECKLIST.md).
 exports.setUserRole = onCall(async (request) => {
+  await requireStaff(request, ["super-admin"]);
+  throw new HttpsError(
+    "failed-precondition",
+    "Roles cannot be changed. Create a new admin or super-admin account instead."
+  );
+});
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Creates a NEW admin or super-admin account (super-admin only, checked against the live
+ * account). The email must not already have an account, so a user can never become staff.
+ * The new person then gets Firebase's "set your password" email (sent by the website) and
+ * verifies their email on first sign-in like everyone else.
+ * Creating a super-admin needs confirmSuperAdmin: true (the website asks in a pop-up first).
+ */
+exports.createStaffAccount = onCall(async (request) => {
   const actor = await requireStaff(request, ["super-admin"]);
 
-  const { uid, role } = request.data || {};
+  const email = typeof request.data?.email === "string"
+    ? request.data.email.trim().toLowerCase() : "";
+  const displayName = typeof request.data?.displayName === "string"
+    ? request.data.displayName.trim().replace(/\s+/g, " ").slice(0, 100) : "";
+  const role = request.data?.role;
 
-  if (typeof uid !== "string" || !uid.trim()) {
-    throw new HttpsError("invalid-argument", "A valid target user UID is required.");
+  if (!EMAIL_PATTERN.test(email) || email.length > 254) {
+    throw new HttpsError("invalid-argument", "Enter a valid email address.");
   }
-  if (!ALLOWED_ROLES.includes(role)) {
-    throw new HttpsError("invalid-argument", "Role must be user, admin, or super-admin.");
+  if (displayName.length < 2) {
+    throw new HttpsError("invalid-argument", "Enter the person's name (at least 2 characters).");
   }
-  if (uid === actor.uid) {
-    throw new HttpsError(
-      "failed-precondition",
-      "You cannot change your own role using this function."
-    );
+  if (role !== "admin" && role !== "super-admin") {
+    throw new HttpsError("invalid-argument", "Role must be admin or super-admin.");
+  }
+  if (role === "super-admin" && request.data?.confirmSuperAdmin !== true) {
+    throw new HttpsError("failed-precondition", "Creating a super-admin must be confirmed.");
   }
 
+  const auth = getAuth();
+  const db = getFirestore();
+
+  // Never convert an existing account.
   try {
-    const auth = getAuth();
-    const db = getFirestore();
-
-    const target = await auth.getUser(uid);
-    const previousRole = (target.customClaims && target.customClaims.role) || "user";
-
-    // Staff power needs a verified email and an enabled account.
-    if (role !== "user" && !target.emailVerified) {
-      throw new HttpsError(
-        "failed-precondition",
-        "This person has not verified their email yet, so they cannot be made staff."
-      );
-    }
-    if (role !== "user" && target.disabled) {
-      throw new HttpsError("failed-precondition", "This account is disabled.");
-    }
-
-    await auth.setCustomUserClaims(uid, { ...(target.customClaims || {}), role });
-    // The target must sign in again to receive the new role.
-    await auth.revokeRefreshTokens(uid);
-
-    const batch = db.batch();
-    await mirrorToProfile(db, batch, uid, { role });
-    await writeAudit(batch, {
-      actor,
-      action: "setUserRole",
-      targetType: "user",
-      targetId: uid,
-      detail: { from: previousRole, to: role }
-    });
-    await batch.commit();
-
-    return {
-      success: true,
-      uid,
-      role,
-      message: `Role assigned successfully: ${role}`
-    };
+    await auth.getUserByEmail(email);
+    throw new HttpsError(
+      "already-exists",
+      "This email already has a HireTrainers account. Use an email that has never been used here."
+    );
   } catch (error) {
     if (error instanceof HttpsError) throw error;
-
-    console.error("Role assignment failed:", error);
-    throw new HttpsError("internal", "Role assignment failed. Check the function logs.");
+    if (error?.code !== "auth/user-not-found") throw error;
   }
+
+  const created = await auth.createUser({ email, displayName, emailVerified: false, disabled: false });
+  try {
+    await auth.setCustomUserClaims(created.uid, { role });
+    const now = Date.now();
+    const batch = db.batch();
+    batch.set(db.collection("users").doc(created.uid), {
+      uid: created.uid,
+      email,
+      emailVerified: false,
+      displayName,
+      role,
+      status: "active",
+      createdBy: actor.uid,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+      createdAtMs: now
+    });
+    await writeAudit(batch, {
+      actor,
+      action: "createStaffAccount",
+      targetType: "user",
+      targetId: created.uid,
+      detail: { email, role }
+    });
+    await batch.commit();
+  } catch (error) {
+    // Do not leave a half-made account behind.
+    await auth.deleteUser(created.uid).catch(() => {});
+    throw error;
+  }
+
+  return { success: true, uid: created.uid, email, role };
 });
+
 
 /**
  * List real Firebase Authentication accounts. Super-admin only.

@@ -1,11 +1,13 @@
 const crypto = require("node:crypto");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { onObjectFinalized } = require("firebase-functions/v2/storage");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getStorage } = require("firebase-admin/storage");
 
 const {
+  STAFF_ROLES,
   requireVerified,
   assertNotStaff,
   loadActiveProfile,
@@ -27,6 +29,16 @@ const MESSAGE_MIN_GAP_MS = 1000; // one message per second per person
 const STORAGE_BUCKET =
   process.env.STORAGE_BUCKET || "hiretrainers-acatechnologies.firebasestorage.app";
 
+// Owner decision: every user has their own 10 MB drive (total of all their files).
+const DRIVE_QUOTA_BYTES = 10 * 1024 * 1024;
+
+// Bytes stored in one person's drive folder, counted from Storage itself (so nothing can
+// drift out of step, including uploads that skipped the website).
+async function driveBytesUsed(uid) {
+  const [files] = await getStorage().bucket(STORAGE_BUCKET).getFiles({ prefix: `drive/${uid}/` });
+  return files.reduce((sum, f) => sum + (Number(f.metadata?.size) || 0), 0);
+}
+
 const ALLOWED_RESUME_TYPES = {
   ".pdf": ["application/pdf"],
   ".jpg": ["image/jpeg"],
@@ -44,6 +56,12 @@ function walletRef(db, uid) {
 
 function ledgerRef(db, uid) {
   return walletRef(db, uid).collection("ledger");
+}
+
+// Staff (admin, super-admin) post for free and have no wallet (owner decision: "infinite
+// coins"). The role is read from the server-written profile and the token.
+function isStaffCaller(request, profile) {
+  return STAFF_ROLES.includes(request.auth.token.role) || STAFF_ROLES.includes(profile?.role);
 }
 
 function cleanString(value, max) {
@@ -194,7 +212,8 @@ exports.ensureMyWallet = onCall(async (request) => {
   const ref = walletRef(db, uid);
 
   const coins = await db.runTransaction(async (transaction) => {
-    await loadActiveProfile(uid, transaction);
+    const profile = await loadActiveProfile(uid, transaction);
+    if (isStaffCaller(request, profile)) return null; // staff: no wallet, unlimited posting
     const snapshot = await transaction.get(ref);
 
     if (snapshot.exists) {
@@ -204,7 +223,9 @@ exports.ensureMyWallet = onCall(async (request) => {
     return STARTING_COINS;
   });
 
-  return { success: true, coins };
+  return coins === null
+    ? { success: true, coins: null, unlimited: true }
+    : { success: true, coins };
 });
 
 // Returns the signed-in user's balance and recent ledger.
@@ -212,7 +233,10 @@ exports.getMyWallet = onCall(async (request) => {
   const uid = requireVerified(request);
   const db = getFirestore();
 
-  await loadActiveProfile(uid);
+  const profile = await loadActiveProfile(uid);
+  if (isStaffCaller(request, profile)) {
+    return { success: true, coins: null, unlimited: true, ledger: [] };
+  }
 
   const snapshot = await walletRef(db, uid).get();
   if (!snapshot.exists) {
@@ -341,6 +365,9 @@ exports.grantCoins = onCall(async (request) => {
     if ((profileSnap.data().status || "active") !== "active") {
       throw new HttpsError("failed-precondition", "Target account is disabled.");
     }
+    if (STAFF_ROLES.includes(profileSnap.data().role)) {
+      throw new HttpsError("failed-precondition", "Staff accounts do not use coins.");
+    }
 
     let balanceAfter;
     if (walletSnap.exists) {
@@ -428,25 +455,26 @@ exports.createJob = onCall(async (request) => {
   const groupRef = groupId ? db.collection("groups").doc(groupId) : null;
 
   const result = await db.runTransaction(async (transaction) => {
-    await loadActiveProfile(uid, transaction);
+    const profile = await loadActiveProfile(uid, transaction);
+    const staff = isStaffCaller(request, profile);
 
-    const walletSnapshot = await transaction.get(wallet);
+    const walletSnapshot = staff ? null : await transaction.get(wallet);
     const groupSnapshot = groupRef ? await transaction.get(groupRef) : null;
 
-    if (!walletSnapshot.exists) {
+    if (!staff && !walletSnapshot.exists) {
       throw new HttpsError("failed-precondition", "Wallet is not initialized. Please refresh.");
     }
     if (groupRef && !groupSnapshot.exists) {
       throw new HttpsError("not-found", "The selected group could not be found.");
     }
 
-    const balance = Number(walletSnapshot.data().coins || 0);
-    if (balance < JOB_POST_COST) {
+    const balance = staff ? null : Number(walletSnapshot.data().coins || 0);
+    if (!staff && balance < JOB_POST_COST) {
       throw new HttpsError("failed-precondition", "You need at least 1 coin to post a job.");
     }
 
     const now = Date.now();
-    const nextBalance = balance - JOB_POST_COST;
+    const nextBalance = staff ? null : balance - JOB_POST_COST;
 
     const newJob = {
       id: jobRef.id,
@@ -471,7 +499,9 @@ exports.createJob = onCall(async (request) => {
       removed: false
     };
 
-    transaction.update(wallet, { coins: nextBalance, updatedAt: FieldValue.serverTimestamp() });
+    if (!staff) {
+      transaction.update(wallet, { coins: nextBalance, updatedAt: FieldValue.serverTimestamp() });
+    }
     transaction.create(jobRef, newJob);
     // The groups list shows each group's latest post and post count without loading jobs.
     if (groupRef) {
@@ -482,13 +512,15 @@ exports.createJob = onCall(async (request) => {
         updatedAt: now
       });
     }
-    transaction.create(ledgerEntry, {
-      type: "spend",
-      amount: -JOB_POST_COST,
-      note: `Post: ${title}`,
-      jobId: jobRef.id,
-      createdAt: FieldValue.serverTimestamp()
-    });
+    if (!staff) {
+      transaction.create(ledgerEntry, {
+        type: "spend",
+        amount: -JOB_POST_COST,
+        note: `Post: ${title}`,
+        jobId: jobRef.id,
+        createdAt: FieldValue.serverTimestamp()
+      });
+    }
 
     return { job: newJob, coins: nextBalance };
   });
@@ -769,6 +801,17 @@ exports.saveDriveFileMetadata = onCall(async (request) => {
     throw new HttpsError("invalid-argument", "The uploaded file type does not match its name.");
   }
 
+  // 10 MB per person in total (this file included). Over the limit: remove the upload.
+  const usedBytes = await driveBytesUsed(uid);
+  if (usedBytes > DRIVE_QUOTA_BYTES) {
+    await file.delete().catch(() => {});
+    throw new HttpsError(
+      "resource-exhausted",
+      "Your drive is full (10 MB in total). Delete a file to make space.",
+      { reason: "DRIVE_FULL", usedBytes: usedBytes - actualSize, quotaBytes: DRIVE_QUOTA_BYTES }
+    );
+  }
+
   const db = getFirestore();
   const fileRef = db.collection("driveFiles").doc(uid).collection("files").doc(fileId);
 
@@ -790,7 +833,7 @@ exports.saveDriveFileMetadata = onCall(async (request) => {
     });
   });
 
-  return { success: true, fileId, storagePath };
+  return { success: true, fileId, storagePath, usedBytes, quotaBytes: DRIVE_QUOTA_BYTES };
 });
 
 // ── Applications ─────────────────────────────────────────────────────────────
@@ -1029,22 +1072,8 @@ exports.withdrawApplication = onCall(async (request) => {
       throw new HttpsError("failed-precondition", "This application can no longer be withdrawn.");
     }
 
-    const wasAccepted = application.status === "accepted";
-    const spotsFilled = Math.max(0, (Number(job.spotsFilled) || 0) - (wasAccepted ? 1 : 0));
-
-    const changes = { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now) };
-    transaction.update(applicationRef, changes);
-    if (wasAccepted) {
-      transaction.update(jobRef, { spotsFilled, updatedAt: now });
-    }
-    notify(transaction, db, job.posterId, {
-      type: "application_withdrawn",
-      title: "Application withdrawn",
-      message: `An applicant withdrew from ${job.title || "your job"}.` +
-        (wasAccepted ? " A spot is available again." : ""),
-      jobId,
-      applicationId: uid
-    });
+    const { changes, spotsFilled } =
+      applyWithdrawal(transaction, db, { jobRef, job, applicationRef, application, now });
 
     return {
       application: publicApplication(uid, { ...application, ...changes }),
@@ -1054,6 +1083,30 @@ exports.withdrawApplication = onCall(async (request) => {
 
   return { success: true, ...result };
 });
+
+// Withdraws one application inside a transaction (after all reads): frees an accepted spot,
+// starts the 5-day chat countdown and tells the poster. Shared by withdrawApplication and
+// deleteDriveFile.
+function applyWithdrawal(transaction, db, { jobRef, job, applicationRef, application, now, note }) {
+  const wasAccepted = application.status === "accepted";
+  const spotsFilled = Math.max(0, (Number(job.spotsFilled) || 0) - (wasAccepted ? 1 : 0));
+
+  const changes = { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now) };
+  transaction.update(applicationRef, changes);
+  if (wasAccepted) {
+    transaction.update(jobRef, { spotsFilled, updatedAt: now });
+  }
+  notify(transaction, db, job.posterId, {
+    type: "application_withdrawn",
+    title: "Application withdrawn",
+    message: `An applicant withdrew from ${job.title || "your job"}.` +
+      (note ? ` ${note}` : "") +
+      (wasAccepted ? " A spot is available again." : ""),
+    jobId: jobRef.id,
+    applicationId: applicationRef.id
+  });
+  return { changes, spotsFilled };
+}
 
 // The poster stops new applications. Chats with applicants still waiting become read-only;
 // chats with accepted applicants stay open (owner decision).
@@ -1351,4 +1404,100 @@ exports.getJobMessages = onCall(async (request) => {
       deleteAfter: Number(application.chatDeleteAfter) || null
     }
   };
+});
+
+// ── Drive: delete, usage, upload limit ───────────────────────────────────────
+
+// Deletes one of my resumes. If it is attached to applications that are still under review
+// or accepted, the first call answers FILE_IN_USE with those jobs; the website warns the
+// person, and if they confirm it calls again with withdrawApplications: true, which
+// withdraws those applications (posters are told) and then deletes the file (owner decision).
+exports.deleteDriveFile = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+  const fileId = cleanId(request.data?.fileId, "file");
+  const confirmWithdraw = request.data?.withdrawApplications === true;
+
+  const db = getFirestore();
+  const fileRef = db.collection("driveFiles").doc(uid).collection("files").doc(fileId);
+
+  const mine = await db.collectionGroup("applications").where("applicantId", "==", uid).limit(500).get();
+  const live = mine.docs.filter(doc => {
+    const data = doc.data();
+    return data.fileId === fileId && (data.status === "applied" || data.status === "accepted");
+  });
+
+  if (live.length && !confirmWithdraw) {
+    throw new HttpsError(
+      "failed-precondition",
+      "This resume is attached to applications that are still open.",
+      {
+        reason: "FILE_IN_USE",
+        applications: live.map(doc => ({
+          jobId: doc.data().jobId, jobTitle: doc.data().jobTitle || "", status: doc.data().status
+        }))
+      }
+    );
+  }
+
+  const now = Date.now();
+  const withdrawn = await db.runTransaction(async (transaction) => {
+    // All reads first.
+    const fileSnapshot = await transaction.get(fileRef);
+    const pairs = [];
+    for (const doc of live) {
+      const jobRef = db.collection("jobs").doc(doc.data().jobId);
+      const applicationSnapshot = await transaction.get(doc.ref);
+      const jobSnapshot = await transaction.get(jobRef);
+      pairs.push({ applicationSnapshot, jobSnapshot, jobRef });
+    }
+
+    if (!fileSnapshot.exists) {
+      throw new HttpsError("not-found", "This file is no longer in your drive.");
+    }
+
+    let count = 0;
+    for (const { applicationSnapshot, jobSnapshot, jobRef } of pairs) {
+      const application = applicationSnapshot.exists ? applicationSnapshot.data() : null;
+      if (!application || !jobSnapshot.exists) continue;
+      if (application.status !== "applied" && application.status !== "accepted") continue;
+      applyWithdrawal(transaction, db, {
+        jobRef, job: jobSnapshot.data(), applicationRef: applicationSnapshot.ref, application, now,
+        note: "They deleted the resume they applied with."
+      });
+      count += 1;
+    }
+    transaction.delete(fileRef);
+    return count;
+  });
+
+  const storagePath = `drive/${uid}/${fileId}`;
+  await getStorage().bucket(STORAGE_BUCKET).file(storagePath).delete().catch(() => {});
+
+  return { success: true, withdrawn, usedBytes: await driveBytesUsed(uid), quotaBytes: DRIVE_QUOTA_BYTES };
+});
+
+// How much of my 10 MB drive is used.
+exports.getDriveUsage = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+  return { success: true, usedBytes: await driveBytesUsed(uid), quotaBytes: DRIVE_QUOTA_BYTES };
+});
+
+// Backstop: runs on every upload to the bucket. Storage rules cannot add up a folder, so a
+// person could upload straight to Storage (skipping the website) past their 10 MB. Here the
+// folder is added up and a file that takes it over the limit is deleted again.
+exports.enforceDriveQuota = onObjectFinalized({ bucket: STORAGE_BUCKET }, async (event) => {
+  const name = event.data?.name || "";
+  const match = name.match(/^drive\/([^/]+)\/([^/]+)$/);
+  if (!match) return;
+  const [, uid, fileId] = match;
+
+  if ((await driveBytesUsed(uid)) <= DRIVE_QUOTA_BYTES) return;
+
+  await getStorage().bucket(STORAGE_BUCKET).file(name).delete().catch(() => {});
+  // If it was already registered, remove the record too so the drive list stays honest.
+  await getFirestore().collection("driveFiles").doc(uid).collection("files").doc(fileId)
+    .delete().catch(() => {});
+  console.warn(`Drive over 10 MB: deleted ${name}`);
 });
