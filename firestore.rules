@@ -85,14 +85,15 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // In-app notifications. Written by functions only. The owner may mark one read
-    // (only the "read" field, and only to true or false). No create, no delete.
+    // In-app notifications. Written by functions only (marking read too, so the unread
+    // count stays right). notifications/{uid} holds the unread count the bell shows.
+    match /notifications/{uid} {
+      allow read: if owner(uid);
+      allow write: if false;
+    }
     match /notifications/{uid}/items/{itemId} {
       allow read: if owner(uid);
-      allow update: if owner(uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
-        && request.resource.data.read is bool;
-      allow create, delete: if false;
+      allow write: if false;
     }
 
     // Actions waiting for KYC. Created and run by functions only.

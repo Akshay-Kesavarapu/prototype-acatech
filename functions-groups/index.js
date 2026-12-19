@@ -136,15 +136,52 @@ function cleanId(value, label) {
 }
 
 // Queues an in-app notification. Use inside a transaction, after every read.
+// notifications/{uid} holds the unread count the bell shows; its items are the notifications.
+// The newest 50 are kept (owner decision); getMyNotifications deletes older ones.
+const NOTIFICATIONS_KEPT = 50;
+
 function notify(transaction, db, userId, fields) {
+  const now = Date.now();
   const ref = db.collection("notifications").doc(userId).collection("items").doc();
   transaction.create(ref, {
     id: ref.id,
     userId,
     read: false,
-    createdAt: FieldValue.serverTimestamp(),
+    createdAt: now,
     ...fields
   });
+  transaction.set(db.collection("notifications").doc(userId),
+    { unread: FieldValue.increment(1), latestAt: now }, { merge: true });
+}
+
+// Chat messages give ONE notification per conversation (owner decision): "3 new messages".
+// Reads the existing one, so call it before the transaction writes anything.
+async function prepareChatNotification(transaction, db, recipientId, jobId, applicantId) {
+  const ref = db.collection("notifications").doc(recipientId)
+    .collection("items").doc(`chat_${jobId}_${applicantId}`);
+  const snapshot = await transaction.get(ref);
+  return { ref, existing: snapshot.exists ? snapshot.data() : null };
+}
+
+function writeChatNotification(transaction, db, recipientId, prepared, fields) {
+  const now = Date.now();
+  const wasUnread = prepared.existing && prepared.existing.read === false;
+  const count = wasUnread ? (Number(prepared.existing.count) || 1) + 1 : 1;
+  transaction.set(prepared.ref, {
+    id: prepared.ref.id,
+    userId: recipientId,
+    type: "chat_message",
+    read: false,
+    count,
+    createdAt: now,
+    ...fields(count)
+  });
+  if (!wasUnread) {
+    transaction.set(db.collection("notifications").doc(recipientId),
+      { unread: FieldValue.increment(1), latestAt: now }, { merge: true });
+  } else {
+    transaction.set(db.collection("notifications").doc(recipientId), { latestAt: now }, { merge: true });
+  }
 }
 
 // Whether the poster and applicant can still write to each other (owner decision):
@@ -652,6 +689,11 @@ exports.grantCoins = onCall(async (request) => {
       grantedBy: actor.uid,
       balanceAfter,
       createdAt: FieldValue.serverTimestamp()
+    });
+    notify(transaction, db, targetUid, {
+      type: "coins_granted",
+      title: "Coins received",
+      message: `You received ${amount} coin${amount === 1 ? "" : "s"}. Reason: ${reason}`
     });
     await writeAudit(transaction, {
       actor,
@@ -1718,6 +1760,9 @@ exports.sendJobMessage = onCall(async (request) => {
       throw new HttpsError("resource-exhausted", "You are sending messages too fast.");
     }
 
+    const recipientId = senderRole === "applicant" ? job.posterId : applicantId;
+    const chatNote = await prepareChatNotification(transaction, db, recipientId, jobId, applicantId);
+
     const messageRef = threadRef.collection("messages").doc();
     const newMessage = { id: messageRef.id, senderId: uid, text, sentAt: now };
 
@@ -1730,6 +1775,16 @@ exports.sendJobMessage = onCall(async (request) => {
       lastSenderId: uid,
       [lastSentKey]: now
     }, { merge: true });
+
+    const jobTitle = job.title || application.jobTitle || "a job";
+    writeChatNotification(transaction, db, recipientId, chatNote, count => ({
+      title: "New messages",
+      message: senderRole === "applicant"
+        ? `${application.applicantName || "An applicant"}: ${count} new message${count === 1 ? "" : "s"} about ${jobTitle}`
+        : `${count} new message${count === 1 ? "" : "s"} from the poster of ${jobTitle}`,
+      jobId,
+      applicantId
+    }));
 
     return newMessage;
   });
@@ -1752,6 +1807,17 @@ exports.getJobMessages = onCall(async (request) => {
     { get: ref => ref.get() }, db, uid, jobId, applicantId
   );
   const state = chatState(job, application);
+
+  // Opening the chat clears its "new messages" notification for the reader.
+  const noteRef = db.collection("notifications").doc(uid).collection("items").doc(`chat_${jobId}_${applicantId}`);
+  await db.runTransaction(async (transaction) => {
+    const note = await transaction.get(noteRef);
+    if (note.exists && note.data().read === false) {
+      transaction.update(noteRef, { read: true });
+      transaction.set(db.collection("notifications").doc(uid),
+        { unread: FieldValue.increment(-1) }, { merge: true });
+    }
+  });
 
   let messages = [];
   if (state.reason !== "deleted") {
@@ -1869,4 +1935,76 @@ exports.enforceDriveQuota = onObjectFinalized({ bucket: STORAGE_BUCKET }, async 
   await getFirestore().collection("driveFiles").doc(uid).collection("files").doc(fileId)
     .delete().catch(() => {});
   console.warn(`Drive over 10 MB: deleted ${name}`);
+});
+
+// ── Notifications ────────────────────────────────────────────────────────────
+
+const publicNotification = (id, data) => ({
+  id,
+  type: data.type || "",
+  title: data.title || "",
+  message: data.message || "",
+  read: data.read === true,
+  count: Number(data.count) || 0,
+  createdAt: typeof data.createdAt === "number" ? data.createdAt
+    : (data.createdAt && typeof data.createdAt.toMillis === "function" ? data.createdAt.toMillis() : 0),
+  jobId: data.jobId || null,
+  applicantId: data.applicantId || null
+});
+
+// The bell: the newest 50 notifications (owner decision). Older ones are deleted here, and
+// the unread count is corrected from what is kept.
+exports.getMyNotifications = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+  const db = getFirestore();
+  const items = db.collection("notifications").doc(uid).collection("items");
+
+  const snapshot = await items.orderBy("createdAt", "desc").limit(NOTIFICATIONS_KEPT + 100).get();
+  const kept = snapshot.docs.slice(0, NOTIFICATIONS_KEPT);
+  const old = snapshot.docs.slice(NOTIFICATIONS_KEPT);
+
+  const unread = kept.filter(doc => doc.data().read !== true).length;
+  const batch = db.batch();
+  old.forEach(doc => batch.delete(doc.ref));
+  batch.set(db.collection("notifications").doc(uid), { unread }, { merge: true });
+  await batch.commit();
+
+  return {
+    success: true,
+    unread,
+    notifications: kept.map(doc => publicNotification(doc.id, doc.data()))
+  };
+});
+
+// Marks notifications read: { ids: [...] } or { all: true }.
+exports.markNotificationsRead = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+  const db = getFirestore();
+  const items = db.collection("notifications").doc(uid).collection("items");
+
+  let docs;
+  if (request.data?.all === true) {
+    docs = (await items.where("read", "==", false).limit(NOTIFICATIONS_KEPT + 100).get()).docs;
+  } else {
+    const ids = Array.isArray(request.data?.ids) ? request.data.ids.slice(0, NOTIFICATIONS_KEPT) : [];
+    if (!ids.length) throw new HttpsError("invalid-argument", "Say which notifications to mark read.");
+    const refs = ids.map(id => items.doc(cleanId(id, "notification")));
+    docs = (await Promise.all(refs.map(ref => ref.get())))
+      .filter(doc => doc.exists && doc.data().read !== true);
+  }
+
+  const batch = db.batch();
+  docs.forEach(doc => batch.update(doc.ref, { read: true }));
+  batch.set(db.collection("notifications").doc(uid),
+    { unread: FieldValue.increment(-docs.length) }, { merge: true });
+  await batch.commit();
+
+  // Never let the count go below zero.
+  const counter = await db.collection("notifications").doc(uid).get();
+  if (Number(counter.data()?.unread) < 0) {
+    await counter.ref.set({ unread: 0 }, { merge: true });
+  }
+  return { success: true, marked: docs.length };
 });

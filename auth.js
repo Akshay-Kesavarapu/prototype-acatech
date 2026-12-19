@@ -1333,6 +1333,7 @@ async function doSignOut() {
   // Forget cached lists and close any open chat connection.
   if (typeof clearListCache === 'function') clearListCache();
   if (typeof stopChatLive === 'function') stopChatLive();
+  if (typeof stopNotificationWatch === 'function') stopNotificationWatch();
   firebaseGoogleUser = null;
   selectedTrainingId = null;
   resetSignupState();

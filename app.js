@@ -775,8 +775,10 @@ function fakeDelay(ms) {
   return new Promise(r => setTimeout(r, ms));
 }
 
+// A phone or computer clock a little behind the server's would show "-1m": treat the
+// future as now.
 function timeAgo(ts) {
-  const d = Date.now() - ts;
+  const d = Math.max(0, Date.now() - ts);
   const m = Math.floor(d / 60000);
   if (m < 1)  return 'just now';
   if (m < 60) return m + 'm ago';
@@ -790,8 +792,9 @@ function timeAgo(ts) {
 }
 
 function timeAgoShort(ts) {
-  const d = Date.now() - ts;
+  const d = Math.max(0, Date.now() - ts);
   const m = Math.floor(d / 60000);
+  if (m < 1) return 'now';
   if (m < 60) return m + 'm';
   const h = Math.floor(m / 60);
   if (h < 24) return h + 'h';
@@ -1325,7 +1328,8 @@ function renderUserApp(app) {
   const user = me();
   if (!user) { renderAuth(app); return; }
 
-  const unreadCount = (STATE.notifications || []).filter(n => n.userId === user.id && !n.read).length;
+  startNotificationWatch();
+  const unreadCount = notifState.unread;
   const unreadMsgCount = (STATE.applications || [])
     .filter(a => {
       const job = (STATE.jobs || []).find(j => j.id === a.jobId);
@@ -1353,7 +1357,7 @@ function renderUserApp(app) {
       <!-- Notifications Bell -->
       <button class="topbar-btn" id="topbar-bell-btn" aria-label="Notifications">
         ${ICONS.bell}
-        ${unreadCount > 0 ? `<span class="topbar-badge">${unreadCount}</span>` : ''}
+        <span class="topbar-badge" id="topbar-bell-badge" ${unreadCount > 0 ? '' : 'hidden'}>${unreadCount > 99 ? '99+' : unreadCount}</span>
       </button>
 
       <!-- Theme Toggle -->
@@ -1648,53 +1652,206 @@ function renderSuperAdminView() {
 // ═══════════════════════════════════════════════════════════════════════════════
 let slideoverOpen = false;
 
-function toggleNotificationsSlideover() {
-  slideoverOpen = !slideoverOpen;
-  const mount = document.getElementById('notifications-slideover-mount');
-  if (!mount) return;
+// ── Notifications bell (owner decision) ──────────────────────────────────────
+// The red count follows notifications/{uid} live; if the live connection is blocked (ad
+// blockers) it is refreshed every minute instead. The list is loaded when the bell opens.
+const notifState = { unread: 0, items: [], watching: false, stop: null, pollTimer: null, forUid: null };
 
-  if (!slideoverOpen) {
-    mount.innerHTML = '';
+function updateBellBadge() {
+  const badge = document.getElementById('topbar-bell-badge');
+  if (!badge) return;
+  badge.hidden = notifState.unread <= 0;
+  badge.textContent = notifState.unread > 99 ? '99+' : String(notifState.unread);
+}
+
+function startNotificationWatch() {
+  const user = me();
+  if (!user || !window.API || typeof API.watchNotificationCount !== 'function') return;
+  if (notifState.watching && notifState.forUid === user.id) return;
+  stopNotificationWatch();
+  notifState.watching = true;
+  notifState.forUid = user.id;
+  const poll = () => {
+    if (notifState.pollTimer) return;
+    const refresh = async () => {
+      const res = await API.getNotifications();
+      if (res.ok) { notifState.unread = res.unread; notifState.items = res.notifications; updateBellBadge(); }
+    };
+    refresh();
+    notifState.pollTimer = setInterval(refresh, 60000);
+  };
+  API.watchNotificationCount(
+    count => { notifState.unread = count; updateBellBadge(); },
+    () => poll()
+  ).then(stop => { notifState.stop = stop; }).catch(() => poll());
+}
+
+function stopNotificationWatch() {
+  if (notifState.stop) { try { notifState.stop(); } catch (e) { /* already stopped */ } }
+  if (notifState.pollTimer) clearInterval(notifState.pollTimer);
+  notifState.stop = null;
+  notifState.pollTimer = null;
+  notifState.watching = false;
+  notifState.forUid = null;
+  notifState.unread = 0;
+  notifState.items = [];
+}
+
+// A small round icon per kind of notification.
+function notifKind(type) {
+  if (type === 'chat_message') return 'chat';
+  if (type === 'coins_granted') return 'coins';
+  if (type === 'application_accepted') return 'good';
+  if (type === 'application_rejected' || type === 'job_removed' || type === 'application_withdrawn') return 'bad';
+  return 'job';
+}
+function notifIcon(type) {
+  const kind = notifKind(type);
+  if (kind === 'chat') return ICONS.message;
+  if (kind === 'coins') return ICONS.coin;
+  if (kind === 'good') return ICONS.check;
+  if (kind === 'bad') return ICONS.x;
+  return ICONS.briefcase || ICONS.bell;
+}
+
+function drawNotificationList(mount) {
+  const body = mount.querySelector('.slideover-body');
+  if (!body) return;
+  const items = notifState.items;
+  body.innerHTML = items.length === 0
+    ? '<div class="text-sm text-muted" style="padding:24px 20px;text-align:center">No notifications yet.</div>'
+    : items.map(n => `
+      <div class="notif-item ${!n.read ? 'unread' : ''}" data-nid="${escHtml(n.id)}" role="button" tabindex="0">
+        <div class="notif-icon notif-icon-${notifKind(n.type)}">${notifIcon(n.type)}</div>
+        <div class="notif-main">
+          <div class="notif-title">${escHtml(n.title || 'Notification')}</div>
+          <div class="notif-text">${escHtml(n.message || '')}</div>
+          <div class="notif-time">${n.createdAt ? timeAgo(n.createdAt) : ''}</div>
+        </div>
+        ${!n.read ? '<span class="notif-dot" aria-label="Unread"></span>' : ''}
+      </div>`).join('');
+  const markAll = mount.querySelector('#notif-mark-all');
+  if (markAll) markAll.hidden = !items.some(n => !n.read);
+
+  body.querySelectorAll('.notif-item').forEach(el => {
+    el.addEventListener('click', () => openNotification(el.dataset.nid));
+  });
+}
+
+async function toggleNotificationsSlideover() {
+  const mount = document.getElementById('notifications-slideover-mount');
+  if (!mount) { slideoverOpen = false; return; }
+
+  // Closing plays the panel's closing animation, then removes it.
+  if (slideoverOpen) {
+    slideoverOpen = false;
+    document.removeEventListener('keydown', closeNotificationsOnEscape);
+    const panel = mount.querySelector('.slideover');
+    const backdrop = mount.querySelector('.slideover-backdrop');
+    if (!panel || window.matchMedia('(prefers-reduced-motion: reduce)').matches) { mount.innerHTML = ''; return; }
+    panel.classList.add('closing');
+    backdrop?.classList.add('closing');
+    const done = () => { if (!slideoverOpen) mount.innerHTML = ''; };
+    panel.addEventListener('animationend', done, { once: true });
+    setTimeout(done, 260);
     return;
   }
+  slideoverOpen = true;
 
-  const user = me();
-  const notifs = (STATE.notifications || [])
-    .filter(n => n.userId === user.id)
-    .sort((a, b) => b.createdAt - a.createdAt);
+  // On computers the panel drops down under the bell; on phones it is a full screen.
+  const bell = document.getElementById('topbar-bell-btn');
+  const rect = bell ? bell.getBoundingClientRect() : null;
+  const anchor = rect
+    ? `--notif-top:${Math.round(rect.bottom + 8)}px;--notif-right:${Math.max(8, Math.round(window.innerWidth - rect.right))}px;`
+    : '';
 
   mount.innerHTML = `
   <div class="slideover-backdrop" id="slideover-backdrop"></div>
-  <div class="slideover" role="dialog" aria-modal="true" aria-label="Notifications">
+  <div class="slideover" role="dialog" aria-modal="true" aria-label="Notifications" style="${anchor}">
     <div class="slideover-header">
-      <span class="slideover-title">Notifications</span>
-      <button class="btn-icon" id="close-slideover-btn" aria-label="Close notifications">${ICONS.x}</button>
+      <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+        <button class="btn-icon notif-back-btn" id="notif-back-btn" aria-label="Close notifications">${ICONS.back}</button>
+        <span class="slideover-title">Notifications</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button class="notif-mark-all" id="notif-mark-all" hidden>Mark all as read</button>
+        <button class="btn-icon notif-close-btn" id="close-slideover-btn" aria-label="Close notifications">${ICONS.x}</button>
+      </div>
     </div>
     <div class="slideover-body">
-      ${notifs.length === 0
-        ? '<div class="text-sm text-muted" style="padding:24px 20px;text-align:center">No notifications yet.</div>'
-        : notifs.map(n => `
-        <div class="notif-item ${!n.read ? 'unread' : ''}" data-nid="${n.id}">
-          <div class="notif-text">${escHtml(n.text)}</div>
-          <div class="notif-time">${timeAgo(n.createdAt)}</div>
-        </div>`).join('')}
+      ${notifState.items.length ? '' : '<div class="text-sm text-muted" style="padding:24px 20px;text-align:center">Loading…</div>'}
     </div>
   </div>`;
+  if (notifState.items.length) drawNotificationList(mount);
 
   document.getElementById('slideover-backdrop')?.addEventListener('click', () => toggleNotificationsSlideover());
   document.getElementById('close-slideover-btn')?.addEventListener('click', () => toggleNotificationsSlideover());
-
-  mount.querySelectorAll('.notif-item').forEach(el => {
-    el.addEventListener('click', () => {
-      const nid = el.dataset.nid;
-      const target = (STATE.notifications || []).find(n => n.id === nid);
-      if (target) {
-        target.read = true;
-        saveState();
-        el.classList.remove('unread');
-      }
-    });
+  document.getElementById('notif-back-btn')?.addEventListener('click', () => toggleNotificationsSlideover());
+  document.addEventListener('keydown', closeNotificationsOnEscape);
+  document.getElementById('notif-mark-all')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    const res = await API.markNotificationsRead('all');
+    if (!res.ok) { toast(res.error, 'error'); e.currentTarget.disabled = false; return; }
+    notifState.items.forEach(n => { n.read = true; });
+    notifState.unread = 0;
+    updateBellBadge();
+    drawNotificationList(mount);
   });
+
+  const res = await API.getNotifications();
+  if (!slideoverOpen || !mount.isConnected) return;
+  if (!res.ok) {
+    const body = mount.querySelector('.slideover-body');
+    if (body && !notifState.items.length) body.innerHTML = `<div class="text-sm text-muted" style="padding:24px 20px;text-align:center">${escHtml(res.error)}</div>`;
+    return;
+  }
+  notifState.items = res.notifications;
+  notifState.unread = res.unread;
+  updateBellBadge();
+  drawNotificationList(mount);
+}
+
+function closeNotificationsOnEscape(e) {
+  if (e.key === 'Escape' && slideoverOpen) toggleNotificationsSlideover();
+}
+
+// Tapping a notification marks it read and opens the screen it is about.
+async function openNotification(nid) {
+  const n = notifState.items.find(item => item.id === nid);
+  if (!n) return;
+  const user = me();
+  if (!n.read) {
+    n.read = true;
+    notifState.unread = Math.max(0, notifState.unread - 1);
+    updateBellBadge();
+    API.markNotificationsRead([n.id]);
+  }
+  if (slideoverOpen) toggleNotificationsSlideover();
+
+  // Applications and decisions change often: load the current ones first.
+  if (n.jobId && n.type !== 'coins_granted') {
+    const applications = await API.getApplications();
+    if (Array.isArray(applications)) STATE.applications = applications;
+  }
+
+  const myJob = n.jobId && (STATE.jobs || []).some(j => j.id === n.jobId && j.posterId === user.id);
+  if (n.type === 'coins_granted') {
+    if (!isStaff(user)) showWalletSheet();
+    return;
+  }
+  if (n.type === 'chat_message' && n.jobId && n.applicantId) {
+    chatContext = { jobId: n.jobId, applicationId: `${n.jobId}_${n.applicantId}` };
+    currentView = 'chat';
+  } else if (n.type === 'application' || n.type === 'application_withdrawn' || (n.type === 'job_removed' && myJob)) {
+    currentView = 'postings';
+    selectedPostingId = n.type === 'job_removed' ? null : n.jobId;
+  } else if (n.jobId) {
+    currentView = 'applications';
+    selectedAppId = `${n.jobId}_${user.id}`;
+  } else {
+    return;
+  }
+  render();
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2027,7 +2184,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       ${groupAvatarHtml(group, 32)}
       <div style="min-width:0;text-align:left;">
         <div style="font-size:15px;font-weight:700;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);">${escHtml(group.name)}</div>
-        <div class="text-xs text-muted" style="line-height:1.2;">${Number(group.memberCount) || 0} members · tap for group info</div>
+        <div class="text-xs text-muted" style="line-height:1.2;">${Number(group.memberCount) || 0} member${Number(group.memberCount) === 1 ? '' : 's'} · tap for group info</div>
       </div>
       </button>
     </div>
@@ -2053,16 +2210,14 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
           <input class="input" type="text" id="composer-title" placeholder="Job title (e.g. React Native Trainer)">
           <span class="composer-required" aria-hidden="true" title="Required">*</span>
         </div>
+        <button class="btn-round btn-round-ghost" id="composer-repost-btn" aria-label="Repost one of your jobs" title="Repost one of your jobs">${ICONS.repost}</button>
       </div>
       <div id="composer-attach-chip"></div>
       <div class="composer-row">
         <button class="composer-attach-btn" id="composer-attach-btn" type="button" aria-label="Attach a file" title="Attach a file (PDF, image, XLSX, DOC; up to 5 MB)">${ICONS.paperclip}</button>
         <input type="file" id="composer-attach-input" accept="${JOB_ATTACH_ACCEPT}" hidden>
         <textarea class="input auto-grow" id="composer-template" rows="1" placeholder="Type your job requirements"></textarea>
-        <div class="composer-actions">
-          <button class="btn-round btn-round-ghost" id="composer-repost-btn" aria-label="Repost one of your jobs" title="Repost one of your jobs">${ICONS.repost}</button>
-          <button class="btn-round" id="composer-send-btn" aria-label="Send job posting">${ICONS.send}</button>
-        </div>
+        <button class="btn-round" id="composer-send-btn" aria-label="Send job posting">${ICONS.send}</button>
       </div>
       <div class="composer-footer">
         <a href="#" id="composer-form-link" class="link-utility">Use the form instead</a>

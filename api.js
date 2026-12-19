@@ -1336,6 +1336,40 @@
       );
     },
 
+    // ── Notifications (the bell) ──
+    // The newest 50 notifications and the unread count.
+    async getNotifications() {
+      try {
+        const data = await callServer('getMyNotifications');
+        return { ok: true, unread: Number(data.unread) || 0, notifications: data.notifications || [] };
+      } catch (error) {
+        console.error('Loading notifications failed:', error);
+        return { ok: false, error: error?.message || 'Could not load notifications.' };
+      }
+    },
+
+    // ids: list of notification IDs, or 'all'.
+    async markNotificationsRead(ids) {
+      try {
+        await callServer('markNotificationsRead', ids === 'all' ? { all: true } : { ids });
+        return { ok: true };
+      } catch (error) {
+        console.error('Marking notifications read failed:', error);
+        return { ok: false, error: error?.message || 'Could not update notifications.' };
+      }
+    },
+
+    // Live unread count (one small document). Returns a stop function.
+    async watchNotificationCount(onCount, onError) {
+      const { db, doc, onSnapshot } = await getFirebaseDataModules();
+      if (!currentUserId) throw new Error('Not signed in.');
+      return onSnapshot(
+        doc(db, 'notifications', currentUserId),
+        snapshot => onCount(Math.max(0, Number(snapshot.data()?.unread) || 0)),
+        error => onError && onError(error)
+      );
+    },
+
     // A link to the resume sent with an application (poster or the applicant only).
     async getResumeLink(jobId, applicantId) {
       try {

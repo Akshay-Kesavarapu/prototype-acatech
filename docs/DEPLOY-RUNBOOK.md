@@ -145,7 +145,7 @@ firebase deploy --only "functions:groups:createJob,functions:groups:repostJob,fu
 If Fix 7 is not deployed yet, also add `functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:getGroupJobs` to the list. Push the website (`?v=20261219_4`).
 
 Owner decisions:
-- Repost: free, once every 2 hours, from the Repost button just above the group's send button (picks one of your jobs in that group). The job appears again as a new message at the bottom; earlier messages stay. Not offered under Jobs > Posted. Removing the job removes every one of its messages.
+- Repost: free, once every 2 hours, from the Repost button beside the job title in the group (picks one of your jobs in that group). The job appears again as a new message at the bottom; earlier messages stay. Not offered under Jobs > Posted. Removing the job removes every one of its messages.
 - Attachment: one PDF, JPG, PNG, XLSX, DOC or DOCX per post, at most 5 MB, not counted in the 10 MB drive. Anyone who can see the post can open it. Deleted as soon as the job is removed.
 - Group info: tap the group name to see icon, description, members, posts and created date. Staff set description (500 characters) and icon (JPG/PNG, 1 MB) when creating a group or later with "Edit info".
 - Invite links to WhatsApp, Telegram, Discord, Signal and similar groups are refused in job posts, group descriptions and job chat. Ordinary links are allowed.
@@ -160,3 +160,26 @@ Notes:
 - Attachments are not scanned, so a link inside a PDF can't be blocked.
 - The blue tick shows for the signed-in person only. Showing it next to other people's names needs the server to send each poster's KYC status, which comes with the KYC feature itself.
 - An expanded "Read more" in job chat collapses again when a new message arrives.
+
+## Fix 9: notifications bell (19 Dec 2026)
+Changed functions, all in the `groups` codebase:
+- New: `getMyNotifications`, `markNotificationsRead`.
+- Changed: every function that writes a notification now also keeps the unread count (`createJobApplication`, `decideApplication`, `withdrawApplication`, `removeJob`, `deleteDriveFile`, `grantCoins`); `sendJobMessage` notifies the other person (one notice per chat); `getJobMessages` clears that notice when the chat is opened.
+
+Firestore rules changed: `notifications/{uid}` (the unread count) can be read by its owner; nobody writes notifications from the app any more (marking read goes through a function).
+
+```powershell
+firebase deploy --only firestore:rules
+```
+```powershell
+firebase deploy --only "functions:groups:getMyNotifications,functions:groups:markNotificationsRead,functions:groups:createJobApplication,functions:groups:decideApplication,functions:groups:withdrawApplication,functions:groups:removeJob,functions:groups:deleteDriveFile,functions:groups:grantCoins,functions:groups:sendJobMessage,functions:groups:getJobMessages"
+```
+Push the website (`?v=20261219_5`; this version also moves the Repost button beside the job title and fixes the "-1m" time).
+
+Owner decisions:
+- The bell shows: new application, accepted or rejected, withdrawn, job removed, new chat messages (one notice per conversation, cleared when the chat is opened) and coins granted.
+- The newest 50 per person are kept. Tapping one opens its screen and marks it read; "Mark all as read"; red unread count on the bell.
+
+Notes:
+- Notifications written before this fix stored their time differently; they may sort below new ones. Test data only.
+- The red count updates live; if an ad blocker stops the live connection it refreshes every minute.
