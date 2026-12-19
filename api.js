@@ -246,7 +246,11 @@
     async getMyLearning() {
       try {
         const data = await callServer('getMyLearning');
-        return (data.items || []).map(item => ({ ...toUiTraining(item.training), enrollmentStatus: item.status }));
+        return {
+          items: (data.items || []).map(item => ({ ...toUiTraining(item.training), enrollmentStatus: item.status })),
+          // Trainings already deleted by the daily clean-up: title and dates only.
+          completed: Array.isArray(data.completed) ? data.completed : []
+        };
       } catch (error) {
         console.error('Loading My Learning failed:', error);
         return null;

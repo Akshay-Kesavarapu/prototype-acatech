@@ -5329,3 +5329,9 @@ textarea.auto-grow {
 
 /* A field filled in from the account that staff cannot change (trainer name on approval) */
 .training-form .input[readonly] { background: var(--surface-2, rgba(127,127,127,.08)); color: var(--muted); cursor: not-allowed; }
+
+/* My Learning: a training already deleted by the daily clean-up (title and dates only) */
+.learning-history-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 14px 16px; margin-bottom: 12px; }
+.learning-history-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.learning-history-title { font-weight: 700; color: var(--text); font-size: 15px; }
+.learning-history-line { font-size: 13px; color: var(--muted); margin-top: 4px; }

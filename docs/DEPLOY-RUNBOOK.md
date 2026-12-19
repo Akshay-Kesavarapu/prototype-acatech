@@ -235,3 +235,31 @@ Owner decisions:
 Notes for the scheduled clean-up (not built yet):
 - Remove jobs after 60 quiet days; delete read-only chats 5 days later except those with `openReports` above 0; delete trainings 2 days after `endAt`.
 - Trainings and enrolments made before this fix existed only on the device that made them; they are not on the server.
+
+## Fix 12: daily clean-up (19 Dec 2026)
+New function in the `groups` codebase: `dailyCleanup`, a scheduled function that runs every day at 03:00 India time. Changed: `removeJob` and `resolveReport` (applicant notices, shared removal code), `getMyLearning` (Completed records).
+
+Index change: the clean-up finds chats due for deletion across all jobs, which needs a single-field override for `applications.chatDeleteAfter`. Deploy the index first and wait until it shows as Enabled.
+
+```powershell
+firebase deploy --only firestore:indexes
+```
+```powershell
+firebase deploy --only "functions:groups:dailyCleanup,functions:groups:removeJob,functions:groups:resolveReport,functions:groups:getMyLearning"
+```
+The first deploy of a scheduled function may ask to turn on the Cloud Scheduler API; answer yes. (Cloud Scheduler gives 3 jobs a month free per billing account; this is one.) Push the website (`?v=20261219_9`).
+
+To check it: Google Cloud console → Cloud Scheduler shows the job `firebase-schedule-dailyCleanup-asia-south1`; "Force run" runs it now. Each run writes one `dailyCleanup` entry in the audit log with the counts, and the function logs show "Daily clean-up finished".
+
+Owner decisions:
+- Day 57 without activity: the poster gets a bell notice "Your job will be removed in 3 days. Repost it to keep it." Day 60 (and at least 3 days after that notice): the job is removed; the poster and applicants are told. Jobs that are already older than 60 days get the warning first, then go 3 days later.
+- When any job is removed (poster, staff or clean-up), applicants still connected to it (waiting or accepted) are told that the job and its chat will be deleted in 5 days. Rejected and withdrawn people are not told: their chat already became read-only when they were rejected or withdrew, with its own 5-day countdown.
+- Read-only chats are deleted 5 days after they became read-only, unless a report on them is open. Chats closed by a block have no countdown.
+- Removed jobs, with all their applications and chats, are deleted 5 days after removal, unless a report about the job or one of its chats is open.
+- Trainings are deleted 2 days after the last session. People who joined keep the title, trainer and dates in My Learning under "Completed".
+- Job attachments that no live job uses (uploaded but never posted) are deleted after one day.
+- Runs at 03:00 India time.
+
+Notes:
+- Each step handles at most 200 items a run; anything left over goes the next day. One step failing does not stop the others (the audit entry lists failed steps).
+- A training that has payment records (step 2) is never deleted by the clean-up. Payment records must be kept for accounts and tax; decide with step 2 how long and where.

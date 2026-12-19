@@ -291,14 +291,7 @@ async function runSyncStateFromApi() {
     }
 
 
-    // Sync enrollments
-    const myL = await API.getMyLearning(user.id);
-    if (!STATE.enrollments) STATE.enrollments = {};
-    for (const item of myL) {
-      if (item.enrollment) {
-        STATE.enrollments[`${item.id}_${user.id}`] = item.enrollment;
-      }
-    }
+    // Enrolments are loaded by loadMyLearning() below.
   }
 
       // Sync private Resume Drive from Firebase
@@ -1826,7 +1819,7 @@ async function openNotification(nid) {
   if (n.type === 'chat_message' && n.jobId && n.applicantId) {
     chatContext = { jobId: n.jobId, applicationId: `${n.jobId}_${n.applicantId}` };
     currentView = 'chat';
-  } else if (n.type === 'application' || n.type === 'application_withdrawn' || (n.type === 'job_removed' && myJob)) {
+  } else if (n.type === 'application' || n.type === 'application_withdrawn' || n.type === 'job_quiet_warning' || (n.type === 'job_removed' && myJob)) {
     currentView = 'postings';
     selectedPostingId = n.type === 'job_removed' ? null : n.jobId;
   } else if (n.jobId) {
@@ -6600,8 +6593,10 @@ function youTubeId(url) {
 async function loadMyLearning() {
   const user = me();
   if (!user || isStaff(user) || !window.API) return;
-  const items = await API.getMyLearning();
-  if (!Array.isArray(items)) return;
+  const result = await API.getMyLearning();
+  if (!result || !Array.isArray(result.items)) return;
+  const items = result.items;
+  STATE.learningHistory = result.completed || [];
   STATE.enrollments = STATE.enrollments || {};
   STATE.privateLinks = STATE.privateLinks || {};
   STATE.trainings = STATE.trainings || [];
@@ -6815,6 +6810,12 @@ function renderMyLearningView(main) {
     }
   });
 
+  // Trainings the daily clean-up already deleted (2 days after the last session): only the
+  // title and dates are kept, shown under "Completed" (owner decision).
+  const history = learningFilter === 'completed'
+    ? (STATE.learningHistory || []).filter(h => !displayed.some(t => t.id === h.trainingId))
+    : [];
+
   main.innerHTML = `
     <div class="mylearning-container">
       <div class="mylearning-header">
@@ -6831,7 +6832,7 @@ function renderMyLearningView(main) {
       </div>
 
       <div id="mylearning-list-mount">
-        ${displayed.length === 0 ? `
+        ${displayed.length === 0 && history.length === 0 ? `
           <div style="text-align:center; padding:60px 20px; background:var(--surface); border:1px solid var(--border); border-radius:16px;">
             <div style="font-size:36px; margin-bottom:12px;">📚</div>
             <div style="font-size:16px; font-weight:700; color:var(--text); margin-bottom:6px;">You have not enrolled in anything yet</div>
@@ -6840,7 +6841,7 @@ function renderMyLearningView(main) {
             </div>
             <button class="btn btn-primary btn-sm" id="btn-browse-trainings-empty">Browse Trainings</button>
           </div>
-        ` : displayed.map(t => renderMyLearningCardHTML(t, user)).join('')}
+        ` : displayed.map(t => renderMyLearningCardHTML(t, user)).join('') + history.map(learningHistoryCardHtml).join('')}
       </div>
     </div>
   `;
@@ -6874,6 +6875,20 @@ function renderMyLearningView(main) {
       }
     });
   });
+}
+
+function learningHistoryCardHtml(h) {
+  const fmt = d => { const ms = Date.parse(`${d}T00:00:00+05:30`); return Number.isNaN(ms) ? escHtml(d || '') : formatISTDate(ms); };
+  const time = h.startTime && h.endTime ? ` · ${escHtml(h.startTime)} – ${escHtml(h.endTime)} IST` : '';
+  return `
+    <div class="learning-history-card">
+      <div class="learning-history-top">
+        <div class="learning-history-title">${escHtml(h.title || 'Training')}</div>
+        <span class="chip-status-completed">Completed</span>
+      </div>
+      ${h.trainerName ? `<div class="learning-history-line">Taught by ${escHtml(h.trainerName)}</div>` : ''}
+      <div class="learning-history-line">${fmt(h.startDate)} to ${fmt(h.endDate)}${time}</div>
+    </div>`;
 }
 
 function renderMyLearningCardHTML(t, user) {

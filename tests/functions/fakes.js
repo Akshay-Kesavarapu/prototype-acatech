@@ -270,6 +270,7 @@ const fakes = {
   "firebase-functions/v2/https": { onCall: handler => handler, HttpsError },
   "firebase-functions/v2": { setGlobalOptions() {} },
   "firebase-functions/v2/storage": { onObjectFinalized: (options, handler) => handler },
+  "firebase-functions/v2/scheduler": { onSchedule: (options, handler) => handler },
   "firebase-admin/app": { initializeApp() {} },
   "firebase-admin/firestore": {
     getFirestore: () => new FakeFirestore(world),
