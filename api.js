@@ -88,6 +88,26 @@
   }
   const uploadedJobFiles = new Set();
 
+  // A server training in the shape the training screens use.
+  function toUiTraining(t) {
+    return {
+      ...t,
+      trainer: { name: t.trainer?.name || '', linkedinUrl: t.trainer?.linkedinUrl || '', skills: [], bio: '' },
+      seats: null,
+      sessions: [{
+        title: 'Course schedule',
+        date: t.startDate,
+        endDate: t.endDate,
+        startAt: Number(t.startAt) || 0,
+        endAt: Number(t.endAt) || 0,
+        startStr: t.startTime,
+        endStr: t.endTime,
+        topics: []
+      }],
+      enrolBy: Number(t.endAt) || 0
+    };
+  }
+
   // Calls a Cloud Function and returns its data. Throws the server's error.
   async function callServer(name, payload = {}) {
     const { functions, httpsCallable } = await getFirebaseDataModules();
@@ -193,123 +213,100 @@
     // Trainings & Enrolment (currently local-only)
     // ─────────────────────────────────────────────
 
+    // Trainings step 1 (server). A server training is shaped like the screens expect: one
+    // schedule entry from the start date and time to the end date (last session) and time.
     async getTrainings() {
-      await delay(120);
-
-      return DB.trainings.map(t => {
-        const item = clone(t);
-        delete item.privateLink;
-        return item;
-      });
-    },
-
-    async getTraining(trainingId) {
-      await delay(100);
-
-      const training = DB.trainings.find(t => t.id === trainingId);
-
-      if (!training) return null;
-
-      return clone(training);
+      try {
+        const data = await callServer('getTrainings');
+        return (data.trainings || []).map(toUiTraining);
+      } catch (error) {
+        console.error('Loading trainings failed:', error);
+        return null;
+      }
     },
 
     async getTrainingLink(trainingId) {
-      await delay(120);
-
-      if (!currentUserId) {
-        return { ok: false, error: 'Authentication required' };
+      try {
+        const data = await callServer('getTrainingLink', { trainingId });
+        return data.link ? { ok: true, link: data.link } : { ok: false, error: 'The session link has not been added yet.' };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not load the session link.' };
       }
-
-      const key = `${trainingId}_${currentUserId}`;
-      const enr = DB.enrollments[key];
-
-      if (!enr || enr.status !== 'paid') {
-        return {
-          ok: false,
-          error: 'Paid enrollment required to unlock session link.'
-        };
-      }
-
-      const link = DB.privateLinks[trainingId];
-
-      if (!link) {
-        return {
-          ok: false,
-          error: 'Session link not yet published for this training.'
-        };
-      }
-
-      return { ok: true, link };
     },
 
     async enrollTraining(trainingId) {
-      await delay(250);
-
-      if (!currentUserId) {
-        return { ok: false, error: 'Please sign in to enroll.' };
+      try {
+        const data = await callServer('joinTraining', { trainingId });
+        return { ok: true, alreadyJoined: Boolean(data.alreadyJoined) };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not join the training.', paymentSoon: error?.details?.reason === 'PAYMENT_SOON' };
       }
+    },
 
-      const user = DB.users.find(u => u.id === currentUserId);
-
-      if (!user) return { ok: false, error: 'User not found' };
-
-      if (user.role === 'super-admin') {
-        return {
-          ok: false,
-          error: 'Super-admin cannot enroll as a learner.'
-        };
+    async getMyLearning() {
+      try {
+        const data = await callServer('getMyLearning');
+        return (data.items || []).map(item => ({ ...toUiTraining(item.training), enrollmentStatus: item.status }));
+      } catch (error) {
+        console.error('Loading My Learning failed:', error);
+        return null;
       }
+    },
 
-      // KYC is optional (owner decision): it never blocks enrolling.
-
-      const training = DB.trainings.find(t => t.id === trainingId);
-
-      if (!training) return { ok: false, error: 'Training not found' };
-
-      if (training.status === 'hidden') {
-        return {
-          ok: false,
-          error: 'Training is not open for enrollment.'
-        };
+    async submitTrainingRequest(fields) {
+      try {
+        const data = await callServer('submitTrainingRequest', fields);
+        return { ok: true, request: data.request };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not send the request.' };
       }
+    },
 
-      if (training.seats !== null && training.enrolledCount >= training.seats) {
-        return {
-          ok: false,
-          error: 'This training is fully booked.'
-        };
+    async getMyTrainingRequests() {
+      try {
+        const data = await callServer('getMyTrainingRequests');
+        return { ok: true, requests: data.requests || [] };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not load your requests.' };
       }
+    },
 
-      const key = `${trainingId}_${currentUserId}`;
-
-      if (DB.enrollments[key] && DB.enrollments[key].status === 'paid') {
-        return {
-          ok: false,
-          error: 'You are already enrolled in this training.'
-        };
+    async getTrainingRequests() {
+      try {
+        const data = await callServer('getTrainingRequests');
+        return { ok: true, requests: data.requests || [] };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not load training requests.' };
       }
+    },
 
-      DB.enrollments[key] = {
-        status: 'paid',
-        paidAt: Date.now()
-      };
+    // decision: 'approve' (course = the details from the filled-in form, optional sessionLink)
+    // or 'reject' (reason required)
+    async decideTrainingRequest(requestId, decision, { reason = '', sessionLink = '', course = null } = {}) {
+      try {
+        const data = await callServer('decideTrainingRequest', { requestId, decision, reason, sessionLink, course });
+        return { ok: true, trainingId: data.trainingId };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not save the decision.' };
+      }
+    },
 
-      training.enrolledCount = (training.enrolledCount || 0) + 1;
+    async createTraining(fields) {
+      try {
+        const data = await callServer('createTraining', fields);
+        return { ok: true, training: toUiTraining(data.training) };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not publish the training.' };
+      }
+    },
 
-      DB.auditLog.unshift({
-        id: uid(),
-        time: Date.now(),
-        who: user.email,
-        action: 'training_enrolled',
-        detail: `Enrolled in ${training.title} (₹${training.priceInr})`
-      });
-
-      return {
-        ok: true,
-        enrollment: clone(DB.enrollments[key]),
-        training: clone(training),
-        link: DB.privateLinks[trainingId]
-      };
+    async setTrainingLink(trainingId, link) {
+      try {
+        await callServer('setTrainingLink', { trainingId, link });
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not save the link.' };
+      }
     },
 
     async getEnrollment(trainingId, userId) {
@@ -322,30 +319,6 @@
       const key = `${trainingId}_${uidToCheck}`;
 
       return DB.enrollments[key] ? clone(DB.enrollments[key]) : null;
-    },
-
-    async getMyLearning(userId) {
-      await delay(120);
-
-      const uidToCheck = userId || currentUserId;
-
-      if (!uidToCheck) return [];
-
-      const enrolledTrainings = [];
-
-      for (const t of DB.trainings) {
-        const key = `${t.id}_${uidToCheck}`;
-        const enr = DB.enrollments[key];
-
-        if (enr && enr.status === 'paid') {
-          const item = clone(t);
-          item.enrollment = clone(enr);
-          item.privateLink = DB.privateLinks[t.id];
-          enrolledTrainings.push(item);
-        }
-      }
-
-      return enrolledTrainings;
     },
 
     async duplicateTraining(trainingId) {
@@ -1270,7 +1243,7 @@
       }
     },
 
-    // Repost the same job (owner decision): newest place again, 90-day clock restarts,
+    // Repost the same job (owner decision): newest place again, 60-day clock restarts,
     // a closed job reopens. 1 coin, free for staff. Once every 24 hours.
     async repostJob(jobId) {
       try {

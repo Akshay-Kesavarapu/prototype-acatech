@@ -208,3 +208,30 @@ Notes:
 - A chat closed by a block has no 5-day deletion countdown, so unblocking restores it.
 - A staff-closed chat (`chatClosedByStaff`) does get the normal 5-day countdown.
 - Reports made before this fix existed only on the device that made them; they are not on the server.
+
+## Fix 11: trainings step 1 and 60-day jobs (19 Dec 2026)
+New functions, all in the `groups` codebase: `submitTrainingRequest`, `getMyTrainingRequests`, `getTrainingRequests`, `decideTrainingRequest`, `createTraining`, `getTrainings`, `joinTraining`, `getMyLearning`, `getTrainingLink`, `setTrainingLink`.
+
+Index change: My Learning looks up a person's enrolments across all trainings, which needs a single-field override for `enrollments.uid`. Deploy the index first and wait until the Firebase console shows it as Enabled (a few minutes).
+
+```powershell
+firebase deploy --only firestore:indexes
+```
+```powershell
+firebase deploy --only "functions:groups:submitTrainingRequest,functions:groups:getMyTrainingRequests,functions:groups:getTrainingRequests,functions:groups:decideTrainingRequest,functions:groups:createTraining,functions:groups:getTrainings,functions:groups:joinTraining,functions:groups:getMyLearning,functions:groups:getTrainingLink,functions:groups:setTrainingLink"
+```
+No rule changes: `trainingRequests`, `trainings` and their `enrollments` and `private` parts are server-only. Push the website (`?v=20261219_8`).
+
+Owner decisions:
+- Users send a training request (Trainings → Request a training). The trainer's name, email and mobile are taken from their account by the server, never typed. The trainer fills: course title, LinkedIn profile, demo video link (optional), course content, fee, start date, end date (last session) and session times.
+- Staff review on Trainings → Requests. Approve opens the New training form filled in from the request: the trainer's name is locked (from their account), the other details can be corrected, staff add the private session link (optional) and press "Approve and publish". The server checks the details again (a start date that has passed is refused) and records in the audit log which fields staff changed. Reject needs a reason. Decisions are final; the trainer is told in the bell. Corrections happen outside the app.
+- Staff can publish a training directly (Trainings → New training) and add or change the private link later (training ⋮ menu).
+- Free trainings can be joined now. Paid trainings show "Payments open soon" until PhonePe (step 2). No seat limit.
+- The private session link is shown only to people who joined, the trainer and staff.
+- Refunds: payments are final; if HireTrainers cancels a training, everyone who paid is refunded. The 48-hour refund promise is removed.
+- Trainers are paid outside the app.
+- Jobs are now removed after 60 days without activity (was 90). Activity = posting, repost, new application, decision. The old website-side 30-day hiding and the "Simulate 26 quiet days" test button are removed.
+
+Notes for the scheduled clean-up (not built yet):
+- Remove jobs after 60 quiet days; delete read-only chats 5 days later except those with `openReports` above 0; delete trainings 2 days after `endAt`.
+- Trainings and enrolments made before this fix existed only on the device that made them; they are not on the server.

@@ -5301,3 +5301,31 @@ textarea.auto-grow {
 .reported-msg-head strong { color: var(--text); }
 .reported-msg-text { font-size: 13.5px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .resolve-option { display: flex; align-items: center; gap: 8px; font-size: 13.5px; padding: 4px 0; cursor: pointer; }
+
+/* Training request form and request cards (trainings step 1). */
+.training-form { display: flex; flex-direction: column; gap: 10px; }
+.training-form .input { width: 100%; box-sizing: border-box; }
+.training-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 480px) { .training-form-row { grid-template-columns: 1fr; } }
+.treq-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.treq-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.treq-status { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--surface2); white-space: nowrap; }
+.treq-status.pending { background: rgba(255, 200, 0, 0.2); color: #9A6B00; }
+.treq-status.approved { background: rgba(22, 163, 74, 0.15); color: #16A34A; }
+.treq-status.rejected { background: rgba(239, 68, 68, 0.12); color: #DC2626; }
+.treq-line { color: var(--text); overflow-wrap: anywhere; }
+.treq-line span { display: inline-block; min-width: 86px; color: var(--muted); font-weight: 600; }
+.treq-content { white-space: pre-wrap; color: var(--text); background: var(--surface2); border-radius: 8px; padding: 8px 10px; margin-top: 4px; overflow-wrap: anywhere; }
+.treq-actions { display: flex; gap: 8px; margin: -4px 0 14px; }
+
+/* A field filled in from the account that staff cannot change (trainer name on approval) */
+.training-form .input[readonly] { background: var(--surface-2, rgba(127,127,127,.08)); color: var(--muted); cursor: not-allowed; }

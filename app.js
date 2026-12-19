@@ -324,6 +324,7 @@ async function runSyncStateFromApi() {
     ensureMyJobs()
   ]);
   if (Array.isArray(trainings)) STATE.trainings = trainings;
+  await loadMyLearning();
 
   // Applications I sent and applications to my jobs (server is the only source).
   const applications = await API.getApplications();
@@ -386,7 +387,8 @@ const COIN_POST_COST    = 1;
 const POST_MAX_CHARS    = 2000;
 const PHOTO_MAX_BYTES   = 300 * 1024;        // 300 KB
 const UPLOAD_MAX_BYTES  = 10 * 1024 * 1024;  // 10 MB
-const JOB_LIFETIME_DAYS = 30;
+// A job with no activity for 60 days is removed by the server's clean-up (owner decision).
+const JOB_LIFETIME_DAYS = 60;
 const WARN_DAYS         = 5;
 const KYC_ACTION_LIFETIME_HOURS = 48;
 const CHAT_RETENTION_DAYS = 90;
@@ -445,6 +447,7 @@ let jobsSegment = 'browse'; // browse | applied | posted
 let learningFilter = 'upcoming'; // upcoming | completed
 let editingTrainingId = null;
 let postTrainingMode = 'form'; // form | paste
+let approvingTrainingRequest = null; // the request staff are approving in the New training form
 
 
 // ── Storage Helpers (Memory-only, no localStorage persistence for users/sessions) ──
@@ -703,29 +706,9 @@ function runLifecycleTriggers() {
     return true;
   });
 
-  (STATE.jobs || []).forEach(job => {
-    const inactiveFor = now - (job.lastActivity || job.createdAt || now);
-    if (!job.removed && inactiveFor >= JOB_LIFETIME_DAYS * 86400000) {
-      if (removeJobWithLifecycle(job, 'Expired after 30 days without activity')) changed = true;
-    }
-    if (job.removed && job.chatDeleteAfter && job.chatDeleteAfter <= now && !job.chatDeletedAt) {
-      STATE.messages = (STATE.messages || []).filter(message => message.jobId !== job.id);
-      job.chatDeletedAt = now;
-      changed = true;
-    }
-  });
-
-  // Accepted conversations are retained for 90 inactive days, even when the
-  // job itself remains active. Removed-job conversations use their own
-  // removal-based deadline above.
-  (STATE.applications || []).forEach(application => {
-    const inactiveFor = now - (application.lastActivity || application.appliedAt || now);
-    if (application.status === 'Accepted' && inactiveFor >= CHAT_RETENTION_DAYS * 86400000 && !application.chatDeletedAt) {
-      STATE.messages = (STATE.messages || []).filter(message => message.applicationId !== application.id);
-      application.chatDeletedAt = now;
-      changed = true;
-    }
-  });
+  // Removing quiet jobs and deleting chats is done ONLY by the server's scheduled clean-up
+  // (60 days without activity for jobs, 5 days for read-only chats, owner decisions). The
+  // website used to hide them itself after 30 days, which disagreed with the server.
 
   const readCutoff = now - READ_NOTIFICATION_RETENTION_DAYS * 86400000;
   const unreadCutoff = now - UNREAD_NOTIFICATION_RETENTION_DAYS * 86400000;
@@ -1038,7 +1021,8 @@ function showBuyCoinsModal() {
 function isEnrolled(trainingId, userId) {
   if (!trainingId || !userId) return false;
   const key = trainingId + '_' + userId;
-  return Boolean(STATE.enrollments && STATE.enrollments[key] && STATE.enrollments[key].status === 'paid');
+  // "joined" = a free training, "paid" = paid with PhonePe (step 2).
+  return Boolean(STATE.enrollments && STATE.enrollments[key] && ['joined', 'paid'].includes(STATE.enrollments[key].status));
 }
 
 function getTrainingPrivateLink(trainingId, userId) {
@@ -3004,7 +2988,6 @@ function renderJobDetail(pane, jid) {
     <div style="margin-top:30px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
       ${isMine ? `
         <span class="badge badge-accent">Your posting</span>
-        <button class="btn btn-ghost" id="simulate-inactivity-btn" style="font-size:clamp(11.5px, 2vw, 12px);">Simulate 26 quiet days</button>
       ` : existingApp ? `
         <span class="badge badge-green">Applied (${existingApp.status})</span>
         <button class="btn btn-ghost" id="job-report-btn" style="min-height:clamp(38px, 5.5vw, 44px); padding:clamp(6px, 1.5vw, 8px) clamp(14px, 3vw, 20px); font-size:clamp(12px, 2vw, 13px); color:var(--bad);">🚩 Report</button>
@@ -3037,12 +3020,6 @@ function renderJobDetail(pane, jid) {
     showReportModal({ targetType: 'job', jobId: jid });
   });
 
-  document.getElementById('simulate-inactivity-btn')?.addEventListener('click', () => {
-    job.lastActivity = Date.now() - 26 * 86400000;
-    saveState();
-    toast('Simulated 26 quiet days. Notice warning style countdown!', 'accent');
-    renderJobDetail(pane, jid);
-  });
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -5656,6 +5633,12 @@ function renderTrainingsView(main) {
           </div>
 
           ${userIsStaff ? `
+            <button class="btn btn-sm btn-ghost" id="btn-training-requests">Requests</button>
+          ` : `
+            <button class="btn btn-sm btn-ghost" id="btn-my-training-requests">My requests</button>
+            <button class="btn btn-sm btn-primary" id="btn-request-training">Request a training</button>
+          `}
+          ${userIsStaff ? `
             <button class="btn btn-sm btn-primary" id="btn-create-training" style="display:inline-flex; align-items:center; gap:6px; min-height:clamp(30px, 4.5vw, 36px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2.5vw, 14px); font-size:clamp(12px, 2vw, 13px);">
               ${ICONS.plus}
               <span>New training</span>
@@ -5685,9 +5668,14 @@ function renderTrainingsView(main) {
     });
   });
 
+  document.getElementById('btn-training-requests')?.addEventListener('click', showStaffTrainingRequests);
+  document.getElementById('btn-my-training-requests')?.addEventListener('click', showMyTrainingRequests);
+  document.getElementById('btn-request-training')?.addEventListener('click', showTrainingRequestForm);
+
   // Create training button
   document.getElementById('btn-create-training')?.addEventListener('click', () => {
     editingTrainingId = null;
+    approvingTrainingRequest = null;
     currentView = 'post_training';
     if (isSuperAdmin(user)) staffSubTab = 'post_training';
     render();
@@ -5991,309 +5979,12 @@ function renderTrainingCardHTML(t, user) {
 }
 
 // ── 4. TRAINING ACTION MENU (POPOVER FOR DESKTOP, BOTTOM SHEET FOR MOBILE) ───
-function showTrainingActionMenu(tid, triggerEl) {
-  closeTrainingCardMenu();
-
-  const user = me();
-  if (!user || (!isAdmin(user) && !isSuperAdmin(user))) {
-    toast('Not allowed: Staff privileges required.', 'error');
-    return;
-  }
-
-  const training = (STATE.trainings || []).find(t => t.id === tid);
-  if (!training) return;
-
-  if (triggerEl) triggerEl.setAttribute('aria-expanded', 'true');
-
-  const isHidden = training.status === 'hidden';
-  const isMobile = window.innerWidth < 600;
-
-  let menuContainer, backdrop;
-
-  const handleAction = async (action) => {
-    closeTrainingCardMenu();
-    if (action === 'edit') {
-      editingTrainingId = tid;
-      currentView = 'post_training';
-      if (isSuperAdmin(me())) staffSubTab = 'post_training';
-      audit('edit_training', `Opened editor for: ${training.title}`);
-      if (window.API && API.logAudit) API.logAudit('edit_training', `Opened editor for: ${training.title}`);
-      render();
-    } else if (action === 'duplicate') {
-      const res = await API.duplicateTraining(tid);
-      if (res && res.ok) {
-        if (!STATE.trainings.some(t => t.id === res.training.id)) {
-          const idx = STATE.trainings.findIndex(t => t.id === tid);
-          if (idx !== -1) STATE.trainings.splice(idx + 1, 0, res.training);
-          else STATE.trainings.unshift(res.training);
-        }
-        saveState();
-        toast('Training duplicated as draft', 'success');
-        if (typeof activeRefreshTrainingsGrid === 'function') activeRefreshTrainingsGrid();
-        else render();
-      } else {
-        toast(res?.error || 'Failed to duplicate training', 'error');
-      }
-    } else if (action === 'hide') {
-      const res = await API.toggleHideTraining(tid);
-      if (res && res.ok) {
-        training.status = res.status;
-        saveState();
-        toast(`Training is now ${res.status}`, 'info');
-        if (typeof activeRefreshTrainingsGrid === 'function') activeRefreshTrainingsGrid();
-        else render();
-      } else {
-        toast(res?.error || 'Action failed', 'error');
-      }
-    } else if (action === 'preview') {
-      audit('preview_training', `Previewed training as learner: ${training.title}`);
-      if (window.API && API.logAudit) API.logAudit('preview_training', `Previewed training as learner: ${training.title}`);
-      showLearnerPreviewModal(training);
-      toast('Previewing as learner', 'info');
-    } else if (action === 'copy') {
-      const link = window.location.origin + window.location.pathname + '#/trainings/' + tid;
-      try {
-        await navigator.clipboard.writeText(link);
-      } catch (e) {
-        const inp = document.createElement('input');
-        inp.value = link;
-        document.body.appendChild(inp);
-        inp.select();
-        document.execCommand('copy');
-        inp.remove();
-      }
-      audit('copy_training_link', `Copied link to training: ${training.title}`);
-      if (window.API && API.logAudit) API.logAudit('copy_training_link', `Copied link to: ${training.title}`);
-      toast('Training link copied to clipboard', 'success');
-    } else if (action === 'enrolled_count') {
-      const res = await API.getEnrolledCount(tid);
-      if (res && res.ok) {
-        showModal({
-          title: 'Enrolled Learners Count',
-          body: `"${res.title}" currently has ${res.count} enrolled learner${res.count === 1 ? '' : 's'}. (Learner personal identities are kept private.)`,
-          actions: [{ id: 'ok', label: 'Close', cls: 'btn-primary' }]
-        });
-      } else {
-        toast(res?.error || 'Failed to retrieve enrolled count', 'error');
-      }
-    } else if (action === 'delete') {
-      const count = training.enrolledCount || 0;
-      if (count > 0) {
-        showTypeDeleteModal(training, async () => {
-          const res = await API.deleteTraining(tid);
-          if (res && res.ok) {
-            STATE.trainings = (STATE.trainings || []).filter(t => t.id !== tid);
-            if (STATE.privateLinks) delete STATE.privateLinks[tid];
-            saveState();
-            toast('Training deleted successfully', 'success');
-            if (selectedTrainingId === tid) {
-              selectedTrainingId = null;
-              navigateTo('#/trainings');
-            } else if (typeof activeRefreshTrainingsGrid === 'function') {
-              activeRefreshTrainingsGrid();
-            } else {
-              render();
-            }
-          } else {
-            toast(res?.error || 'Failed to delete', 'error');
-          }
-        });
-      } else {
-        showModal({
-          title: 'Delete Training?',
-          body: `Delete this training "${training.title}"? This cannot be undone.`,
-          actions: [
-            {
-              id: 'confirm_del',
-              label: 'Yes, Delete',
-              cls: 'btn-danger',
-              fn: async () => {
-                const res = await API.deleteTraining(tid);
-                if (res && res.ok) {
-                  STATE.trainings = (STATE.trainings || []).filter(t => t.id !== tid);
-                  if (STATE.privateLinks) delete STATE.privateLinks[tid];
-                  saveState();
-                  toast('Training deleted successfully', 'success');
-                  if (selectedTrainingId === tid) {
-                    selectedTrainingId = null;
-                    navigateTo('#/trainings');
-                  } else if (typeof activeRefreshTrainingsGrid === 'function') {
-                    activeRefreshTrainingsGrid();
-                  } else {
-                    render();
-                  }
-                } else {
-                  toast(res?.error || 'Failed to delete', 'error');
-                }
-              }
-            },
-            { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
-          ]
-        });
-      }
-    }
-  };
-
-  if (!isMobile) {
-    // Desktop Popover (anchored to button, rendered into document.body above everything)
-    menuContainer = document.createElement('div');
-    menuContainer.className = 'training-menu-popover';
-    menuContainer.setAttribute('role', 'menu');
-    menuContainer.setAttribute('aria-label', 'Training options');
-
-    const rect = triggerEl.getBoundingClientRect();
-    let left = rect.right - 220;
-    let top = rect.bottom + 6;
-    if (left < 10) left = 10;
-    if (left + 230 > window.innerWidth - 10) left = window.innerWidth - 240;
-    if (top + 290 > window.innerHeight) top = Math.max(10, rect.top - 290);
-
-    menuContainer.style.left = `${left}px`;
-    menuContainer.style.top = `${top}px`;
-
-    menuContainer.innerHTML = `
-      <button class="training-menu-item" role="menuitem" data-action="edit" tabindex="0">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-        <span>Edit</span>
-      </button>
-      <button class="training-menu-item" role="menuitem" data-action="duplicate" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-        <span>Duplicate</span>
-      </button>
-      <button class="training-menu-item" role="menuitem" data-action="hide" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-        <span>${isHidden ? 'Unhide' : 'Hide'}</span>
-      </button>
-      <button class="training-menu-item" role="menuitem" data-action="preview" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-        <span>Preview as learner</span>
-      </button>
-      <button class="training-menu-item" role="menuitem" data-action="copy" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-        <span>Copy link</span>
-      </button>
-      <button class="training-menu-item" role="menuitem" data-action="enrolled_count" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-        <span>View enrolled count</span>
-      </button>
-      <div class="training-menu-divider" role="separator"></div>
-      <button class="training-menu-item danger" role="menuitem" data-action="delete" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
-        <span>Delete</span>
-      </button>
-    `;
-
-    document.body.appendChild(menuContainer);
-  } else {
-    // Mobile Bottom Sheet (<600px)
-    backdrop = document.createElement('div');
-    backdrop.className = 'training-menu-sheet-backdrop';
-
-    menuContainer = document.createElement('div');
-    menuContainer.className = 'training-menu-sheet';
-    menuContainer.setAttribute('role', 'dialog');
-    menuContainer.setAttribute('aria-modal', 'true');
-    menuContainer.setAttribute('aria-label', training.title);
-
-    menuContainer.innerHTML = `
-      <div class="training-sheet-drag-handle"></div>
-      <div class="training-sheet-title">${escHtml(training.title)}</div>
-      <button class="training-sheet-item" role="menuitem" data-action="edit" tabindex="0">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-        <span>Edit</span>
-      </button>
-      <button class="training-sheet-item" role="menuitem" data-action="duplicate" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-        <span>Duplicate</span>
-      </button>
-      <button class="training-sheet-item" role="menuitem" data-action="hide" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-        <span>${isHidden ? 'Unhide' : 'Hide'}</span>
-      </button>
-      <button class="training-sheet-item" role="menuitem" data-action="preview" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-        <span>Preview as learner</span>
-      </button>
-      <button class="training-sheet-item" role="menuitem" data-action="copy" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-        <span>Copy link</span>
-      </button>
-      <button class="training-sheet-item" role="menuitem" data-action="enrolled_count" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-        <span>View enrolled count</span>
-      </button>
-      <div class="training-menu-divider" role="separator"></div>
-      <button class="training-sheet-item danger" role="menuitem" data-action="delete" tabindex="-1">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
-        <span>Delete</span>
-      </button>
-      <button class="training-sheet-cancel" id="training-sheet-cancel-btn">Cancel</button>
-    `;
-
-    document.body.appendChild(backdrop);
-    document.body.appendChild(menuContainer);
-
-    backdrop.addEventListener('click', closeTrainingCardMenu);
-    menuContainer.querySelector('#training-sheet-cancel-btn')?.addEventListener('click', closeTrainingCardMenu);
-  }
-
-  // Attach button action clicks
-  menuContainer.querySelectorAll('[data-action]').forEach(btn => {
-    btn.addEventListener('click', e => {
-      e.stopPropagation();
-      const action = btn.dataset.action;
-      handleAction(action);
-    });
-  });
-
-  // Focus management
-  const items = Array.from(menuContainer.querySelectorAll('[role="menuitem"]'));
-  let focusedIdx = 0;
-  if (items[0]) items[0].focus();
-
-  const onKeyDown = (e) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      closeTrainingCardMenu();
-      if (triggerEl) triggerEl.focus();
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      focusedIdx = (focusedIdx + 1) % items.length;
-      items[focusedIdx]?.focus();
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      focusedIdx = (focusedIdx - 1 + items.length) % items.length;
-      items[focusedIdx]?.focus();
-    } else if (e.key === 'Tab') {
-      closeTrainingCardMenu();
-    }
-  };
-
-  const onScroll = () => {
-    closeTrainingCardMenu();
-  };
-
-  const onPointerDown = (e) => {
-    if (menuContainer && !menuContainer.contains(e.target) && triggerEl !== e.target && !triggerEl.contains(e.target)) {
-      closeTrainingCardMenu();
-    }
-  };
-
-  window.addEventListener('scroll', onScroll, true);
-  window.addEventListener('keydown', onKeyDown, true);
-  document.addEventListener('pointerdown', onPointerDown, true);
-
-  currentActiveTrainingMenu = {
-    el: menuContainer,
-    backdrop,
-    triggerEl,
-    onScroll,
-    onKeyDown,
-    onPointerDown
-  };
+function showTrainingActionMenu(tid) {
+  if (!isStaff(me())) return;
+  // Editing, hiding and deleting trainings are not on the server yet; the session link is.
+  showTrainingLinkEditor(tid);
 }
 
-// ── 5. TRAINING DESCRIPTION PAGE ─────────────────────────────────────────────
 function renderTrainingDescriptionView(main, tid) {
   const user = me();
   const training = (STATE.trainings || []).find(t => t.id === tid);
@@ -6393,7 +6084,7 @@ function renderTrainingDescriptionView(main, tid) {
             </button>
             <h1 class="training-hero-title" style="margin-bottom:0;">${escHtml(training.title)}</h1>
           </div>
-          <div class="training-hero-trainer">Taught by <strong>${escHtml(training.trainer?.name || 'Instructor')}</strong> · ${escHtml(training.trainer?.role || '')} at ${escHtml(training.trainer?.company || '')}</div>
+          <div class="training-hero-trainer">Taught by <strong>${escHtml(training.trainer?.name || 'Instructor')}</strong>${training.trainer?.role ? ` · ${escHtml(training.trainer.role)}${training.trainer?.company ? ` at ${escHtml(training.trainer.company)}` : ''}` : ''}</div>
 
           <div class="training-hero-details-row">
             <div class="training-hero-stat-item">
@@ -6438,7 +6129,7 @@ function renderTrainingDescriptionView(main, tid) {
       ` : ''}
 
       <!-- d. Who it is for & Prerequisites -->
-      <div class="training-sec-block">
+      ${training.audience || training.prerequisites ? `<div class="training-sec-block">
         <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:20px;">
           ${training.audience ? `
             <div>
@@ -6453,7 +6144,7 @@ function renderTrainingDescriptionView(main, tid) {
             </div>
           ` : ''}
         </div>
-      </div>
+      </div>` : ''}
 
       <!-- e. Session schedule timeline -->
       <div class="training-sec-block">
@@ -6467,7 +6158,7 @@ function renderTrainingDescriptionView(main, tid) {
               </div>
               <div class="session-time-text">
                 ${ICONS.presentation}
-                <span>${formatISTDate(s.startAt)} · ${s.startStr || formatISTTime(s.startAt)} - ${s.endStr || formatISTTime(s.endAt)} IST (2 hours)</span>
+                <span>${formatISTDate(s.startAt)}${s.endDate && s.endDate !== s.date ? ` to ${formatISTDate(s.endAt)}` : ''} · ${s.startStr || formatISTTime(s.startAt)} – ${s.endStr || formatISTTime(s.endAt)} IST</span>
               </div>
               ${s.topics && s.topics.length > 0 ? `
                 <div>
@@ -6498,7 +6189,7 @@ function renderTrainingDescriptionView(main, tid) {
           `}
           <div style="flex:1;">
             <div style="font-size:18px; font-weight:800; color:var(--text); margin-bottom:2px;">${escHtml(training.trainer?.name || '')}</div>
-            <div style="font-size:13px; font-weight:600; color:var(--primary); margin-bottom:4px;">${escHtml(training.trainer?.role || '')} at ${escHtml(training.trainer?.company || '')}</div>
+            ${training.trainer?.role ? `<div style="font-size:13px; font-weight:600; color:var(--primary); margin-bottom:4px;">${escHtml(training.trainer.role)}${training.trainer?.company ? ` at ${escHtml(training.trainer.company)}` : ''}</div>` : ''}
             <div style="font-size:12px; color:var(--muted); margin-bottom:12px;">${escHtml(training.trainer?.years || '')} Years Professional Experience</div>
             <p style="font-size:13px; color:var(--text); line-height:1.5; margin-bottom:12px;">${escHtml(training.trainer?.bio || '')}</p>
 
@@ -6516,18 +6207,18 @@ function renderTrainingDescriptionView(main, tid) {
         </div>
       </div>
 
-      <!-- g. Demo Video -->
+      <!-- g. Demo video (optional link from the trainer) -->
+      ${training.demoUrl ? `
       <div class="training-sec-block">
-        <h2 class="training-sec-title">Course Preview & Demo</h2>
+        <h2 class="training-sec-title">Demo video</h2>
+        ${youTubeId(training.demoUrl) ? `
         <div class="video-embed-container">
-          <iframe src="https://www.youtube-nocookie.com/embed/${training.demoUrl || ''}" title="${escHtml(training.title)} preview video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>
-        </div>
+          <iframe src="https://www.youtube-nocookie.com/embed/${youTubeId(training.demoUrl)}" title="${escHtml(training.title)} demo video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>
+        </div>` : ''}
         <div style="margin-top:8px; font-size:13px;">
-          <a href="https://www.youtube.com/watch?v=${training.demoUrl || ''}" target="_blank" rel="noopener noreferrer" style="color:var(--primary); text-decoration:underline; font-weight:600;">
-            Watch on YouTube ↗
-          </a>
+          <a href="${escHtml(training.demoUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--primary); text-decoration:underline; font-weight:600;">Open the demo video ↗</a>
         </div>
-      </div>
+      </div>` : ''}
 
       <!-- h. SESSION LINK CARD (THE GATED PART) -->
       ${!enrolled ? `
@@ -6579,7 +6270,7 @@ function renderTrainingDescriptionView(main, tid) {
       <div class="training-sec-block">
         <h2 class="training-sec-title">Refund Policy & FAQ</h2>
         <div style="background:var(--surface2); border:1px solid var(--border); border-radius:12px; padding:14px; font-size:13px; color:var(--text); line-height:1.5; margin-bottom:16px;">
-          <strong>Refund Guarantee:</strong> ${escHtml(training.refundPolicy || 'Full refund eligible if requested at least 48 hours prior to Session 1.')}
+          <strong>Refunds:</strong> Payments are final. If HireTrainers cancels this training, everyone who paid is refunded.
         </div>
 
         <div class="faq-list">
@@ -6615,11 +6306,11 @@ function renderTrainingDescriptionView(main, tid) {
 
           <div class="faq-item">
             <button class="faq-question" onclick="const a = this.nextElementSibling; const exp = a.style.display !== 'none'; a.style.display = exp ? 'none' : 'block';">
-              <span>How do refunds work?</span>
+              <span>Can I get a refund?</span>
               ${ICONS.chevronDown}
             </button>
             <div class="faq-answer" style="display:none;">
-              If you cancel at least 48 hours prior to the kickoff of the first session, your tuition fee will be refunded 100% to your original payment method.
+              Payments are final. If HireTrainers cancels a training, everyone who paid for it is refunded.
             </div>
           </div>
         </div>
@@ -6699,12 +6390,16 @@ function startEnrollFlow(trainingId) {
 
   // KYC is optional (owner decision): it never blocks enrolling.
 
-  // Step 3: Payment Sheet (Free trainings skip payment sheet)
-  if (training.priceInr === 0) {
-    completeEnrolmentSuccess(training);
-  } else {
-    showPaymentEnrollSheet(training);
+  if (training.trainerId === user.id) {
+    toast('This is your own training.', 'info');
+    return;
   }
+  // Paid trainings open with PhonePe in step 2 (owner decision).
+  if (Number(training.priceInr) > 0) {
+    toast('Payments for paid trainings open soon. Free trainings can be joined now.', 'info');
+    return;
+  }
+  completeEnrolmentSuccess(training);
 }
 
 function showKycEnrollSheet(trainingId) {
@@ -6874,36 +6569,227 @@ function showPaymentEnrollSheet(training) {
 async function completeEnrolmentSuccess(training) {
   const user = me();
   if (!user || !training) return;
-
-  if (window.API) {
-    const res = await API.enrollTraining(training.id);
-    if (!res.ok) {
-      toast(res.error || 'Enrolment failed', 'error');
-      return;
-    }
-    const key = training.id + '_' + user.id;
-    if (!STATE.enrollments) STATE.enrollments = {};
-    STATE.enrollments[key] = res.enrollment;
-    training.enrolledCount = res.training.enrolledCount;
-    if (!API._currentLinks) API._currentLinks = {};
-    API._currentLinks[training.id] = res.link;
-  } else {
-    const key = training.id + '_' + user.id;
-    if (!STATE.enrollments) STATE.enrollments = {};
-    STATE.enrollments[key] = { status: 'paid', paidAt: Date.now() };
-    training.enrolledCount = (training.enrolledCount || 0) + 1;
-  }
-
+  const res = await API.enrollTraining(training.id);
+  if (!res.ok) { toast(res.error || 'Could not join the training.', 'error'); return; }
+  if (!STATE.enrollments) STATE.enrollments = {};
+  STATE.enrollments[training.id + '_' + user.id] = { status: 'joined', paidAt: Date.now() };
+  if (!res.alreadyJoined) training.enrolledCount = (Number(training.enrolledCount) || 0) + 1;
+  const link = await API.getTrainingLink(training.id);
+  if (link.ok) { STATE.privateLinks = STATE.privateLinks || {}; STATE.privateLinks[training.id] = link.link; }
   saveState();
-  toast('You are enrolled. Your session link is unlocked.', 'success');
-  if (currentView === 'trainings' && selectedTrainingId === training.id) {
-    render();
-  } else {
-    navigateTo(`#/trainings/${training.id}`);
-  }
+  toast('You joined the training. It is in My Learning.', 'success');
+  if (currentView === 'trainings' && selectedTrainingId === training.id) render();
+  else navigateTo(`#/trainings/${training.id}`);
 }
 
-// ── 7. MY LEARNING TAB ───────────────────────────────────────────────────────
+// The video ID of a YouTube link (youtube.com/watch?v=, youtu.be/, /embed/, /shorts/), else ''.
+function youTubeId(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\.|^m\./, '');
+    let id = '';
+    if (host === 'youtu.be') id = u.pathname.slice(1);
+    else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+      id = u.searchParams.get('v') || (u.pathname.match(/^\/(embed|shorts)\/([^/]+)/) || [])[2] || '';
+    }
+    return /^[A-Za-z0-9_-]{6,20}$/.test(id) ? id : '';
+  } catch (e) { return ''; }
+}
+
+// My Learning (server): which trainings I joined, and their session links.
+async function loadMyLearning() {
+  const user = me();
+  if (!user || isStaff(user) || !window.API) return;
+  const items = await API.getMyLearning();
+  if (!Array.isArray(items)) return;
+  STATE.enrollments = STATE.enrollments || {};
+  STATE.privateLinks = STATE.privateLinks || {};
+  STATE.trainings = STATE.trainings || [];
+  items.forEach(t => {
+    STATE.enrollments[`${t.id}_${user.id}`] = { status: t.enrollmentStatus || 'joined' };
+    if (!STATE.trainings.some(x => x.id === t.id)) STATE.trainings.push(t);
+  });
+  await Promise.all(items.map(async t => {
+    const r = await API.getTrainingLink(t.id);
+    if (r.ok) STATE.privateLinks[t.id] = r.link;
+  }));
+}
+
+// ── Training requests (owner decisions) ───────────────────────────────────────
+// The course fields shared by a user's request and a staff post. The trainer's name, email
+// and mobile are NOT asked: the server takes them from the account.
+function trainingFieldsHtml({ staffPost = false } = {}) {
+  const today = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
+  return `
+    <div class="training-form">
+      ${staffPost ? `<div><label class="auth-label">Trainer name *</label><input class="input" id="tf-trainer" maxlength="80" placeholder="e.g. HireTrainers Team"></div>` : ''}
+      <div><label class="auth-label">Course title *</label><input class="input" id="tf-title" maxlength="120" placeholder="e.g. Spring Boot in 3 weekends"></div>
+      <div><label class="auth-label">LinkedIn profile ${staffPost ? '(optional)' : '*'}</label><input class="input" id="tf-linkedin" type="url" placeholder="https://www.linkedin.com/in/your-name"></div>
+      <div><label class="auth-label">Demo video link (optional)</label><input class="input" id="tf-demo" type="url" placeholder="https://youtu.be/..."></div>
+      <div><label class="auth-label">Course content *</label><textarea class="input auto-grow" id="tf-content" rows="4" maxlength="5000" placeholder="Topics, what learners will build, who it is for"></textarea></div>
+      <div><label class="auth-label">Course fee in ₹ * (0 = free)</label><input class="input" id="tf-fee" type="number" min="0" max="100000" step="1" placeholder="0"></div>
+      <div class="training-form-row">
+        <div><label class="auth-label">Start date *</label><input class="input" id="tf-start" type="date" min="${today}"></div>
+        <div><label class="auth-label">End date (last session) *</label><input class="input" id="tf-end" type="date" min="${today}"></div>
+      </div>
+      <div class="training-form-row">
+        <div><label class="auth-label">Session starts *</label><input class="input" id="tf-start-time" type="time"></div>
+        <div><label class="auth-label">Session ends *</label><input class="input" id="tf-end-time" type="time"></div>
+      </div>
+      ${staffPost ? `<div><label class="auth-label">Private session link (optional, only people who join see it)</label><input class="input" id="tf-link" type="url" placeholder="https://meet.google.com/..."></div>` : ''}
+      <div class="text-xs text-muted">Times are India time (IST).</div>
+    </div>`;
+}
+
+function readTrainingFields() {
+  const v = id => (document.getElementById(id)?.value || '').trim();
+  return {
+    trainerName: v('tf-trainer'),
+    title: v('tf-title'),
+    linkedinUrl: v('tf-linkedin'),
+    demoUrl: v('tf-demo'),
+    content: v('tf-content'),
+    feeInr: v('tf-fee') === '' ? NaN : Number(v('tf-fee')),
+    startDate: v('tf-start'),
+    endDate: v('tf-end'),
+    startTime: v('tf-start-time'),
+    endTime: v('tf-end-time'),
+    sessionLink: v('tf-link')
+  };
+}
+
+function showTrainingRequestForm() {
+  const user = me();
+  showModal({
+    title: 'Request to run a training',
+    body: `
+      <div class="text-sm text-muted" style="margin-bottom:10px;">Staff review every request. Your name, email and mobile number are sent from your account${user?.phone ? '' : ' (add your mobile number in your profile first)'}.</div>
+      ${trainingFieldsHtml()}`,
+    actions: [
+      {
+        id: 'send',
+        label: 'Send request',
+        cls: 'btn-primary',
+        fn: async () => {
+          const f = readTrainingFields();
+          if (!f.title || !f.linkedinUrl || !f.content || Number.isNaN(f.feeInr) || !f.startDate || !f.endDate || !f.startTime || !f.endTime) {
+            toast('Please fill in every field marked *.', 'error');
+            return false;
+          }
+          const res = await API.submitTrainingRequest(f);
+          if (!res.ok) { toast(res.error, 'error'); return false; }
+          toast('Request sent. Staff will review it and you will get a notification.', 'success');
+        }
+      },
+      { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
+    ]
+  });
+}
+
+const TRAINING_REQUEST_STATUS = { pending: 'Waiting for review', approved: 'Approved', rejected: 'Not approved' };
+
+function trainingRequestSummaryHtml(r, { forStaff = false } = {}) {
+  return `
+    <div class="treq-card">
+      <div class="treq-top">
+        <strong>${escHtml(r.title)}</strong>
+        <span class="treq-status ${r.status}">${TRAINING_REQUEST_STATUS[r.status] || r.status}</span>
+      </div>
+      ${forStaff ? `<div class="treq-line"><span>Trainer</span>${escHtml(r.trainerName || '—')} · ${escHtml(r.trainerEmail || '—')} · ${escHtml(r.trainerPhone || 'no mobile')}</div>` : ''}
+      <div class="treq-line"><span>When</span>${escHtml(r.startDate)} to ${escHtml(r.endDate)}, ${escHtml(r.startTime)}–${escHtml(r.endTime)} IST</div>
+      <div class="treq-line"><span>Fee</span>${Number(r.feeInr) > 0 ? `₹${Number(r.feeInr).toLocaleString('en-IN')}` : 'Free'}</div>
+      <div class="treq-line"><span>LinkedIn</span>${r.linkedinUrl ? `<a href="${escHtml(r.linkedinUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(r.linkedinUrl)}</a>` : '—'}</div>
+      <div class="treq-line"><span>Demo video</span>${r.demoUrl ? `<a href="${escHtml(r.demoUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(r.demoUrl)}</a>` : '—'}</div>
+      <div class="treq-content">${readMoreHtml(r.content)}</div>
+      ${r.status === 'rejected' && r.rejectReason ? `<div class="treq-line"><span>Reason</span>${escHtml(r.rejectReason)}</div>` : ''}
+    </div>`;
+}
+
+async function showMyTrainingRequests() {
+  const res = await API.getMyTrainingRequests();
+  if (!res.ok) { toast(res.error, 'error'); return; }
+  showModal({
+    title: 'My training requests',
+    body: res.requests.length
+      ? res.requests.map(r => trainingRequestSummaryHtml(r)).join('')
+      : '<div class="text-sm text-muted">You have not sent any training requests yet.</div>',
+    actions: [{ id: 'close', label: 'Close', cls: 'btn-ghost' }]
+  });
+}
+
+// Staff: review requests. Approve publishes the training; reject needs a reason.
+async function showStaffTrainingRequests() {
+  const res = await API.getTrainingRequests();
+  if (!res.ok) { toast(res.error, 'error'); return; }
+  const waiting = res.requests.filter(r => r.status === 'pending');
+  const done = res.requests.filter(r => r.status !== 'pending').slice(0, 20);
+  showModal({
+    title: `Training requests (${waiting.length} waiting)`,
+    body: `
+      ${waiting.length ? waiting.map(r => `
+        ${trainingRequestSummaryHtml(r, { forStaff: true })}
+        <div class="treq-actions">
+          <button class="btn btn-sm btn-primary treq-approve" data-rid="${escHtml(r.id)}">Approve</button>
+          <button class="btn btn-sm btn-ghost treq-reject" data-rid="${escHtml(r.id)}">Reject</button>
+        </div>`).join('') : '<div class="text-sm text-muted">No requests are waiting.</div>'}
+      ${done.length ? `<div class="group-section-label" style="padding-left:0;">Decided recently</div>${done.map(r => trainingRequestSummaryHtml(r, { forStaff: true })).join('')}` : ''}`,
+    actions: [{ id: 'close', label: 'Close', cls: 'btn-ghost' }]
+  });
+  const reopen = () => { document.querySelectorAll('.modal-overlay').forEach(o => o.remove()); showStaffTrainingRequests(); };
+  // Approve opens the New training form filled in from the request; staff fill in the rest and publish.
+  document.querySelectorAll('.treq-approve').forEach(btn => btn.addEventListener('click', () => {
+    const req = waiting.find(r => r.id === btn.dataset.rid);
+    if (!req) return;
+    document.querySelectorAll('.modal-overlay').forEach(o => o.remove());
+    approvingTrainingRequest = req;
+    editingTrainingId = null;
+    currentView = 'post_training';
+    if (isSuperAdmin(me())) staffSubTab = 'post_training';
+    updateImmersiveMode();
+    render();
+  }));
+  document.querySelectorAll('.treq-reject').forEach(btn => btn.addEventListener('click', () => {
+    showModal({
+      title: 'Reject request',
+      body: `<label class="auth-label">Reason for the trainer (required)</label>
+        <textarea class="input auto-grow" id="treq-reason" rows="2" maxlength="500" style="width:100%;box-sizing:border-box;"></textarea>`,
+      actions: [
+        { id: 'ok', label: 'Reject', cls: 'btn-danger', fn: async () => {
+          const reason = (document.getElementById('treq-reason')?.value || '').trim();
+          if (reason.length < 3) { toast('Give the trainer a reason.', 'error'); return false; }
+          const r = await API.decideTrainingRequest(btn.dataset.rid, 'reject', { reason });
+          if (!r.ok) { toast(r.error, 'error'); return false; }
+          toast('Rejected. The trainer was told the reason.', 'info');
+          reopen();
+        } },
+        { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
+      ]
+    });
+  }));
+}
+
+// Staff: add or change a training's private session link.
+function showTrainingLinkEditor(tid) {
+  const training = (STATE.trainings || []).find(t => t.id === tid);
+  if (!training) return;
+  showModal({
+    title: `Session link: ${escHtml(training.title)}`,
+    body: `<div class="text-sm text-muted" style="margin-bottom:8px;">Only people who joined, the trainer and staff can see it.</div>
+      <input class="input" id="tlink-input" type="url" placeholder="https://meet.google.com/..." value="${escHtml((STATE.privateLinks || {})[tid] || '')}" style="width:100%;box-sizing:border-box;">`,
+    actions: [
+      { id: 'save', label: 'Save link', cls: 'btn-primary', fn: async () => {
+        const link = (document.getElementById('tlink-input')?.value || '').trim();
+        const r = await API.setTrainingLink(tid, link);
+        if (!r.ok) { toast(r.error, 'error'); return false; }
+        STATE.privateLinks = STATE.privateLinks || {};
+        STATE.privateLinks[tid] = link;
+        toast('Session link saved', 'success');
+      } },
+      { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
+    ]
+  });
+}
+
 function renderMyLearningView(main) {
   const user = me();
 
@@ -7570,62 +7456,76 @@ function renderSuperAdminMeView(mount) {
 }
 
 // ── 10. POST / EDIT TRAINING (FORM & PASTE-TEMPLATE PATHS) ───────────────────
-function renderPostTrainingView(main, tid = null) {
+function renderPostTrainingView(main) {
   const user = me();
-  const editingId = tid || editingTrainingId;
-  const training = editingId ? (STATE.trainings || []).find(t => t.id === editingId) : null;
-  const isEditing = Boolean(training);
-
-  // Read private link if editing
-  const existingPrivateLink = isEditing && STATE.privateLinks ? STATE.privateLinks[training.id] || '' : '';
-
+  const req = approvingTrainingRequest;
   main.innerHTML = `
-    <div style="flex:1; overflow-y:auto; padding:24px; max-width:800px; margin:0 auto; box-sizing:border-box; width:100%;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:10px;">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <button class="chat-inline-back-btn" id="post-training-back-btn" aria-label="Back to Trainings" title="Back to Trainings">
-            ${ICONS.back}
-          </button>
-          <div>
-            <h1 style="font-size:clamp(18px, 3.5vw, 22px); font-weight:800; color:var(--text); margin:0;">${isEditing ? 'Edit Training' : 'Publish New Online Training'}</h1>
-            <div style="font-size:13px; color:var(--muted);">Staff posting costs 0 coins. Create live seminars for members.</div>
-          </div>
+    <div style="flex:1; overflow-y:auto; padding:24px; max-width:720px; margin:0 auto; box-sizing:border-box; width:100%;">
+      <div style="display:flex; align-items:center; gap:8px; margin-bottom:18px;">
+        <button class="chat-inline-back-btn" id="post-training-back-btn" aria-label="Back to Trainings" title="Back to Trainings">${ICONS.back}</button>
+        <div>
+          <h1 style="font-size:clamp(18px, 3.5vw, 22px); font-weight:800; color:var(--text); margin:0;">${req ? 'Approve and publish' : 'Publish a training'}</h1>
+          <div style="font-size:13px; color:var(--muted);">${req
+            ? `Filled in from ${escHtml(req.trainerName || 'the trainer')}'s request. Check it, add the rest and publish. The trainer is told when it is live.`
+            : 'Staff can publish directly. Users send requests instead.'}</div>
         </div>
-
-        ${!isEditing ? `
-          <div class="jobs-segmented-nav">
-            <button class="jobs-segment-btn ${postTrainingMode === 'form' ? 'active' : ''}" id="mode-form-btn">Form</button>
-            <button class="jobs-segment-btn ${postTrainingMode === 'paste' ? 'active' : ''}" id="mode-paste-btn">Paste a template</button>
-          </div>
-        ` : ''}
       </div>
-
-      <div id="post-training-content-mount"></div>
-    </div>
-  `;
-
-  document.getElementById('post-training-back-btn')?.addEventListener('click', () => {
+      <div class="profile-card">${trainingFieldsHtml({ staffPost: true })}
+        <button class="btn btn-primary" id="post-training-save" style="margin-top:14px;">${req ? 'Approve and publish' : 'Publish training'}</button>
+      </div>
+    </div>`;
+  if (req) {
+    const put = (id, value) => { const el = document.getElementById(id); if (el) el.value = value ?? ''; };
+    put('tf-trainer', req.trainerName);
+    const trainerInput = document.getElementById('tf-trainer');
+    if (trainerInput) { trainerInput.readOnly = true; trainerInput.title = "From the trainer's account"; }
+    put('tf-title', req.title);
+    put('tf-linkedin', req.linkedinUrl);
+    put('tf-demo', req.demoUrl);
+    put('tf-content', req.content);
+    put('tf-fee', String(Number(req.feeInr) || 0));
+    put('tf-start', req.startDate);
+    put('tf-end', req.endDate);
+    put('tf-start-time', req.startTime);
+    put('tf-end-time', req.endTime);
+    document.querySelectorAll('.training-form textarea.auto-grow').forEach(t => t.dispatchEvent(new Event('input')));
+    document.getElementById('tf-link')?.focus();
+  }
+  const back = () => {
+    approvingTrainingRequest = null;
     currentView = 'trainings';
     if (isSuperAdmin(user)) staffSubTab = 'trainings';
     updateImmersiveMode();
     navigateTo('#/trainings');
-  });
-
-  const mount = document.getElementById('post-training-content-mount');
-
-  if (!isEditing && postTrainingMode === 'paste') {
-    renderPasteTemplateMode(mount, user);
-  } else {
-    renderFormMode(mount, user, training);
-  }
-
-  document.getElementById('mode-form-btn')?.addEventListener('click', () => {
-    postTrainingMode = 'form';
-    renderPostTrainingView(main, editingId);
-  });
-  document.getElementById('mode-paste-btn')?.addEventListener('click', () => {
-    postTrainingMode = 'paste';
-    renderPostTrainingView(main, editingId);
+  };
+  document.getElementById('post-training-back-btn')?.addEventListener('click', back);
+  document.getElementById('post-training-save')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const f = readTrainingFields();
+    if (!f.trainerName || !f.title || !f.content || Number.isNaN(f.feeInr) || !f.startDate || !f.endDate || !f.startTime || !f.endTime) {
+      toast('Please fill in every field marked *.', 'error');
+      return;
+    }
+    btn.disabled = true;
+    if (req) {
+      const { trainerName, sessionLink, ...course } = f;
+      const r = await API.decideTrainingRequest(req.id, 'approve', { sessionLink, course });
+      if (!r.ok) { btn.disabled = false; toast(r.error, 'error'); return; }
+      const trainings = await API.getTrainings();
+      if (Array.isArray(trainings)) STATE.trainings = trainings;
+      if (sessionLink && r.trainingId) { STATE.privateLinks = STATE.privateLinks || {}; STATE.privateLinks[r.trainingId] = sessionLink; }
+      btn.disabled = false;
+      toast('Approved. The training is listed and the trainer was told.', 'success');
+      back();
+      return;
+    }
+    const res = await API.createTraining(f);
+    btn.disabled = false;
+    if (!res.ok) { toast(res.error, 'error'); return; }
+    STATE.trainings = [...(STATE.trainings || []).filter(t => t.id !== res.training.id), res.training];
+    if (f.sessionLink) { STATE.privateLinks = STATE.privateLinks || {}; STATE.privateLinks[res.training.id] = f.sessionLink; }
+    toast('Training published', 'success');
+    back();
   });
 }
 

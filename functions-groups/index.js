@@ -849,7 +849,7 @@ exports.createJob = onCall(async (request) => {
       postedTimes: [now],
       // Any change to a job sets updatedAt; the cached feeds use it to pick up changes.
       updatedAt: now,
-      // One format everywhere: milliseconds as a number (the 90-day clean-up depends on it).
+      // One format everywhere: milliseconds as a number (the 60-day clean-up depends on it).
       lastActivity: now,
       closed: false,
       removed: false
@@ -1393,7 +1393,7 @@ exports.decideApplication = onCall(async (request) => {
     };
 
     transaction.update(applicationRef, changes);
-    // A decision counts as activity for the 90-day clock (owner decision).
+    // A decision counts as activity for the 60-day clock (owner decision).
     transaction.update(jobRef, { spotsFilled, lastActivity: now, updatedAt: now });
     notify(transaction, db, applicantId, {
       type: decision === "accepted" ? "application_accepted" : "application_rejected",
@@ -1415,7 +1415,7 @@ exports.decideApplication = onCall(async (request) => {
 });
 
 // The applicant withdraws. Withdrawing an accepted application frees its spot.
-// Withdrawing is not "activity" for the 90-day clock (owner's list does not include it).
+// Withdrawing is not "activity" for the 60-day clock (owner's list does not include it).
 exports.withdrawApplication = onCall(async (request) => {
   const uid = requireVerified(request);
   const jobId = cleanId(request.data?.jobId, "job");
@@ -1520,7 +1520,7 @@ exports.closeJob = onCall(async (request) => {
 
 // Reposts a job (owner decision): the SAME job (same applicants and chats) is posted again as
 // a new message at the bottom of its group; the earlier messages stay where they are. On the
-// Jobs page it moves to the top. Its 90-day clock restarts. A closed job reopens; a removed job
+// Jobs page it moves to the top. Its 60-day clock restarts. A closed job reopens; a removed job
 // cannot be reposted. Free, at most once every 2 hours. "createdAt" is the job's place in the
 // lists (its latest posting); "postedTimes" lists every posting; "firstPostedAt" the first.
 exports.repostJob = onCall(async (request) => {
@@ -1742,7 +1742,7 @@ exports.getResumeLink = onCall(async (request) => {
 // ── Job chat ─────────────────────────────────────────────────────────────────
 // A private thread between a job's poster and one applicant:
 //   jobs/{jobId}/threads/{applicantId}/messages/{messageId}
-// Free (owner decision). Messages do not count as activity for the 90-day clock.
+// Free (owner decision). Messages do not count as activity for the 60-day clock.
 
 // Loads the job and application and checks the caller is the poster or that applicant.
 // "reader" is a transaction, or { get: ref => ref.get() } outside one.
@@ -2361,4 +2361,370 @@ exports.resolveReport = onCall(async (request) => {
   });
 
   return { success: true, report: publicReport({ ...report, status: "closed", outcome, note, resolvedBy: actor.uid, resolvedAt: Date.now() }) };
+});
+
+// ── Trainings, step 1 (owner decisions, 19 Dec 2026) ─────────────────────────
+// Users send training requests; staff approve (the training is published with the requester
+// as trainer) or reject with a reason (the trainer is told). Staff can also post a training
+// directly. Free trainings can be joined now; paid ones open with PhonePe in step 2.
+// The trainer's name, email and mobile come from their account, never from the form.
+const MAX_PENDING_TRAINING_REQUESTS = 5;
+const TRAINING_FEE_MAX = 100000;
+
+const isDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+const isTime = value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+// Milliseconds for a date (YYYY-MM-DD) and time (HH:MM) in India.
+const indiaMs = (date, time) => Date.parse(`${date}T${time}:00+05:30`);
+
+function cleanHttpsUrl(value, label, { required = false, linkedin = false } = {}) {
+  const url = cleanString(value, 301);
+  if (!url) {
+    if (required) throw new HttpsError("invalid-argument", `${label} is required.`);
+    return "";
+  }
+  let parsed;
+  try { parsed = new URL(url); } catch (error) { parsed = null; }
+  if (!parsed || parsed.protocol !== "https:" || url.length > 300) {
+    throw new HttpsError("invalid-argument", `${label} must be a full https:// link.`);
+  }
+  if (linkedin && !/(^|\.)linkedin\.com$/i.test(parsed.hostname)) {
+    throw new HttpsError("invalid-argument", "The LinkedIn profile must be a linkedin.com link.");
+  }
+  return url;
+}
+
+// Checks the course fields shared by requests and staff posts.
+function cleanCourse(data, now = Date.now()) {
+  const title = cleanString(data.title, 121);
+  if (title.length < 3 || title.length > 120) {
+    throw new HttpsError("invalid-argument", "The course title must have 3 to 120 characters.");
+  }
+  const content = cleanString(data.content, 5001);
+  if (content.length < 20 || content.length > 5000) {
+    throw new HttpsError("invalid-argument", "Describe the course content in 20 to 5000 characters.");
+  }
+  const feeInr = Number(data.feeInr);
+  if (!Number.isInteger(feeInr) || feeInr < 0 || feeInr > TRAINING_FEE_MAX) {
+    throw new HttpsError("invalid-argument", `The fee must be a whole number of rupees from 0 to ${TRAINING_FEE_MAX}.`);
+  }
+  const startDate = cleanString(data.startDate, 10);
+  const endDate = cleanString(data.endDate, 10);
+  const startTime = cleanString(data.startTime, 5);
+  const endTime = cleanString(data.endTime, 5);
+  if (!isDate(startDate) || !isDate(endDate)) {
+    throw new HttpsError("invalid-argument", "Choose a start date and an end date.");
+  }
+  if (!isTime(startTime) || !isTime(endTime) || endTime <= startTime) {
+    throw new HttpsError("invalid-argument", "Choose the session timing (the end time must be after the start time).");
+  }
+  if (endDate < startDate) {
+    throw new HttpsError("invalid-argument", "The end date (last session) cannot be before the start date.");
+  }
+  if (indiaMs(startDate, "00:00") < startOfTodayIndia(now)) {
+    throw new HttpsError("invalid-argument", "The start date cannot be in the past.");
+  }
+  const linkedinUrl = cleanHttpsUrl(data.linkedinUrl, "The LinkedIn profile", { linkedin: true, required: data.requireLinkedin });
+  const demoUrl = cleanHttpsUrl(data.demoUrl, "The demo video link");
+  assertNoInviteLinks(title, content, demoUrl);
+  return { title, content, feeInr, startDate, endDate, startTime, endTime, linkedinUrl, demoUrl };
+}
+
+// A user asks to run a training.
+exports.submitTrainingRequest = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const db = getFirestore();
+  const profile = await loadActiveProfile(uid);
+  assertNotStaff(request, profile);
+  const course = cleanCourse({ ...(request.data || {}), requireLinkedin: true });
+
+  const pending = await db.collection("trainingRequests")
+    .where("requesterId", "==", uid).where("status", "==", "pending").limit(MAX_PENDING_TRAINING_REQUESTS + 1).get();
+  if (pending.docs.length >= MAX_PENDING_TRAINING_REQUESTS) {
+    throw new HttpsError("resource-exhausted",
+      `You already have ${MAX_PENDING_TRAINING_REQUESTS} requests waiting. Please wait for staff to review them.`);
+  }
+
+  const ref = db.collection("trainingRequests").doc();
+  const now = Date.now();
+  const item = {
+    id: ref.id,
+    requesterId: uid,
+    // From the account, never from the form (owner decision).
+    trainerName: profile.displayName || "",
+    trainerEmail: profile.email || request.auth.token.email || "",
+    trainerPhone: profile.phone || "",
+    ...course,
+    status: "pending",
+    createdAt: now,
+    updatedAt: now
+  };
+  await ref.set(item);
+  return { success: true, request: item };
+});
+
+const publicTrainingRequest = (data, { forStaff }) => {
+  const item = {
+    id: data.id,
+    title: data.title,
+    linkedinUrl: data.linkedinUrl || "",
+    demoUrl: data.demoUrl || "",
+    content: data.content,
+    feeInr: Number(data.feeInr) || 0,
+    startDate: data.startDate,
+    endDate: data.endDate,
+    startTime: data.startTime,
+    endTime: data.endTime,
+    status: data.status,
+    rejectReason: data.rejectReason || "",
+    trainingId: data.trainingId || null,
+    createdAt: Number(data.createdAt) || 0,
+    decidedAt: Number(data.decidedAt) || null
+  };
+  if (forStaff) {
+    Object.assign(item, {
+      requesterId: data.requesterId,
+      trainerName: data.trainerName || "",
+      trainerEmail: data.trainerEmail || "",
+      trainerPhone: data.trainerPhone || ""
+    });
+  }
+  return item;
+};
+
+exports.getMyTrainingRequests = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+  const snapshot = await getFirestore().collection("trainingRequests")
+    .where("requesterId", "==", uid).limit(100).get();
+  const requests = snapshot.docs.map(doc => publicTrainingRequest(doc.data(), { forStaff: false }))
+    .sort((a, b) => b.createdAt - a.createdAt);
+  return { success: true, requests };
+});
+
+// Staff: the newest 200 requests, waiting ones first.
+exports.getTrainingRequests = onCall(async (request) => {
+  await requireStaff(request);
+  const snapshot = await getFirestore().collection("trainingRequests")
+    .orderBy("createdAt", "desc").limit(200).get();
+  const requests = snapshot.docs.map(doc => publicTrainingRequest(doc.data(), { forStaff: true }))
+    .sort((a, b) => (a.status === "pending" ? 0 : 1) - (b.status === "pending" ? 0 : 1) || b.createdAt - a.createdAt);
+  return { success: true, requests };
+});
+
+function newTraining(ref, course, { trainerId, trainerName, createdBy, requestId, now }) {
+  return {
+    id: ref.id,
+    title: course.title,
+    summary: course.content.slice(0, 200),
+    description: course.content,
+    priceInr: course.feeInr,
+    startDate: course.startDate,
+    endDate: course.endDate,
+    startTime: course.startTime,
+    endTime: course.endTime,
+    startAt: indiaMs(course.startDate, course.startTime),
+    // End date = last session date (owner decision); the 2-day deletion counts from here.
+    endAt: indiaMs(course.endDate, course.endTime),
+    demoUrl: course.demoUrl,
+    trainer: { name: trainerName, linkedinUrl: course.linkedinUrl },
+    trainerId: trainerId || null,
+    requestId: requestId || null,
+    status: "published",
+    enrolledCount: 0,
+    createdBy,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+// Staff approve (publishes the training) or reject (reason required) a request.
+exports.decideTrainingRequest = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  const data = request.data || {};
+  const requestId = cleanId(data.requestId, "request");
+  const decision = data.decision === "approve" ? "approve" : data.decision === "reject" ? "reject" : "";
+  if (!decision) throw new HttpsError("invalid-argument", "Choose approve or reject.");
+  const reason = cleanString(data.reason, 501);
+  if (decision === "reject" && (reason.length < 3 || reason.length > 500)) {
+    throw new HttpsError("invalid-argument", "Give the trainer a reason (3 to 500 characters).");
+  }
+  const sessionLink = decision === "approve" ? cleanHttpsUrl(data.sessionLink, "The session link") : "";
+
+  const db = getFirestore();
+  const requestRef = db.collection("trainingRequests").doc(requestId);
+  const trainingRef = db.collection("trainings").doc();
+
+  return db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(requestRef);
+    if (!snapshot.exists) throw new HttpsError("not-found", "This request could not be found.");
+    const item = snapshot.data();
+    if (item.status !== "pending") throw new HttpsError("failed-precondition", "This request was already decided.");
+    const now = Date.now();
+    let approvedChanges = [];
+
+    if (decision === "approve") {
+      // Staff approve from the New training form, filled in from the request; they may
+      // correct the details there (the trainer's name always comes from the request).
+      // Checked again here, so a request whose start date has passed cannot go live unchanged.
+      const course = cleanCourse(data.course && typeof data.course === "object" ? data.course : item, now);
+      const changed = ["title", "content", "feeInr", "startDate", "endDate", "startTime", "endTime", "linkedinUrl", "demoUrl"]
+        .filter(key => String(course[key] ?? "") !== String(item[key] ?? ""));
+      approvedChanges = changed;
+      const training = newTraining(trainingRef, course, {
+        trainerId: item.requesterId, trainerName: item.trainerName, createdBy: actor.uid, requestId, now
+      });
+      transaction.create(trainingRef, training);
+      if (sessionLink) {
+        transaction.set(trainingRef.collection("private").doc("link"), { link: sessionLink, setBy: actor.uid, setAt: now });
+      }
+      transaction.update(requestRef, {
+        status: "approved", trainingId: trainingRef.id, decidedAt: now, decidedBy: actor.uid, updatedAt: now
+      });
+      notify(transaction, db, item.requesterId, {
+        type: "training_approved",
+        title: "Training approved",
+        message: `Your training ${course.title} was approved and is now listed.`,
+        trainingId: trainingRef.id
+      });
+    } else {
+      transaction.update(requestRef, {
+        status: "rejected", rejectReason: reason, decidedAt: now, decidedBy: actor.uid, updatedAt: now
+      });
+      notify(transaction, db, item.requesterId, {
+        type: "training_rejected",
+        title: "Training request not approved",
+        message: `Your training request ${item.title} was not approved. Reason: ${reason}`
+      });
+    }
+    await writeAudit(transaction, {
+      actor,
+      action: decision === "approve" ? "approveTrainingRequest" : "rejectTrainingRequest",
+      targetType: "trainingRequest",
+      targetId: requestId,
+      detail: decision === "approve" ? { trainingId: trainingRef.id, changed: approvedChanges.join(", ") } : { reason }
+    });
+    return { success: true, trainingId: decision === "approve" ? trainingRef.id : null };
+  });
+});
+
+// Staff post a training directly (owner decision), with the trainer's name typed by staff.
+exports.createTraining = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  const data = request.data || {};
+  const course = cleanCourse(data);
+  const trainerName = cleanString(data.trainerName, 81);
+  if (trainerName.length < 2 || trainerName.length > 80) {
+    throw new HttpsError("invalid-argument", "Enter the trainer's name (2 to 80 characters).");
+  }
+  const sessionLink = cleanHttpsUrl(data.sessionLink, "The session link");
+  const db = getFirestore();
+  const ref = db.collection("trainings").doc();
+  const now = Date.now();
+  const training = newTraining(ref, course, { trainerId: null, trainerName, createdBy: actor.uid, now });
+  await db.runTransaction(async (transaction) => {
+    transaction.create(ref, training);
+    if (sessionLink) transaction.set(ref.collection("private").doc("link"), { link: sessionLink, setBy: actor.uid, setAt: now });
+    await writeAudit(transaction, { actor, action: "createTraining", targetType: "training", targetId: ref.id, detail: { title: training.title } });
+  });
+  return { success: true, training };
+});
+
+// Published trainings that have not ended, soonest first.
+exports.getTrainings = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+  const now = Date.now();
+  const snapshot = await getFirestore().collection("trainings").where("status", "==", "published").limit(300).get();
+  const trainings = snapshot.docs.map(doc => doc.data())
+    .filter(t => Number(t.endAt) >= now)
+    .sort((a, b) => (Number(a.startAt) || 0) - (Number(b.startAt) || 0));
+  return { success: true, trainings };
+});
+
+// Join a free training (paid trainings open with PhonePe in step 2).
+exports.joinTraining = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const trainingId = cleanId(request.data?.trainingId, "training");
+  const db = getFirestore();
+  const trainingRef = db.collection("trainings").doc(trainingId);
+  const enrollmentRef = trainingRef.collection("enrollments").doc(uid);
+
+  return db.runTransaction(async (transaction) => {
+    const profile = await loadActiveProfile(uid, transaction);
+    assertNotStaff(request, profile);
+    const snapshot = await transaction.get(trainingRef);
+    const existing = await transaction.get(enrollmentRef);
+    if (!snapshot.exists || snapshot.data().status !== "published") {
+      throw new HttpsError("not-found", "This training is not available.");
+    }
+    const training = snapshot.data();
+    if (training.trainerId === uid) throw new HttpsError("failed-precondition", "You cannot join your own training.");
+    if (Number(training.endAt) < Date.now()) throw new HttpsError("failed-precondition", "This training has ended.");
+    if (existing.exists) return { success: true, alreadyJoined: true };
+    if (Number(training.priceInr) > 0) {
+      throw new HttpsError("failed-precondition", "Payments for paid trainings open soon.", { reason: "PAYMENT_SOON" });
+    }
+    const now = Date.now();
+    transaction.create(enrollmentRef, {
+      uid,
+      trainingId,
+      name: profile.displayName || "",
+      status: "joined",
+      amountInr: 0,
+      joinedAt: now
+    });
+    transaction.update(trainingRef, { enrolledCount: FieldValue.increment(1), updatedAt: now });
+    return { success: true, alreadyJoined: false };
+  });
+});
+
+// My Learning: trainings I joined (newest first), and whether a session link is ready.
+exports.getMyLearning = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+  const db = getFirestore();
+  const enrollments = await db.collectionGroup("enrollments").where("uid", "==", uid).limit(200).get();
+  const items = await Promise.all(enrollments.docs.map(async doc => {
+    const enrollment = doc.data();
+    const trainingSnapshot = await db.collection("trainings").doc(enrollment.trainingId).get();
+    if (!trainingSnapshot.exists) return null;
+    return { training: trainingSnapshot.data(), status: enrollment.status, joinedAt: Number(enrollment.joinedAt) || 0 };
+  }));
+  return { success: true, items: items.filter(Boolean).sort((a, b) => b.joinedAt - a.joinedAt) };
+});
+
+// The private session link: for people who joined, the trainer, and staff.
+exports.getTrainingLink = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const profile = await loadActiveProfile(uid);
+  const trainingId = cleanId(request.data?.trainingId, "training");
+  const db = getFirestore();
+  const trainingRef = db.collection("trainings").doc(trainingId);
+  const [trainingSnapshot, enrollment, linkSnapshot] = await Promise.all([
+    trainingRef.get(), trainingRef.collection("enrollments").doc(uid).get(), trainingRef.collection("private").doc("link").get()
+  ]);
+  if (!trainingSnapshot.exists) throw new HttpsError("not-found", "This training could not be found.");
+  const allowed = isStaffCaller(request, profile) || trainingSnapshot.data().trainerId === uid ||
+    (enrollment.exists && ["joined", "paid"].includes(enrollment.data().status));
+  if (!allowed) throw new HttpsError("permission-denied", "Join the training to see its session link.");
+  if (!linkSnapshot.exists || !linkSnapshot.data().link) {
+    return { success: true, link: null };
+  }
+  return { success: true, link: linkSnapshot.data().link };
+});
+
+// Staff set or change the private session link (owner decision: staff fill it in).
+exports.setTrainingLink = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  const trainingId = cleanId(request.data?.trainingId, "training");
+  const link = cleanHttpsUrl(request.data?.link, "The session link", { required: true });
+  const db = getFirestore();
+  const trainingRef = db.collection("trainings").doc(trainingId);
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(trainingRef);
+    if (!snapshot.exists) throw new HttpsError("not-found", "This training could not be found.");
+    transaction.set(trainingRef.collection("private").doc("link"), { link, setBy: actor.uid, setAt: Date.now() });
+    await writeAudit(transaction, { actor, action: "setTrainingLink", targetType: "training", targetId: trainingId, detail: {} });
+  });
+  return { success: true };
 });
