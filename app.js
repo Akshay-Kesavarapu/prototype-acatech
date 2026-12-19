@@ -1327,6 +1327,7 @@ function renderUserAppView() {
     else if (currentView === 'drive' && isStaff())        { currentView = 'groups'; renderGroupsView(main); }
     else if (currentView === 'learning')     renderMyLearningView(main);
     else if (currentView === 'profile')      renderProfileView(main);
+    else if (currentView === 'me' && isStaff()) renderProfileView(main);
     else if (currentView === 'me')           renderMeView(main);
     else if (currentView === 'drive')        renderDriveView(main);
     else if (currentView === 'staff')        renderAdminStaffView(main);
@@ -4475,8 +4476,11 @@ function renderProfileView(main) {
 
   const isSA = isSuperAdmin(user);
   const initials = (user.displayName || 'HT').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
+  // Owner decision: staff have no wallet, coins, KYC, enrolments, referral or account deletion,
+  // so in the app their Me and Profile pages are one page.
+  const staffMode = isStaff(user);
 
-  if (isSA) {
+  if (isSA && !superAdminInApp) {
     main.innerHTML = `
       <div class="profile-view-wrap">
         <div style="display:flex; align-items:center; gap:8px; margin-bottom:16px;">
@@ -4539,17 +4543,17 @@ function renderProfileView(main) {
       <div class="profile-view-wrap">
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
           <div style="display:flex; align-items:center; gap:8px;">
-            <button class="chat-inline-back-btn" id="profile-back-btn" aria-label="Back" title="Back">
+            ${staffMode ? '' : `<button class="chat-inline-back-btn" id="profile-back-btn" aria-label="Back" title="Back">
               ${ICONS.back}
-            </button>
-            <div class="list-pane-title" style="margin-bottom:0;">Profile</div>
+            </button>`}
+            <div class="list-pane-title" style="margin-bottom:0;">${staffMode ? 'My account' : 'Profile'}</div>
           </div>
           ${!isEditing ? `
             <button class="btn btn-sm btn-ghost" id="profile-edit-btn" style="font-size:clamp(11.5px, 2vw, 12px); font-weight:700; padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px);">Edit Profile</button>
           ` : ''}
         </div>
 
-        ${!isSA ? renderReferAndEarnCard(user) : ''}
+        ${!staffMode ? renderReferAndEarnCard(user) : ''}
 
         ${isEditing ? `
           <!-- Edit Profile Form Card -->
@@ -4588,11 +4592,17 @@ function renderProfileView(main) {
               <div style="flex:1; min-width:0;">
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                   <span style="font-size:18px; font-weight:800; color:var(--text);">${escHtml(user.displayName)}</span>
-                  ${userIsAdmin ? `<span class="role-pill admin">Admin</span>` : `<span class="role-pill user">User</span>`}
+                  ${isSA ? `<span class="role-pill superadmin">Super-admin</span>` : userIsAdmin ? `<span class="role-pill admin">Admin</span>` : `<span class="role-pill user">User</span>`}
                 </div>
                 <div style="font-size:13px; color:var(--muted); margin-top:2px;">${escHtml(user.email)}</div>
                 <div style="font-size:12px; color:var(--text); margin-top:4px; font-weight:600;">Phone: ${escHtml(maskPhone(user.phone))}</div>
 
+                ${isSA ? `
+                  <button class="btn btn-sm btn-ghost" id="profile-console-btn" style="margin-top:10px; font-size:clamp(11.5px, 2vw, 12.5px); color:var(--primary); padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px); display:inline-flex; align-items:center; gap:6px;">
+                    ${ICONS.shield}
+                    <span>Open super-admin console</span>
+                  </button>
+                ` : ''}
                 ${userIsAdmin ? `
                   <button class="btn btn-sm btn-ghost" id="profile-staff-btn" style="margin-top:10px; font-size:clamp(11.5px, 2vw, 12.5px); color:var(--primary); padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px); display:inline-flex; align-items:center; gap:6px;">
                     ${ICONS.shield}
@@ -4603,6 +4613,11 @@ function renderProfileView(main) {
             </div>
           </div>
 
+          ${staffMode ? `
+          <div class="profile-card" style="font-size:13px; color:var(--muted); line-height:1.5;">
+            Staff accounts post jobs for free and do not need KYC. Applying for jobs, joining or requesting trainings, and the drive are for users only.
+          </div>
+          ` : `
           <!-- KYC Status Card -->
           <div class="profile-card" style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
             <div>
@@ -4639,6 +4654,8 @@ function renderProfileView(main) {
             <button class="btn btn-sm btn-ghost" id="profile-view-learning-btn" style="padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2.5vw, 14px); font-size:clamp(11.5px, 2vw, 12.5px);">View Learning</button>
           </div>
 
+          `}
+
           <!-- Settings & Actions Card -->
           <div class="profile-card" style="display:flex; flex-direction:column; gap:10px;">
             <button class="btn btn-ghost w-full" id="profile-theme-toggle-btn" style="display:flex; align-items:center; justify-content:center; gap:8px;">
@@ -4652,13 +4669,13 @@ function renderProfileView(main) {
           </div>
 
           <!-- Danger Zone Card -->
-          <div class="danger-zone-card">
+          ${staffMode ? '' : `<div class="danger-zone-card">
             <div style="font-size:14px; font-weight:800; color:#EF4444; margin-bottom:4px;">Danger Zone</div>
             <div style="font-size:12px; color:var(--muted); margin-bottom:12px; line-height:1.4;">
               Permanently delete your account. Postings, applications, uploaded files, and coin balance will be erased.
             </div>
             <button class="btn btn-danger" id="profile-delete-acct-btn" style="font-size:clamp(12px, 2vw, 13px); padding:clamp(6px, 1.5vw, 8px) clamp(12px, 2.5vw, 16px);">Delete account</button>
-          </div>
+          </div>`}
         `}
       </div>
     `;
@@ -4751,6 +4768,12 @@ function renderProfileView(main) {
           nameErr.style.display = 'block';
         }
       }
+    });
+
+    document.getElementById('profile-console-btn')?.addEventListener('click', () => {
+      superAdminInApp = false;
+      staffSubTab = 'overview';
+      navigateTo('#/overview');
     });
 
     document.getElementById('profile-staff-btn')?.addEventListener('click', () => {
