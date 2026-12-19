@@ -43,6 +43,15 @@ function assertActiveProfile(snapshot) {
     );
   }
   const profile = snapshot.data();
+  // Owner decision: an account waiting to be deleted (7 days) is locked; signing in again
+  // offers to keep it (cancelAccountDeletion does not use this check).
+  if (profile.status === "deletion_pending") {
+    throw new HttpsError(
+      "failed-precondition",
+      "This account is set to be deleted. Sign in again to keep it.",
+      { reason: "DELETION_PENDING" }
+    );
+  }
   if (profile.status && profile.status !== "active") {
     throw new HttpsError(
       "permission-denied",

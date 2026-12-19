@@ -156,6 +156,40 @@ function applySavedProfile(user, saved) {
   return changed;
 }
 
+/* Shown after sign-in while the account waits to be deleted. Resolves true if the person
+   keeps the account; otherwise signs out and resolves false. */
+function askToKeepAccount(deleteAfter) {
+  const when = deleteAfter
+    ? new Date(deleteAfter).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
+    : 'soon';
+  return new Promise(resolve => {
+    let decided = false;
+    const finish = async (keep) => {
+      if (decided) return;
+      decided = true;
+      if (keep) {
+        const res = await API.cancelAccountDeletion();
+        if (!res.ok) { toast(res.error, 'error'); decided = false; return false; }
+        toast('Welcome back. Your account will not be deleted.', 'success');
+        resolve(true);
+        return;
+      }
+      resolve(false);
+      await doSignOut();
+    };
+    showModal({
+      title: 'Your account is set to be deleted',
+      dismissible: false,
+      body: `<p>You asked to delete this account. It will be deleted for good on <strong>${when}</strong>.</p>
+        <p>Do you want to keep it?</p>`,
+      actions: [
+        { id: 'keep', label: 'Keep my account', cls: 'btn-primary', fn: () => finish(true) },
+        { id: 'signout', label: 'Sign out', cls: 'btn-ghost', fn: () => finish(false) }
+      ]
+    });
+  });
+}
+
 async function connectApiSession(user) {
   if (window.API && typeof API.setCurrentUser === 'function') {
     API.setCurrentUser(user || null);
@@ -164,6 +198,12 @@ async function connectApiSession(user) {
   if (user) {
     try {
       const saved = await syncAccountWithServer(user);
+      // Owner decision: an account waiting to be deleted asks to keep it or sign out.
+      if (saved && saved.status === 'deletion_pending') {
+        const kept = await askToKeepAccount(saved.deleteAfter);
+        if (!kept) return;
+        saved.status = 'active';
+      }
       const changed = applySavedProfile(user, saved);
       console.info('Firestore account synchronized:', user.id);
       if (changed) {

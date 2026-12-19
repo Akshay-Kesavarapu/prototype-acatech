@@ -5335,3 +5335,8 @@ textarea.auto-grow {
 .learning-history-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .learning-history-title { font-weight: 700; color: var(--text); font-size: 15px; }
 .learning-history-line { font-size: 13px; color: var(--muted); margin-top: 4px; }
+
+/* Delete account: what happens */
+.delete-acct-info p { margin: 0 0 10px; line-height: 1.5; }
+.delete-acct-info ul { margin: 0 0 14px; padding-left: 18px; line-height: 1.5; font-size: 13px; color: var(--muted); }
+.delete-acct-info li { margin-bottom: 4px; list-style: disc; }

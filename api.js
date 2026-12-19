@@ -304,6 +304,25 @@
       }
     },
 
+    // Delete account (owner decision): locked for 7 days, then deleted by the daily clean-up.
+    async requestAccountDeletion(confirm) {
+      try {
+        const data = await callServer('requestAccountDeletion', { confirm });
+        return { ok: true, deleteAfter: data.deleteAfter };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not delete the account.' };
+      }
+    },
+
+    async cancelAccountDeletion() {
+      try {
+        const data = await callServer('cancelAccountDeletion');
+        return { ok: true, cancelled: data.cancelled };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not keep the account.' };
+      }
+    },
+
     async setTrainingLink(trainingId, link) {
       try {
         await callServer('setTrainingLink', { trainingId, link });

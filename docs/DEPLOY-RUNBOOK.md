@@ -263,3 +263,28 @@ Owner decisions:
 Notes:
 - Each step handles at most 200 items a run; anything left over goes the next day. One step failing does not stop the others (the audit entry lists failed steps).
 - A training that has payment records (step 2) is never deleted by the clean-up. Payment records must be kept for accounts and tax; decide with step 2 how long and where.
+
+## Fix 13: delete account (19 Dec 2026)
+New functions in the `groups` codebase: `requestAccountDeletion`, `cancelAccountDeletion`. Changed: `dailyCleanup` (deletes accounts whose 7 days are over), `removeJob` and `resolveReport` (shared removal code). Changed in the `accounts` codebase: `syncMyAccount` (tells the app the deletion date).
+
+`lib/guards.js` changed (a locked account is refused with "This account is set to be deleted"). Almost every `groups` function uses it, so redeploy all of them. They are listed by name because `enforceDriveQuota` still cannot be deployed (missing IAM permissions); it is left out on purpose. The `default` codebase does not need redeploying (its functions are staff-only, and staff accounts cannot be deleted). In `accounts`, only `syncMyAccount` changed.
+
+```powershell
+firebase deploy --only "functions:groups:createGroup,functions:groups:updateGroupInfo,functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:ensureMyWallet,functions:groups:getMyWallet,functions:groups:spendCoins,functions:groups:grantCoins,functions:groups:createJob,functions:groups:getPublicJobs,functions:groups:getGroupJobs,functions:groups:getGroups,functions:groups:getMyJobs,functions:groups:sendGroupMessage,functions:groups:getGroupMessages,functions:groups:saveDriveFileMetadata,functions:groups:createJobApplication,functions:groups:getMyJobApplications,functions:groups:decideApplication,functions:groups:withdrawApplication,functions:groups:closeJob,functions:groups:repostJob,functions:groups:removeJob,functions:groups:getResumeLink,functions:groups:sendJobMessage,functions:groups:getJobMessages,functions:groups:deleteDriveFile,functions:groups:getDriveUsage,functions:groups:getMyNotifications,functions:groups:markNotificationsRead,functions:groups:setBlocked,functions:groups:setMuted,functions:groups:getMyBlockList,functions:groups:submitReport,functions:groups:getReports,functions:groups:getReportedChat,functions:groups:resolveReport,functions:groups:submitTrainingRequest,functions:groups:getMyTrainingRequests,functions:groups:getTrainingRequests,functions:groups:decideTrainingRequest,functions:groups:createTraining,functions:groups:getTrainings,functions:groups:joinTraining,functions:groups:getMyLearning,functions:groups:getTrainingLink,functions:groups:setTrainingLink,functions:groups:requestAccountDeletion,functions:groups:cancelAccountDeletion,functions:groups:dailyCleanup"
+```
+```powershell
+firebase deploy --only "functions:accounts:syncMyAccount"
+```
+No rule or index changes. Push the website (`?v=20261219_10`). Fix 11 and Fix 12 must be deployed first.
+
+Owner decisions:
+- Me → Delete account: the user types DELETE (no password). Staff accounts cannot be deleted this way.
+- The account is locked at once and signed out on every device. It is deleted for good after 7 days by the daily clean-up.
+- Signing in during the 7 days shows "Keep my account" or "Sign out" (chosen instead of cancelling silently, so signing in just to look does not cancel it).
+- On deletion: jobs they posted are removed (applicants told; deleted 5 days later); their open applications are withdrawn (posters told) and their name and resume are taken off every application; chats get the normal 5-day countdown; resume drive, job attachments, wallet and coins, notifications, My Learning records, enrolments, training requests, their profile and their sign-in are deleted. Reports stay for staff with the name replaced by "Deleted user".
+- Signing up again with the same email starts fresh, with 30 welcome coins again.
+- If they are the trainer of a training that has not ended, every admin and super-admin gets a bell notice when deletion is asked for, cancelled, and done. The training stays listed under the trainer's name; staff take it over.
+
+Notes:
+- An account that staff disable during the 7 days is not deleted (staff are dealing with it).
+- While locked, the person's jobs stay listed until deletion; applicants can still apply.

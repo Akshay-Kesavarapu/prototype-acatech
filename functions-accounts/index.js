@@ -116,7 +116,9 @@ exports.syncMyAccount = onCall(async (request) => {
       displayName: saved.displayName || "",
       phone: saved.phone || "",
       photoURL: saved.photoURL || "",
-      status: saved.status || "active"
+      status: saved.status || "active",
+      // Set while the account waits to be deleted (owner decision: 7 days).
+      deleteAfter: Number(saved.deleteAfter) || null
     }
   };
 });

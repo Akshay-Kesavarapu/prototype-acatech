@@ -6,9 +6,11 @@ const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getStorage } = require("firebase-admin/storage");
+const { getAuth } = require("firebase-admin/auth");
 
 const {
   STAFF_ROLES,
+  requireSignedIn,
   requireVerified,
   assertNotStaff,
   loadActiveProfile,
@@ -1600,8 +1602,9 @@ exports.repostJob = onCall(async (request) => {
 
 // Removes a job (shared by removeJob and resolveReport). byStaff: staff removing someone
 // else's job (reason required, poster told, audited).
-// auto: { quietSince } when the daily clean-up removes a job after 60 days without activity;
-// the job is left alone if it had activity since then.
+// auto: set when the daily clean-up removes a job.
+//   { quietSince, notifyPoster: true } after 60 days without activity (the job is left alone
+//   if it had activity since then); { } when the poster's account is being deleted.
 async function removeJobNow(db, { jobId, uid, byStaff, actor, reason, preview, auto = null }) {
   const jobRef = db.collection("jobs").doc(jobId);
   const now = Date.now();
@@ -1631,7 +1634,7 @@ async function removeJobNow(db, { jobId, uid, byStaff, actor, reason, preview, a
     }
     const job = jobSnapshot.data();
     if (job.removed) return;
-    if (auto && (Number(job.lastActivity) || 0) > auto.quietSince) { skipped = true; return; }
+    if (auto && auto.quietSince && (Number(job.lastActivity) || 0) > auto.quietSince) { skipped = true; return; }
     if (!byStaff && !auto && job.posterId !== uid) {
       throw new HttpsError("permission-denied", "Only the poster or staff can remove this job.");
     }
@@ -1660,7 +1663,7 @@ async function removeJobNow(db, { jobId, uid, byStaff, actor, reason, preview, a
       }
     }
 
-    if (auto) {
+    if (auto && auto.notifyPoster) {
       notify(transaction, db, job.posterId, {
         type: "job_removed",
         title: "Your job was removed",
@@ -2769,6 +2772,7 @@ exports.setTrainingLink = onCall(async (request) => {
 //  5. Delete trainings 2 days after the last session. People who joined keep a short
 //     "Completed" record in My Learning. A training with payments is never deleted here.
 //  6. Delete job attachments that no live job uses (uploads that were never posted).
+//  Before these: delete accounts whose 7-day wait is over (see "Delete account").
 const CLEANUP_BATCH = 200;
 const ORPHAN_FILE_GRACE_MS = DAY_MS;
 const SYSTEM_ACTOR = { uid: "system", role: "system", email: "" };
@@ -2828,7 +2832,7 @@ async function warnAndRemoveQuietJobs(db, now, summary) {
 
     if (lastActivity < quietSince && warnedAt <= warnedLongEnough) {
       const removed = await removeJobNow(db, {
-        jobId: doc.id, uid: "system", byStaff: false, actor: null, reason: "", preview: doc, auto: { quietSince }
+        jobId: doc.id, uid: "system", byStaff: false, actor: null, reason: "", preview: doc, auto: { quietSince, notifyPoster: true }
       });
       if (removed) summary.jobsRemoved++;
     }
@@ -2938,14 +2942,224 @@ async function deleteOrphanAttachments(db, now, summary) {
   }
 }
 
+
+// ── Delete account (owner decisions, 19 Dec 2026) ────────────────────────────
+// A user types DELETE. The account is locked for 7 days (signed out everywhere); signing in
+// again during that time offers to keep it. After 7 days the daily clean-up deletes it.
+// Staff accounts cannot be deleted this way. Signing up again later with the same email
+// starts fresh (30 welcome coins again; owner decision).
+// If the person is the trainer of a training that has not ended, admins and super-admins
+// are told (when deletion is asked for, cancelled, and done) and take the training over.
+const ACCOUNT_DELETE_DAYS = 7;
+const ACCOUNTS_PER_RUN = 20;
+const DELETED_NAME = "Deleted user";
+
+const indiaDate = ms => new Date(ms).toLocaleDateString("en-IN",
+  { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
+
+async function notifyStaffAboutTrainer(db, uid, name, kind, { now, deleteAfter }) {
+  const trainings = (await db.collection("trainings").where("trainerId", "==", uid).get()).docs
+    .map(doc => doc.data()).filter(t => (Number(t.endAt) || 0) >= now);
+  if (!trainings.length) return 0;
+  const staff = [];
+  for (const role of STAFF_ROLES) {
+    const snapshot = await db.collection("users").where("role", "==", role).get();
+    snapshot.docs.forEach(doc => { if ((doc.data().status || "active") === "active") staff.push(doc.id); });
+  }
+  const batch = db.batch();
+  for (const training of trainings) {
+    const title = training.title || "a training";
+    const message = {
+      requested: `Trainer ${name} asked to delete their account (it will be deleted on ${indiaDate(deleteAfter)}). ` +
+        `Their training ${title} has not ended; staff will need to take it over.`,
+      cancelled: `Trainer ${name} decided to keep their account. Their training ${title} is no longer affected.`,
+      deleted: `Trainer ${name}'s account was deleted. Their training ${title} has not ended; please take it over.`
+    }[kind];
+    for (const staffId of staff) {
+      notify(batch, db, staffId, { type: "trainer_account_deletion", title: "Trainer account deletion", message, trainingId: training.id });
+    }
+  }
+  await batch.commit();
+  return trainings.length;
+}
+
+exports.requestAccountDeletion = onCall(async (request) => {
+  const uid = requireSignedIn(request);
+  const profile = await loadActiveProfile(uid);
+  assertNotStaff(request, profile);
+  if (cleanString(request.data?.confirm, 10) !== "DELETE") {
+    throw new HttpsError("invalid-argument", "Type DELETE to confirm.");
+  }
+  const db = getFirestore();
+  const ref = db.collection("users").doc(uid);
+  const now = Date.now();
+  const deleteAfter = now + ACCOUNT_DELETE_DAYS * DAY_MS;
+  await db.runTransaction(async (transaction) => {
+    await loadActiveProfile(uid, transaction);
+    transaction.update(ref, { status: "deletion_pending", deletionRequestedAt: now, deleteAfter, updatedAt: now });
+  });
+  await notifyStaffAboutTrainer(db, uid, profile.displayName || "A trainer", "requested", { now, deleteAfter });
+  // Signed out on every device; signing in again offers to keep the account.
+  await getAuth().revokeRefreshTokens(uid).catch(() => {});
+  return { success: true, deleteAfter };
+});
+
+// Keeps the account. Deliberately does not use loadActiveProfile (which refuses locked accounts).
+exports.cancelAccountDeletion = onCall(async (request) => {
+  const uid = requireSignedIn(request);
+  const db = getFirestore();
+  const ref = db.collection("users").doc(uid);
+  const now = Date.now();
+  const result = await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists) throw new HttpsError("not-found", "This account was already deleted.");
+    const profile = snapshot.data();
+    if (profile.status !== "deletion_pending") return { cancelled: false, profile };
+    transaction.update(ref, { status: "active", deletionRequestedAt: null, deleteAfter: null, deletionCancelledAt: now, updatedAt: now });
+    return { cancelled: true, profile };
+  });
+  if (result.cancelled) {
+    await notifyStaffAboutTrainer(db, uid, result.profile.displayName || "A trainer", "cancelled", { now });
+  }
+  return { success: true, cancelled: result.cancelled };
+});
+
+async function deleteAccountData(db, uid, profile, now) {
+  const bucket = getStorage().bucket(STORAGE_BUCKET);
+  const name = profile.displayName || "A trainer";
+  const counts = { jobsRemoved: 0, applicationsWithdrawn: 0, files: 0 };
+
+  // Jobs they posted are removed like any removed job: applicants are told, the clean-up
+  // deletes them 5 days later.
+  const jobs = await db.collection("jobs").where("posterId", "==", uid).get();
+  for (const doc of jobs.docs) {
+    if (doc.data().removed) continue;
+    const removed = await removeJobNow(db, {
+      jobId: doc.id, uid: "system", byStaff: false, actor: null,
+      reason: "The poster deleted their account", preview: doc, auto: {}
+    });
+    if (removed) counts.jobsRemoved++;
+  }
+
+  // Their applications: open ones are withdrawn (posters are told), their name and resume are
+  // taken off every application; the chats get the normal 5-day countdown.
+  const applications = await db.collectionGroup("applications").where("applicantId", "==", uid).get();
+  for (const doc of applications.docs) {
+    await db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(doc.ref);
+      if (!snapshot.exists) return;
+      const application = snapshot.data();
+      const jobRef = db.collection("jobs").doc(application.jobId);
+      const jobSnapshot = await transaction.get(jobRef);
+      const changes = { applicantName: DELETED_NAME, fileId: null, resumeName: "", applicantDeleted: true };
+      if (application.status === "applied" || application.status === "accepted") {
+        Object.assign(changes, { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now) });
+        if (jobSnapshot.exists) {
+          const job = jobSnapshot.data();
+          const jobChanges = { updatedAt: now };
+          if (application.status === "accepted") jobChanges.spotsFilled = Math.max(0, (Number(job.spotsFilled) || 0) - 1);
+          transaction.update(jobRef, jobChanges);
+          if (!job.removed) {
+            notify(transaction, db, job.posterId, {
+              type: "application_withdrawn",
+              title: "Application withdrawn",
+              message: `An applicant for ${job.title || "your job"} deleted their account, so their application was withdrawn.`,
+              jobId: application.jobId,
+              applicationId: doc.id
+            });
+          }
+        }
+        counts.applicationsWithdrawn++;
+      }
+      transaction.update(doc.ref, changes);
+    });
+  }
+
+  // Files: resume drive and job attachments.
+  for (const prefix of [`drive/${uid}/`, `jobFiles/${uid}/`]) {
+    const [files] = await bucket.getFiles({ prefix });
+    for (const file of files) {
+      await bucket.file(file.name).delete().catch(() => {});
+      counts.files++;
+    }
+  }
+
+  // Trainings they teach that have not ended: staff are told and take over.
+  await notifyStaffAboutTrainer(db, uid, name, "deleted", { now });
+  const taught = await db.collection("trainings").where("trainerId", "==", uid).get();
+  for (const doc of taught.docs) {
+    await doc.ref.update({ trainerId: null, trainerAccountDeleted: true, updatedAt: now });
+  }
+
+  // Trainings they joined.
+  const enrollments = await db.collectionGroup("enrollments").where("uid", "==", uid).get();
+  for (const doc of enrollments.docs) {
+    const trainingRef = db.collection("trainings").doc(doc.data().trainingId);
+    const training = await trainingRef.get();
+    if (training.exists) {
+      await trainingRef.update({ enrolledCount: Math.max(0, (Number(training.data().enrolledCount) || 0) - 1) });
+    }
+  }
+
+  // Groups they joined.
+  for (const groupId of listOf(profile, "joinedGroups")) {
+    const groupRef = db.collection("groups").doc(groupId);
+    const group = await groupRef.get();
+    if (group.exists) await groupRef.update({ memberCount: Math.max(0, (Number(group.data().memberCount) || 0) - 1) });
+  }
+
+  // Reports keep staff's record, without the person's name.
+  for (const [field, nameField] of [["reporterId", "reporterName"], ["reportedUserId", "reportedName"]]) {
+    const reports = await db.collection("reports").where(field, "==", uid).get();
+    for (const doc of reports.docs) await doc.ref.update({ [nameField]: DELETED_NAME });
+  }
+
+  const refs = [...enrollments.docs.map(doc => doc.ref)];
+  const children = async (ref, name) => (await ref.collection(name).get()).docs.map(doc => doc.ref);
+  const driveRef = db.collection("driveFiles").doc(uid);
+  const noticesRef = db.collection("notifications").doc(uid);
+  const userRef = db.collection("users").doc(uid);
+  refs.push(...await children(driveRef, "files"), driveRef);
+  refs.push(...(await ledgerRef(db, uid).get()).docs.map(doc => doc.ref), walletRef(db, uid));
+  refs.push(...await children(noticesRef, "items"), noticesRef);
+  refs.push(...await children(userRef, "learningHistory"));
+  refs.push(...(await db.collection("trainingRequests").where("requesterId", "==", uid).get()).docs.map(doc => doc.ref));
+  refs.push(...await children(db.collection("pendingIntents").doc(uid), "intents"), db.collection("pendingIntents").doc(uid));
+  refs.push(db.collection("profiles").doc(uid), userRef);
+  await deleteRefs(db, refs);
+
+  await getAuth().deleteUser(uid).catch(error => {
+    if (!String(error?.code || error?.message || "").includes("user-not-found")) throw error;
+  });
+  await writeAudit(null, { actor: SYSTEM_ACTOR, action: "deleteAccount", targetType: "user", targetId: uid, detail: counts });
+  return counts;
+}
+
+async function deleteDueAccounts(db, now, summary) {
+  const snapshot = await db.collection("users").where("deleteAfter", "<", now)
+    .orderBy("deleteAfter", "asc").limit(ACCOUNTS_PER_RUN * 3).get();
+  const due = snapshot.docs.filter(doc => doc.data().status === "deletion_pending" && typeof doc.data().deleteAfter === "number")
+    .slice(0, ACCOUNTS_PER_RUN);
+  for (const doc of due) {
+    try {
+      await deleteAccountData(db, doc.id, doc.data(), now);
+      summary.accountsDeleted++;
+    } catch (error) {
+      console.error(`Deleting account ${doc.id} failed:`, error);
+      summary.failed.push(`account ${doc.id}`);
+    }
+  }
+}
+
 exports.dailyCleanup = onSchedule(
   { schedule: "0 3 * * *", timeZone: "Asia/Kolkata", timeoutSeconds: 540, memory: "512MiB", retryCount: 0 },
   async () => {
     const db = getFirestore();
     const now = Date.now();
-    const summary = { warned: 0, jobsRemoved: 0, chatsDeleted: 0, jobsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, filesDeleted: 0, failed: [] };
+    const summary = { accountsDeleted: 0, warned: 0, jobsRemoved: 0, chatsDeleted: 0, jobsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, filesDeleted: 0, failed: [] };
     // One step failing must not stop the others.
     const steps = [
+      ["accounts", deleteDueAccounts],
       ["quietJobs", warnAndRemoveQuietJobs],
       ["chats", deleteReadOnlyChats],
       ["removedJobs", deleteRemovedJobs],
@@ -2961,7 +3175,7 @@ exports.dailyCleanup = onSchedule(
       }
     }
     await writeAudit(null, { actor: SYSTEM_ACTOR, action: "dailyCleanup", targetType: "system", targetId: "cleanup", detail: {
-      warned: summary.warned, jobsRemoved: summary.jobsRemoved, chatsDeleted: summary.chatsDeleted,
+      accountsDeleted: summary.accountsDeleted, warned: summary.warned, jobsRemoved: summary.jobsRemoved, chatsDeleted: summary.chatsDeleted,
       jobsDeleted: summary.jobsDeleted, trainingsDeleted: summary.trainingsDeleted, trainingsKept: summary.trainingsKept,
       filesDeleted: summary.filesDeleted, failed: summary.failed.join(", ")
     } });

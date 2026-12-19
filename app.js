@@ -858,7 +858,8 @@ function toast(msg, type = 'accent', duration = 3500) {
 
 // ── Modal System ──────────────────────────────────────────────────────────────
 function showModal(opts = {}) {
-  const { title = '', body, message, actions, buttons } = opts;
+  // dismissible: false = tapping outside does not close it (the person must pick a button).
+  const { title = '', body, message, actions, buttons, dismissible = true } = opts;
   const modalBody = body !== undefined ? body : (message !== undefined ? message : '');
   const rawActions = Array.isArray(actions) ? actions : (Array.isArray(buttons) ? buttons : []);
   const safeActions = rawActions.length > 0 ? rawActions.map(a => ({
@@ -898,7 +899,7 @@ function showModal(opts = {}) {
       overlay.remove();
     });
   });
-  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+  if (dismissible) overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
   setTimeout(() => overlay.querySelector('button')?.focus(), 50);
 }
 
@@ -1825,6 +1826,12 @@ async function openNotification(nid) {
   } else if (n.jobId) {
     currentView = 'applications';
     selectedAppId = `${n.jobId}_${user.id}`;
+  } else if (n.trainingId) {
+    // Training approved, or (staff) a trainer is deleting their account: open the training.
+    currentView = 'trainings';
+    if (isSuperAdmin(user)) staffSubTab = 'trainings';
+    navigateTo('#/trainings/' + n.trainingId);
+    return;
   } else {
     return;
   }
@@ -5287,7 +5294,7 @@ function renderProfileView(main) {
           ${staffMode ? '' : `<div class="danger-zone-card">
             <div style="font-size:14px; font-weight:800; color:#EF4444; margin-bottom:4px;">Danger Zone</div>
             <div style="font-size:12px; color:var(--muted); margin-bottom:12px; line-height:1.4;">
-              Permanently delete your account. Postings, applications, uploaded files, and coin balance will be erased.
+              Delete your account. It is locked at once and deleted after 7 days; sign in before then to keep it.
             </div>
             <button class="btn btn-danger" id="profile-delete-acct-btn" style="font-size:clamp(12px, 2vw, 13px); padding:clamp(6px, 1.5vw, 8px) clamp(12px, 2.5vw, 16px);">Delete account</button>
           </div>`}
@@ -5415,27 +5422,31 @@ function renderProfileView(main) {
     document.getElementById('profile-delete-acct-btn')?.addEventListener('click', () => {
       showModal({
         title: 'Delete account',
-        body: 'Are you sure you want to permanently delete your account? All your postings, applications, files, and coin balance will be erased. This cannot be undone.',
+        body: `
+          <div class="delete-acct-info">
+            <p>Your account is locked now and <strong>deleted for good after 7 days</strong>. Sign in during those 7 days if you change your mind.</p>
+            <ul>
+              <li>Jobs you posted are removed, and their applicants are told.</li>
+              <li>Your applications are withdrawn, and your name and resume are taken off them.</li>
+              <li>Your resume drive, coins, notifications and My Learning are deleted.</li>
+              <li>Your chats become read-only and are deleted 5 days later.</li>
+              <li>If you sign up again later, you start a new account.</li>
+            </ul>
+            <label class="auth-label" for="delete-acct-confirm">Type DELETE to confirm</label>
+            <input class="input" id="delete-acct-confirm" autocomplete="off" autocapitalize="characters" style="width:100%;box-sizing:border-box;">
+          </div>`,
         actions: [
           {
             id: 'confirm_del_acct',
-            label: 'Delete permanently',
+            label: 'Delete my account',
             cls: 'btn-danger',
             fn: async () => {
-              const res = await API.deleteAccount(user.id);
-              if (res && res.ok) {
-                STATE.users = (STATE.users || []).filter(u => u.id !== user.id);
-                STATE.jobs = (STATE.jobs || []).filter(j => j.posterId !== user.id);
-                STATE.applications = (STATE.applications || []).filter(a => a.applicantId !== user.id);
-                STATE.driveFiles = (STATE.driveFiles || []).filter(f => f.ownerId !== user.id);
-                currentUserId = null;
-                saveSelf();
-                saveState();
-                toast('Account deleted', 'info');
-                render();
-              } else {
-                toast(res?.error || 'Failed to delete account', 'error');
-              }
+              const typed = (document.getElementById('delete-acct-confirm')?.value || '').trim();
+              if (typed !== 'DELETE') { toast('Type DELETE in capital letters to confirm.', 'error'); return false; }
+              const res = await API.requestAccountDeletion(typed);
+              if (!res.ok) { toast(res.error, 'error'); return false; }
+              toast(`Your account will be deleted on ${new Date(res.deleteAfter).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}. Sign in before then to keep it.`, 'info');
+              await doSignOut();
             }
           },
           { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
