@@ -154,8 +154,27 @@ async function writeAudit(writer, { actor, action, targetType, targetId, detail 
   return ref.id;
 }
 
+// App Check (owner decision, 19 Dec 2026). Every callable function is made with appCheckedCall.
+//   "watch":   calls without a valid App Check token still work, but each one is logged
+//              ("App Check: call without a valid token"), so we can see who would be refused.
+//   "enforce": such calls are refused before the function runs.
+// Start with "watch". Switch to "enforce" once the logs show only calls you do not recognise,
+// then redeploy every codebase. See docs/DEPLOY-RUNBOOK.md, Fix 14.
+const APP_CHECK_MODE = "watch";
+
+function appCheckedCall(onCall, handler) {
+  return onCall({ enforceAppCheck: APP_CHECK_MODE === "enforce" }, async (request) => {
+    if (!request.app && APP_CHECK_MODE === "watch") {
+      console.warn("App Check: call without a valid token", { uid: request.auth?.uid || null });
+    }
+    return handler(request);
+  });
+}
+
 module.exports = {
   STAFF_ROLES,
+  APP_CHECK_MODE,
+  appCheckedCall,
   requireSignedIn,
   requireVerified,
   assertActiveProfile,

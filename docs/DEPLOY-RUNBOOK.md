@@ -288,3 +288,44 @@ Owner decisions:
 Notes:
 - An account that staff disable during the 7 days is not deleted (staff are dealing with it).
 - While locked, the person's jobs stay listed until deletion; applicants can still apply.
+
+
+## Fix 14: App Check, step 1 = watch (19 Dec 2026)
+App Check proves that calls come from the HireTrainers website, so a script elsewhere that copies the public Firebase settings cannot use the functions, database or storage.
+
+What changed:
+- `firebase.js`: starts App Check with reCAPTCHA Enterprise once `APP_CHECK_SITE_KEY` is filled in. While it is empty, App Check is off and nothing changes.
+- `lib/guards.js` (all three folders) and every `index.js`: every callable function goes through `appCheckedCall`. `APP_CHECK_MODE = "watch"`: calls without a valid token still work, but each is logged as "App Check: call without a valid token".
+
+Deploy all callable functions (the wrapper changed in every codebase). This list already includes everything from Fix 13. `enforceDriveQuota` is left out on purpose (still blocked; it is a Storage trigger, App Check does not apply to it).
+```powershell
+firebase deploy --only "functions:groups:createGroup,functions:groups:updateGroupInfo,functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:ensureMyWallet,functions:groups:getMyWallet,functions:groups:spendCoins,functions:groups:grantCoins,functions:groups:createJob,functions:groups:getPublicJobs,functions:groups:getGroupJobs,functions:groups:getGroups,functions:groups:getMyJobs,functions:groups:sendGroupMessage,functions:groups:getGroupMessages,functions:groups:saveDriveFileMetadata,functions:groups:createJobApplication,functions:groups:getMyJobApplications,functions:groups:decideApplication,functions:groups:withdrawApplication,functions:groups:closeJob,functions:groups:repostJob,functions:groups:removeJob,functions:groups:getResumeLink,functions:groups:sendJobMessage,functions:groups:getJobMessages,functions:groups:deleteDriveFile,functions:groups:getDriveUsage,functions:groups:getMyNotifications,functions:groups:markNotificationsRead,functions:groups:setBlocked,functions:groups:setMuted,functions:groups:getMyBlockList,functions:groups:submitReport,functions:groups:getReports,functions:groups:getReportedChat,functions:groups:resolveReport,functions:groups:submitTrainingRequest,functions:groups:getMyTrainingRequests,functions:groups:getTrainingRequests,functions:groups:decideTrainingRequest,functions:groups:createTraining,functions:groups:getTrainings,functions:groups:joinTraining,functions:groups:getMyLearning,functions:groups:getTrainingLink,functions:groups:setTrainingLink,functions:groups:requestAccountDeletion,functions:groups:cancelAccountDeletion,functions:groups:dailyCleanup"
+```
+```powershell
+firebase deploy --only "functions:accounts:syncMyAccount"
+```
+```powershell
+firebase deploy --only "functions:default:setUserRole,functions:default:createStaffAccount,functions:default:listAuthUsers,functions:default:setUserDisabled"
+```
+Push the website (`?v=20261219_11`).
+
+### Your steps in the console (once)
+1. Firebase console → your project → **Build → App Check** → **Get started** → **Apps** tab → click your web app → choose **reCAPTCHA Enterprise**. If asked, turn on the reCAPTCHA Enterprise API.
+2. It asks for a site key. Open **Google Cloud console → Security → reCAPTCHA** → **Create key**:
+   - Display name: `HireTrainers website`; Application type: **Web**.
+   - Domains: every address the website runs on (for example `hiretrainers.in`, `www.hiretrainers.in` and the `github.io` address). Do not add `localhost`.
+   - Leave the checkbox challenge OFF (score-based, invisible to users). Create, then copy the **key ID**.
+3. Paste that key ID in App Check and press **Save** (leave the token time at the default).
+4. Send me the key ID. It is a public site key, safe to share and to put in Git (not like the PhonePe keys). I put it in `firebase.js`, you push the website.
+5. Local testing on your computer: open the site on `localhost`, open the browser console (F12), copy the line "App Check debug token: …", then in App Check → Apps → ⋮ → **Manage debug tokens** → add it. Never send this debug token to anyone or put it in code.
+
+### Watching (about a week after the key is live)
+- Firebase console → App Check → **APIs** tab: Cloud Firestore and Cloud Storage show verified and unverified requests. Most should be verified.
+- Google Cloud console → **Logging** → search `App Check: call without a valid token` to see function calls that would be refused.
+
+### Step 2 = enforce (later, after the week)
+- Firestore and Storage: App Check → APIs → each → **Enforce**.
+- Functions: I change `APP_CHECK_MODE` to `"enforce"` in `lib/guards.js`, and you redeploy the three commands above.
+- Old browser tabs from before the key went live will need a reload.
+
+Cost: reCAPTCHA Enterprise has a free monthly allowance (check the reCAPTCHA pricing page in Google Cloud). One check happens about once an hour per open browser, so a small site stays within it.

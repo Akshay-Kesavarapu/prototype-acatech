@@ -267,7 +267,8 @@ class FakeAuth {
 // function taking a request).
 const world = new World();
 const fakes = {
-  "firebase-functions/v2/https": { onCall: handler => handler, HttpsError },
+  // onCall(handler) or onCall(options, handler), like the real one.
+  "firebase-functions/v2/https": { onCall: (options, handler) => (typeof options === "function" ? options : handler), HttpsError },
   "firebase-functions/v2": { setGlobalOptions() {} },
   "firebase-functions/v2/storage": { onObjectFinalized: (options, handler) => handler },
   "firebase-functions/v2/scheduler": { onSchedule: (options, handler) => handler },
@@ -328,10 +329,11 @@ function asUser(uid, { verified = true, role, authTime, data = {} } = {}) {
   const token = { email_verified: verified, email: `${uid}@example.com` };
   if (role) token.role = role;
   token.auth_time = authTime !== undefined ? authTime : Math.floor(Date.now() / 1000) - 10;
-  return { auth: { uid, token }, data };
+  // app: a valid App Check token, as the real website sends.
+  return { auth: { uid, token }, app: { appId: "test-app" }, data };
 }
 
-function anonymous(data = {}) { return { auth: null, data }; }
+function anonymous(data = {}) { return { auth: null, app: { appId: "test-app" }, data }; }
 
 // Registers a normal user's profile and sign-in record in the fake world.
 function addUser(uid, { role = "user", status = "active", verified = true, joinedGroups } = {}) {

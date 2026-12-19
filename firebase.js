@@ -1,5 +1,9 @@
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+import {
+  initializeAppCheck,
+  ReCaptchaEnterpriseProvider
+} from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app-check.js";
 
 import {
   getAuth,
@@ -20,6 +24,28 @@ const firebaseConfig = {
 };
 
 export const app = initializeApp(firebaseConfig);
+
+// App Check (owner decision, 19 Dec 2026): proves that calls come from this website, so
+// scripts elsewhere cannot use the server functions, database or storage.
+// The reCAPTCHA Enterprise SITE key is public and safe in Git (it is not a secret).
+// Empty = App Check is off. See docs/DEPLOY-RUNBOOK.md, Fix 14.
+const APP_CHECK_SITE_KEY = "";
+
+if (APP_CHECK_SITE_KEY) {
+  // Local testing (localhost): the browser console prints a debug token once. Add it in the
+  // Firebase console (App Check > Apps > Manage debug tokens). Never put that token in code.
+  if (["localhost", "127.0.0.1"].includes(location.hostname)) {
+    self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+  }
+  try {
+    initializeAppCheck(app, {
+      provider: new ReCaptchaEnterpriseProvider(APP_CHECK_SITE_KEY),
+      isTokenAutoRefreshEnabled: true
+    });
+  } catch (error) {
+    console.error("App Check could not start:", error);
+  }
+}
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 export const db = getFirestore(app);

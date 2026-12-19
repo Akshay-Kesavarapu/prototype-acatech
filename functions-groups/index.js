@@ -1,5 +1,5 @@
 const crypto = require("node:crypto");
-const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { onCall: plainOnCall, HttpsError } = require("firebase-functions/v2/https");
 const { onObjectFinalized } = require("firebase-functions/v2/storage");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
@@ -15,8 +15,12 @@ const {
   assertNotStaff,
   loadActiveProfile,
   requireStaff,
-  writeAudit
+  writeAudit,
+  appCheckedCall
 } = require("./lib/guards");
+
+// Every callable function checks App Check (watch or enforce, see lib/guards.js).
+const onCall = handler => appCheckedCall(plainOnCall, handler);
 
 initializeApp();
 setGlobalOptions({ region: "asia-south1", maxInstances: 5 });

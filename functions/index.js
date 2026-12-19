@@ -1,10 +1,13 @@
-const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { onCall: plainOnCall, HttpsError } = require("firebase-functions/v2/https");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 
-const { requireStaff, writeAudit } = require("./lib/guards");
+const { requireStaff, writeAudit, appCheckedCall } = require("./lib/guards");
+
+// Every callable function checks App Check (watch or enforce, see lib/guards.js).
+const onCall = handler => appCheckedCall(plainOnCall, handler);
 
 initializeApp();
 
