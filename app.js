@@ -147,7 +147,97 @@ function showMyRepostedJob(job) {
   saveListCache();
 }
 
-const REPOST_GAP_MS = 24 * 60 * 60 * 1000;
+// Free, once every 2 hours (owner decision).
+const REPOST_GAP_MS = 2 * 60 * 60 * 1000;
+
+// Every time a job was posted (first post, then reposts). Old jobs have only createdAt.
+function postedTimesOf(job) {
+  const times = Array.isArray(job.postedTimes) ? job.postedTimes.map(Number).filter(Number.isFinite) : [];
+  return times.length ? times : [Number(job.createdAt) || 0];
+}
+
+function waitText(ms) {
+  const minutes = Math.ceil(ms / 60000);
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+
+// The Repost button above the group's send button: pick one of your own jobs in this group.
+async function openRepostPicker(gid) {
+  const user = me();
+  await ensureMyJobs();
+  const mine = (STATE.jobs || [])
+    .filter(j => j.posterId === user.id && j.groupId === gid && !j.removed)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  const rows = mine.map(j => {
+    const wait = (Number(j.createdAt) || 0) + REPOST_GAP_MS - Date.now();
+    return `
+      <div class="repost-pick-row">
+        <div style="min-width:0;flex:1;">
+          <div class="repost-pick-title">${escHtml(j.title)}</div>
+          <div class="text-xs text-muted">Last posted ${timeAgo(j.createdAt)}${j.closed ? ' · closed (reposting reopens it)' : ''}</div>
+        </div>
+        ${wait > 0
+          ? `<span class="text-xs text-muted" style="white-space:nowrap;">In ${waitText(wait)}</span>`
+          : `<button class="btn btn-sm btn-primary repost-pick-btn" data-jid="${j.id}">Repost</button>`}
+      </div>`;
+  }).join('');
+
+  showModal({
+    title: 'Repost a job',
+    body: mine.length
+      ? `<div class="text-sm text-muted" style="margin-bottom:10px;">The same job is posted again at the bottom of this group. Applicants and chats stay. Free, once every 2 hours.</div>${rows}`
+      : '<div class="text-sm text-muted">You have no jobs in this group yet.</div>',
+    actions: [{ id: 'close', label: 'Close', cls: 'btn-ghost' }]
+  });
+
+  document.querySelectorAll('.repost-pick-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      document.querySelectorAll('.repost-pick-btn').forEach(b => { b.disabled = true; });
+      const res = await API.repostJob(btn.dataset.jid);
+      if (!res.ok) {
+        toast(res.error, 'error');
+        document.querySelectorAll('.repost-pick-btn').forEach(b => { b.disabled = false; });
+        return;
+      }
+      btn.closest('.modal-overlay')?.remove();
+      showMyRepostedJob(res.job);
+      saveState();
+      toast(res.reopened ? 'Job reposted and open for applications again' : 'Job reposted', 'success');
+      render();
+    });
+  });
+}
+
+// Long text shows its start with "Read more", like WhatsApp. Nothing is cut on the server:
+// the character limits stay the same.
+const READ_MORE_CHARS = 350;
+const READ_MORE_LINES = 7;
+function readMoreHtml(text) {
+  const value = String(text || '');
+  let cut = value.length > READ_MORE_CHARS ? READ_MORE_CHARS : -1;
+  let lineBreaks = 0;
+  for (let i = 0; i < value.length && (cut < 0 || i < cut); i++) {
+    if (value[i] === '\n' && ++lineBreaks >= READ_MORE_LINES) { cut = i; break; }
+  }
+  if (cut < 0) return escHtml(value);
+  return `<span class="rm-short">${escHtml(value.slice(0, cut).trimEnd())}… </span><span class="rm-full" hidden>${escHtml(value)}</span><button type="button" class="read-more-btn">Read more</button>`;
+}
+document.addEventListener('click', e => {
+  const btn = e.target && e.target.closest ? e.target.closest('.read-more-btn') : null;
+  if (!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const box = btn.parentElement;
+  box.querySelector('.rm-short')?.remove();
+  const full = box.querySelector('.rm-full');
+  if (full) full.hidden = false;
+  btn.remove();
+});
 
 function showMyNewJob(job) {
   rememberJobs([job]);
@@ -739,6 +829,7 @@ const ICONS = {
   folder: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
   user: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
   bell: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`,
+  repost: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
   paperclip: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
   search: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
   plus: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
@@ -1166,6 +1257,17 @@ function updateImmersiveMode() {
   document.body.classList.toggle('in-detail-screen', isDetailScreen);
 }
 
+// True from page load until Firebase says whether someone is still signed in. Meanwhile a
+// loading ring shows instead of the login page (auth.js clears it).
+let authRestoring = true;
+function finishAuthRestore() {
+  if (!authRestoring) return;
+  authRestoring = false;
+  render();
+}
+// Never leave the ring up for ever (for example if Firebase cannot be reached).
+setTimeout(finishAuthRestore, 10000);
+
 function render() {
   const appEl = document.getElementById('app');
   if (!appEl) return;
@@ -1175,6 +1277,10 @@ function render() {
     runLifecycleTriggers();
 
     const user = me();
+    if (!user && authRestoring) {
+      appEl.innerHTML = '<div class="app-loading" role="status" aria-label="Loading"><span class="app-loading-ring"></span></div>';
+      return;
+    }
     if (!user) {
       renderAuth(appEl);
       return;
@@ -1596,6 +1702,93 @@ function toggleNotificationsSlideover() {
 // The admin's normal Groups tab stays the ordinary user view (composer, apply links).
 // Moderation happens only inside Staff!
 // ═══════════════════════════════════════════════════════════════════════════════
+// A group's icon (owner decision: optional, set by staff), or the default type icon.
+function groupAvatarHtml(group, size) {
+  const style = size ? `width:${size}px;height:${size}px;flex-shrink:0;` : '';
+  if (group.iconUrl) {
+    return `<div class="avatar group-icon-avatar" style="${style}"><img src="${escHtml(group.iconUrl)}" alt=""></div>`;
+  }
+  return `<div class="avatar ${group.type === 'technical' ? 'avatar-primary' : 'avatar-jade'}" style="${style}">
+        ${group.type === 'technical' ? ICONS.code : ICONS.presentation}
+      </div>`;
+}
+
+// Tapping the group name shows its info, like WhatsApp: icon, description, members, created.
+function showGroupInfo(gid) {
+  const group = (STATE.groups || []).find(g => g.id === gid);
+  if (!group) return;
+  const members = Number(group.memberCount) || 0;
+  const created = group.createdAt
+    ? new Date(group.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
+    : '—';
+  showModal({
+    title: 'Group info',
+    body: `
+      <div class="group-info">
+        ${groupAvatarHtml(group, 80)}
+        <div class="group-info-name">${escHtml(group.name)}</div>
+        <div class="text-xs text-muted">${group.type === 'technical' ? 'Technical' : 'Non-technical'} group</div>
+        <div class="group-info-section">
+          <div class="group-info-label">Description</div>
+          <div class="group-info-text">${group.description ? readMoreHtml(group.description) : '<span class="text-muted">No description yet.</span>'}</div>
+        </div>
+        <div class="group-info-stats">
+          <div><div class="group-info-num">${members}</div><div class="text-xs text-muted">member${members === 1 ? '' : 's'}</div></div>
+          <div><div class="group-info-num">${Number(group.postCount) || 0}</div><div class="text-xs text-muted">posts</div></div>
+        </div>
+        <div class="text-xs text-muted">Created ${escHtml(created)}</div>
+      </div>`,
+    actions: isStaff()
+      ? [{ id: 'edit', label: 'Edit info', cls: 'btn-primary', fn: () => { setTimeout(() => showGroupInfoEditor(gid), 0); } },
+         { id: 'close', label: 'Close', cls: 'btn-ghost' }]
+      : [{ id: 'close', label: 'Close', cls: 'btn-ghost' }]
+  });
+}
+
+// Staff edit a group's description and icon.
+function showGroupInfoEditor(gid) {
+  const group = (STATE.groups || []).find(g => g.id === gid);
+  if (!group) return;
+  showModal({
+    title: `Edit ${escHtml(group.name)}`,
+    body: `
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div>
+          <label class="auth-label">Description (optional, up to 500 characters)</label>
+          <textarea class="input auto-grow" id="grp-info-desc" rows="3" maxlength="500" style="width:100%;box-sizing:border-box;">${escHtml(group.description || '')}</textarea>
+        </div>
+        <div>
+          <label class="auth-label">Icon (optional, JPG or PNG, up to 1 MB)</label>
+          <input class="input" type="file" id="grp-info-icon" accept="image/jpeg,image/png">
+          ${group.iconUrl ? `<label class="text-xs" style="display:flex;gap:6px;align-items:center;margin-top:6px;"><input type="checkbox" id="grp-info-remove-icon"> Remove the current icon</label>` : ''}
+        </div>
+      </div>`,
+    actions: [
+      {
+        id: 'save',
+        label: 'Save',
+        cls: 'btn-primary',
+        fn: async () => {
+          const description = document.getElementById('grp-info-desc')?.value || '';
+          const iconFile = document.getElementById('grp-info-icon')?.files?.[0] || null;
+          const removeIcon = Boolean(document.getElementById('grp-info-remove-icon')?.checked);
+          if (iconFile && (!['image/jpeg', 'image/png'].includes(iconFile.type) || iconFile.size > 1024 * 1024)) {
+            toast('The icon must be a JPG or PNG of at most 1 MB.', 'error');
+            return false;
+          }
+          const res = await API.updateGroupInfo(gid, { description, iconFile, removeIcon });
+          if (!res.ok) { toast(res.error, 'error'); return false; }
+          Object.assign(group, res.group);
+          saveListCache();
+          toast('Group info saved', 'success');
+          render();
+        }
+      },
+      { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
+    ]
+  });
+}
+
 // A group's posts are for its members (owner decision). Staff see every group.
 function isGroupMember(group, user = me()) {
   return Boolean(group) && (isStaff(user) || group.joined !== false);
@@ -1629,9 +1822,7 @@ function renderGroupsView(main) {
     if (!joined) {
       return `
     <div class="list-row ${isSelected ? 'selected' : ''}" data-gid="${g.id}">
-      <div class="avatar ${g.type === 'technical' ? 'avatar-primary' : 'avatar-jade'}">
-        ${g.type === 'technical' ? ICONS.code : ICONS.presentation}
-      </div>
+      ${groupAvatarHtml(g)}
       <div class="list-row-content">
         <div class="list-row-title">${escHtml(g.name)}</div>
         <div class="list-row-meta">${members} member${members === 1 ? '' : 's'} · ${postCount} post${postCount === 1 ? '' : 's'}</div>
@@ -1644,9 +1835,7 @@ function renderGroupsView(main) {
 
     return `
     <div class="list-row ${isSelected ? 'selected' : ''}" data-gid="${g.id}">
-      <div class="avatar ${g.type === 'technical' ? 'avatar-primary' : 'avatar-jade'}">
-        ${g.type === 'technical' ? ICONS.code : ICONS.presentation}
-      </div>
+      ${groupAvatarHtml(g)}
       <div class="list-row-content">
         <div class="list-row-title">${escHtml(g.name)}</div>
         <div class="list-row-meta">${escHtml(preview)}</div>
@@ -1742,11 +1931,10 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       <div style="font-size:15px;font-weight:700;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(group.name)}</div>
     </div>
     <div class="group-join-panel">
-      <div class="avatar ${group.type === 'technical' ? 'avatar-primary' : 'avatar-jade'}" style="width:56px;height:56px;">
-        ${group.type === 'technical' ? ICONS.code : ICONS.presentation}
-      </div>
+      ${groupAvatarHtml(group, 56)}
       <div style="font-size:18px;font-weight:800;color:var(--text);">${escHtml(group.name)}</div>
       <div class="text-sm text-muted">${members} member${members === 1 ? '' : 's'} · ${Number(group.postCount) || 0} posts</div>
+      ${group.description ? `<div class="group-info-text" style="max-width:420px;text-align:center;">${readMoreHtml(group.description)}</div>` : ''}
       <div class="text-sm text-muted" style="max-width:320px;">Join this group to see its jobs and post your own. Joining is free, and you can leave any time.</div>
       <button class="btn btn-primary" id="group-join-panel-btn">Join group</button>
     </div>`;
@@ -1780,7 +1968,12 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
   const postCount = Math.max(Number(group.postCount) || 0, jobs.length);
   const user = me();
 
-  const bubbleRows = jobs.map(j => {
+  // A repost is the same job posted again: each posting time is its own message, and the
+  // earlier messages stay where they were (owner decision).
+  const posts = jobs.flatMap(j => postedTimesOf(j).map((at, i) => ({ j, at, isRepost: i > 0 })))
+    .sort((a, b) => a.at - b.at);
+
+  const bubbleRows = posts.map(({ j, at, isRepost }) => {
     const poster = getUser(j.posterId);
     const posterHandle = poster?.handle || 'user-unknown';
     const isMine = (j.posterId === user.id);
@@ -1791,7 +1984,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
 
     let contentHtml = '';
     if (j.postType === 'template') {
-      contentHtml = `<div class="bubble-template-text">${escHtml(j.template.slice(0, 160))}${j.template.length > 160 ? '…' : ''}</div>`;
+      contentHtml = `<div class="bubble-template-text">${readMoreHtml(j.template || '')}</div>`;
     } else {
       const skillsHtml = (j.skills || []).map(s => `<span class="chip skill">${escHtml(s)}</span>`).join('');
       contentHtml = `
@@ -1802,12 +1995,14 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     return `
     <div class="bubble-wrap ${isMine ? 'mine' : 'theirs'}">
       <div class="bubble-card">
+        ${isRepost ? `<div class="bubble-repost-tag">${ICONS.repost} Reposted</div>` : ''}
         <div class="bubble-header">
           <span class="bubble-handle">${escHtml(posterHandle)}</span>
-          <span class="bubble-time">${timeAgo(j.createdAt)}</span>
+          <span class="bubble-time">${timeAgo(at)}</span>
         </div>
         <div class="bubble-title">${escHtml(j.title)}</div>
         ${contentHtml}
+        ${jobAttachmentHtml(j)}
         <div class="bubble-footer">
           ${isMine ? `
             <span class="text-xs text-muted">${spotsText(j)}</span>
@@ -1816,7 +2011,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
           ` : `
             <span class="text-xs text-muted">${j.closed ? 'Applications closed' : 'Currently filled — may reopen'}</span>
           `}
-          <span class="bubble-footer-meta">${appsCount} applied · ${timeAgoShort(j.createdAt)}</span>
+          <span class="bubble-footer-meta">${appsCount} applied · ${timeAgoShort(at)}</span>
         </div>
       </div>
     </div>`;
@@ -1828,13 +2023,13 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       <button class="chat-inline-back-btn" id="group-feed-back" aria-label="Back to groups" title="Back to groups">
         ${ICONS.back}
       </button>
-      <div class="avatar ${group.type === 'technical' ? 'avatar-primary' : 'avatar-jade'}" style="width:32px;height:32px;flex-shrink:0;">
-        ${group.type === 'technical' ? ICONS.code : ICONS.presentation}
-      </div>
-      <div style="min-width:0">
+      <button class="group-info-trigger" id="group-info-btn" title="Group info" aria-label="Group info">
+      ${groupAvatarHtml(group, 32)}
+      <div style="min-width:0;text-align:left;">
         <div style="font-size:15px;font-weight:700;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);">${escHtml(group.name)}</div>
-        <div class="text-xs text-muted" style="line-height:1.2;">${postCount} postings${isStaff(user) ? '' : ' · 1 coin per post'}</div>
+        <div class="text-xs text-muted" style="line-height:1.2;">${Number(group.memberCount) || 0} members · tap for group info</div>
       </div>
+      </button>
     </div>
     ${isStaff(user) ? '' : `<button class="btn btn-sm btn-ghost" id="group-leave-btn" title="Leave this group">Leave</button>`}
   </div>
@@ -1859,9 +2054,15 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
           <span class="composer-required" aria-hidden="true" title="Required">*</span>
         </div>
       </div>
+      <div id="composer-attach-chip"></div>
       <div class="composer-row">
+        <button class="composer-attach-btn" id="composer-attach-btn" type="button" aria-label="Attach a file" title="Attach a file (PDF, image, XLSX, DOC; up to 5 MB)">${ICONS.paperclip}</button>
+        <input type="file" id="composer-attach-input" accept="${JOB_ATTACH_ACCEPT}" hidden>
         <textarea class="input auto-grow" id="composer-template" rows="1" placeholder="Type your job requirements"></textarea>
-        <button class="btn-round" id="composer-send-btn" aria-label="Send job posting">${ICONS.send}</button>
+        <div class="composer-actions">
+          <button class="btn-round btn-round-ghost" id="composer-repost-btn" aria-label="Repost one of your jobs" title="Repost one of your jobs">${ICONS.repost}</button>
+          <button class="btn-round" id="composer-send-btn" aria-label="Send job posting">${ICONS.send}</button>
+        </div>
       </div>
       <div class="composer-footer">
         <a href="#" id="composer-form-link" class="link-utility">Use the form instead</a>
@@ -1929,12 +2130,38 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     openJobFormModal(gid);
   });
 
-  document.getElementById('composer-send-btn')?.addEventListener('click', async () => {
+  document.getElementById('composer-repost-btn')?.addEventListener('click', () => openRepostPicker(gid));
+  drawComposerAttachment(gid);
+  document.getElementById('composer-attach-btn')?.addEventListener('click', () => {
+    document.getElementById('composer-attach-input')?.click();
+  });
+  document.getElementById('composer-attach-input')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const problem = jobAttachmentProblem(file);
+    if (problem) { toast(problem, 'error'); return; }
+    composerAttachment = { gid, file };
+    composerRequestId = null;   // a different file is a different post upload
+    drawComposerAttachment(gid);
+  });
+  document.getElementById('group-info-btn')?.addEventListener('click', () => showGroupInfo(gid));
+
+  document.getElementById('composer-send-btn')?.addEventListener('click', async (e) => {
+    const sendBtn = e.currentTarget;
+    if (sendBtn.disabled) return;
     const title = document.getElementById('composer-title')?.value.trim();
     const template = document.getElementById('composer-template')?.value.trim();
     if (!title) { toast('Job title is required', 'error'); return false; }
 
-    await createJobPost({
+    // The same composed post keeps its requestId until it is published, so a retry after a
+    // slow or failed answer can never publish it twice.
+    if (!composerRequestId) composerRequestId = newRequestId();
+    sendBtn.disabled = true;
+    const attachmentFile = composerAttachment && composerAttachment.gid === gid ? composerAttachment.file : null;
+    const posted = await createJobPost({
+      requestId: composerRequestId,
+      attachmentFile,
       groupId: gid,
       title,
       postType: 'template',
@@ -1945,23 +2172,87 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       pay: '',
       endDate: ''
     });
+    if (posted) { composerRequestId = null; composerAttachment = null; drawComposerAttachment(gid); }
+    if (sendBtn.isConnected) sendBtn.disabled = false;
   });
+}
+let composerRequestId = null;
+let composerAttachment = null;   // { gid, file } chosen in a group's composer
+
+// Job post attachment (owner decision): one PDF, JPG, PNG, XLSX, DOC or DOCX of at most 5 MB.
+const JOB_ATTACH_ACCEPT = '.pdf,.jpg,.jpeg,.png,.xlsx,.doc,.docx';
+function jobAttachmentProblem(file) {
+  const extension = (file.name.toLowerCase().match(/\.[a-z0-9]+$/) || [''])[0];
+  if (!JOB_ATTACH_ACCEPT.split(',').includes(extension)) return 'Attach a PDF, JPG, PNG, XLSX, DOC or DOCX file.';
+  if (!file.size || file.size > 5 * 1024 * 1024) return 'The attachment must be at most 5 MB.';
+  return '';
+}
+function fileSizeText(bytes) {
+  const n = Number(bytes) || 0;
+  return n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+function drawComposerAttachment(gid) {
+  const box = document.getElementById('composer-attach-chip');
+  if (!box) return;
+  const chosen = composerAttachment && composerAttachment.gid === gid ? composerAttachment.file : null;
+  box.innerHTML = chosen ? `
+    <div class="attach-chip">
+      ${ICONS.paperclip}
+      <span class="attach-chip-name">${escHtml(chosen.name)}</span>
+      <span class="text-xs text-muted">${fileSizeText(chosen.size)}</span>
+      <button type="button" class="attach-chip-remove" id="composer-attach-remove" aria-label="Remove attachment">✕</button>
+    </div>` : '';
+  document.getElementById('composer-attach-remove')?.addEventListener('click', () => {
+    composerAttachment = null;
+    composerRequestId = null;
+    drawComposerAttachment(gid);
+  });
+}
+// The file shown on a post: name and size, opens in a new tab.
+function jobAttachmentHtml(job) {
+  const a = job && job.attachment;
+  if (!a || !a.url) return '';
+  return `<a class="post-attachment" href="${escHtml(a.url)}" target="_blank" rel="noopener noreferrer">
+      ${ICONS.paperclip}<span class="post-attachment-name">${escHtml(a.name || 'Attachment')}</span>
+      <span class="text-xs text-muted">${fileSizeText(a.size)}</span></a>`;
 }
 
 // ── Job Post Creation & 1 Coin Spend Rule ──────────────────────────────────────
 
+// KYC is optional (owner decision). A verified user gets a blue tick next to their name,
+// like Instagram; it changes nothing they can do. With no user given, the tick is drawn.
+function isKycVerifiedUser(user) {
+  // "verified" on a user means a verified EMAIL, which is not KYC: only kycVerified counts.
+  return Boolean(user && (user.kycVerified === true || user.kycStatus === 'Verified'));
+}
+function verifiedTick(user) {
+  if (user !== undefined && !isKycVerifiedUser(user)) return '';
+  return '<span class="verified-tick" title="Verified" aria-label="Verified"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="#1D9BF0" d="M22.5 12.5c0-1.58-.88-2.95-2.18-3.65.15-.44.23-.91.23-1.4 0-2.21-1.71-4-3.82-4-.47 0-.92.08-1.34.25C14.77 2.38 13.48 1.5 12 1.5s-2.77.88-3.39 2.2c-.42-.17-.87-.25-1.34-.25-2.11 0-3.82 1.79-3.82 4 0 .49.08.96.23 1.4C2.38 9.55 1.5 10.92 1.5 12.5c0 1.5.8 2.8 1.98 3.53-.03.2-.04.4-.04.6 0 2.21 1.71 4 3.82 4 .47 0 .92-.08 1.34-.25.62 1.32 1.91 2.2 3.4 2.2s2.78-.88 3.4-2.2c.42.17.87.25 1.34.25 2.11 0 3.82-1.79 3.82-4 0-.2-.01-.4-.04-.6 1.18-.73 1.98-2.03 1.98-3.53z"/><path fill="#fff" d="M10.5 16.6l-3.6-3.6 1.4-1.4 2.2 2.2 5.2-5.2 1.4 1.4z"/></svg></span>';
+}
+
+// One post at a time: a second tap while the first is still sending does nothing.
+let postingInFlight = false;
+function newRequestId() {
+  return (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    .replace(/[^A-Za-z0-9_-]/g, '');
+}
+
 async function createJobPost(jobData, options = {}) {
   const user = me();
   if (!user) return;
-
-  // Preserve the existing KYC verification flow. Staff skip KYC (owner decision).
-  if (!user.verified && !options.skipKyc && !isStaff(user)) {
-    if (queueKycAction(user.id, 'post', jobData)) {
-      currentView = 'kyc';
-      render();
-    }
-    return;
+  if (postingInFlight) return;
+  if (!jobData.requestId) jobData = { ...jobData, requestId: newRequestId() };
+  postingInFlight = true;
+  try {
+    return await createJobPostNow(user, jobData, options);
+  } finally {
+    postingInFlight = false;
   }
+}
+
+async function createJobPostNow(user, jobData, options) {
+
+  // KYC is optional (owner decision): it never blocks posting.
 
   // Firebase is now responsible for creating the job and deducting coins.
   const result = await API.postJob(jobData);
@@ -2014,6 +2305,19 @@ async function createJobPost(jobData, options = {}) {
 function openJobFormModal(defaultGroupId = null) {
   // Users post only in groups they joined (owner decision); staff in any group.
   const groups = (STATE.groups || []).filter(g => isGroupMember(g));
+  let formRequestId = newRequestId();   // one post per form, however often "Post" is tapped
+  let formAttachment = null;
+  setTimeout(() => {
+    document.getElementById('fm-attach')?.addEventListener('change', (e) => {
+      const file = e.target.files?.[0] || null;
+      const problem = file ? jobAttachmentProblem(file) : '';
+      if (problem) { toast(problem, 'error'); e.target.value = ''; return; }
+      formAttachment = file;
+      formRequestId = newRequestId();   // a different file is a different upload
+      const label = document.getElementById('fm-attach-label');
+      if (label) label.textContent = file ? `${file.name} (${fileSizeText(file.size)})` : 'Attach a file (PDF, image, XLSX, DOC; up to 5 MB)';
+    });
+  }, 0);
   const groupOptions = groups.map(g => `<option value="${g.id}" ${g.id === defaultGroupId ? 'selected' : ''}>${escHtml(g.name)} (${g.type})</option>`).join('');
 
   showModal({
@@ -2044,6 +2348,13 @@ function openJobFormModal(defaultGroupId = null) {
           <label class="auth-label">Pay / Rate (optional)</label>
           <input class="input" id="fm-pay" placeholder="e.g. ₹1,000/hour">
         </div>
+        <div>
+          <label class="auth-label">Attachment (optional)</label>
+          <label class="form-attach-pick">
+            ${ICONS.paperclip}<span id="fm-attach-label">Attach a file (PDF, image, XLSX, DOC; up to 5 MB)</span>
+            <input type="file" id="fm-attach" accept="${JOB_ATTACH_ACCEPT}" hidden>
+          </label>
+        </div>
       </div>
       <div style="font-size:11px;color:var(--muted);margin-top:10px">${isStaff() ? 'Free for staff.' : 'Posting costs 1 coin.'}</div>`,
     actions: [
@@ -2069,6 +2380,8 @@ function openJobFormModal(defaultGroupId = null) {
           const pay = document.getElementById('fm-pay')?.value.trim();
 
           await createJobPost({
+            requestId: formRequestId,
+            attachmentFile: formAttachment,
             groupId: gid,
             title,
             location,
@@ -2096,13 +2409,7 @@ function applyToJob(jid, options = {}) {
   const job = (STATE.jobs || []).find(j => j.id === jid);
   if (!job) return;
 
-  if (!user.verified && !options.skipKyc) {
-    if (queueKycAction(user.id, 'apply', { jobId: jid })) {
-      currentView = 'kyc';
-      render();
-    }
-    return;
-  }
+  // KYC is optional (owner decision): it never blocks applying.
 
   if (job.posterId === user.id) {
     toast("You cannot apply to your own posting.", 'error');
@@ -2525,6 +2832,10 @@ function renderJobDetail(pane, jid) {
       ${escHtml(job.template)}
     </div>` : ''}
 
+    ${job.attachment && job.attachment.url ? `
+    <div class="section-title">Attachment</div>
+    <div style="margin-bottom:20px">${jobAttachmentHtml(job)}</div>` : ''}
+
     <div class="section-title">Posted by</div>
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:24px">
       <div class="avatar avatar-primary">${(poster?.handle || 'U').slice(0, 2).toUpperCase()}</div>
@@ -2661,9 +2972,6 @@ function renderPostingDetail(pane, pid) {
   const remainingDays = Math.ceil(daysRemaining(job.lastActivity || job.createdAt));
   const isLowActivity = remainingDays <= WARN_DAYS;
   const isFull = isJobFull(job);
-  // A job can be reposted once every 24 hours, counted from its last posting.
-  const repostAt = (Number(job.createdAt) || 0) + REPOST_GAP_MS;
-  const repostWaitHours = Math.max(0, Math.ceil((repostAt - Date.now()) / (60 * 60 * 1000)));
 
   // Mark unseen as seen
   apps.forEach(a => { a.seenByPoster = true; });
@@ -2730,11 +3038,10 @@ function renderPostingDetail(pane, pid) {
     </div>
 
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-      <button class="btn btn-primary" id="repost-job-btn" ${repostWaitHours ? 'disabled' : ''} title="${repostWaitHours ? `You can repost in about ${repostWaitHours} h` : 'Move this job to the top again'}" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">${job.closed ? 'Repost and reopen' : 'Repost'}</button>
       ${!job.closed ? `<button class="btn btn-ghost" id="close-job-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">Close job</button>` : ''}
       <button class="btn btn-danger" id="delete-job-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">Remove job</button>
     </div>
-    ${repostWaitHours ? `<div class="text-xs text-muted" style="margin-top:6px;">You can repost this job in about ${repostWaitHours} hour${repostWaitHours === 1 ? '' : 's'}.</div>` : ''}
+
   </div>`;
 
   document.getElementById('posting-detail-back')?.addEventListener('click', () => {
@@ -2802,37 +3109,6 @@ function renderPostingDetail(pane, pid) {
       };
       currentView = 'chat';
       render();
-    });
-  });
-
-  document.getElementById('repost-job-btn')?.addEventListener('click', () => {
-    const user = me();
-    const staff = isStaff(user);
-    showModal({
-      title: job.closed ? 'Repost and reopen job' : 'Repost job',
-      body: `${job.closed ? 'This job opens for applications again and moves' : 'This job moves'} to the top of its group and the Jobs page. Its applicants and chats stay, and its 90-day clock restarts. ${staff ? 'Free for staff.' : 'Costs 1 coin.'} You can repost it again after 24 hours.`,
-      actions: [
-        {
-          id: 'repost',
-          label: staff ? 'Repost' : 'Repost for 1 coin',
-          cls: 'btn-primary',
-          fn: async () => {
-            const res = await API.repostJob(job.id);
-            if (!res.ok) {
-              if (!staff && /coin/i.test(res.error || '')) showOutOfCoinsModal();
-              else toast(res.error, 'error');
-              return;
-            }
-            Object.assign(job, res.job);
-            if (!staff && typeof res.coins === 'number') { user.coins = res.coins; API.setCurrentUser(user); }
-            showMyRepostedJob(job);
-            saveState();
-            toast(res.reopened ? 'Job reposted and open for applications again' : 'Job reposted to the top', 'success');
-            render();
-          }
-        },
-        { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
-      ]
     });
   });
 
@@ -3094,7 +3370,7 @@ function drawChatMessages(userId, emptyText) {
         const timeStr = new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         return `
     <div class="chat-msg ${m.senderId === userId ? 'mine' : 'theirs'}">
-      <div>${escHtml(m.text)}</div>
+      <div style="white-space:pre-wrap;">${readMoreHtml(m.text)}</div>
       <div class="chat-msg-time">${timeStr}</div>
     </div>`;
       }).join('');
@@ -3762,6 +4038,14 @@ function renderStaffGroupsView(mount) {
               <option value="non-technical">Non-technical</option>
             </select>
           </div>
+          <div>
+            <label class="auth-label">Description (optional, up to 500 characters)</label>
+            <textarea class="input auto-grow" id="new-grp-desc" rows="2" maxlength="500"></textarea>
+          </div>
+          <div>
+            <label class="auth-label">Icon (optional, JPG or PNG, up to 1 MB)</label>
+            <input class="input" type="file" id="new-grp-icon" accept="image/jpeg,image/png">
+          </div>
         </div>`,
       actions: [
         {
@@ -3771,15 +4055,27 @@ function renderStaffGroupsView(mount) {
           fn: async () => {
             const name = document.getElementById('new-grp-name')?.value.trim();
             const type = document.getElementById('new-grp-type')?.value;
+            const description = document.getElementById('new-grp-desc')?.value.trim() || '';
+            const iconFile = document.getElementById('new-grp-icon')?.files?.[0] || null;
             if (!name) { toast('Group name is required', 'error'); return false; }
+            if (iconFile && (!['image/jpeg', 'image/png'].includes(iconFile.type) || iconFile.size > 1024 * 1024)) {
+              toast('The icon must be a JPG or PNG of at most 1 MB.', 'error');
+              return false;
+            }
             if (!window.API || typeof API.createGroup !== 'function') {
               toast('Backend connection is not ready. Please refresh and try again.', 'error');
               return false;
             }
-            const result = await API.createGroup({ name, type });
+            const result = await API.createGroup({ name, type, description });
             if (!result?.ok) {
               toast(result?.error || 'Group creation failed.', 'error');
               return false;
+            }
+            // The icon needs the new group's ID, so it is uploaded right after creating it.
+            if (iconFile) {
+              const iconRes = await API.updateGroupInfo(result.group.id, { iconFile });
+              if (iconRes.ok) Object.assign(result.group, iconRes.group);
+              else toast(`Group created, but the icon was not saved: ${iconRes.error}`, 'error');
             }
             // The server list is cached for 2 minutes, so add the new group here at once.
             STATE.groups = [result.group, ...(STATE.groups || []).filter(g => g.id !== result.group.id)];
@@ -4783,7 +5079,7 @@ function renderProfileView(main) {
               </div>
               <div style="flex:1; min-width:0;">
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                  <span style="font-size:18px; font-weight:800; color:var(--text);">${escHtml(user.displayName)}</span>
+                  <span style="font-size:18px; font-weight:800; color:var(--text);">${escHtml(user.displayName)}${verifiedTick(user)}</span>
                   ${isSA ? `<span class="role-pill superadmin">Super-admin</span>` : userIsAdmin ? `<span class="role-pill admin">Admin</span>` : `<span class="role-pill user">User</span>`}
                 </div>
                 <div style="font-size:13px; color:var(--muted); margin-top:2px;">${escHtml(user.email)}</div>
@@ -4813,13 +5109,14 @@ function renderProfileView(main) {
           <!-- KYC Status Card -->
           <div class="profile-card" style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
             <div>
-              <div style="font-size:11px; font-weight:700; color:var(--muted); text-transform:uppercase;">KYC Identity Status</div>
+              <div style="font-size:11px; font-weight:700; color:var(--muted); text-transform:uppercase;">Verified badge (optional)</div>
               <div style="margin-top:4px;">
-                <span class="badge-kyc-status ${kycStatusCls}">${escHtml(kycStatus)}</span>
+                <span class="badge-kyc-status ${kycStatusCls}">${kycStatus === 'Verified' ? `${verifiedTick()} Verified` : escHtml(kycStatus)}</span>
               </div>
+              <div style="font-size:11.5px; color:var(--muted); margin-top:4px; line-height:1.4;">Verifying is optional. It adds a verified tick next to your name and does not change what you can do.</div>
             </div>
             ${kycStatus === 'Not verified' ? `
-              <button class="btn btn-sm btn-primary" id="profile-verify-kyc-btn" style="padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2.5vw, 14px); font-size:clamp(11.5px, 2vw, 12.5px);">Verify now</button>
+              <button class="btn btn-sm btn-primary" id="profile-verify-kyc-btn" style="padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2.5vw, 14px); font-size:clamp(11.5px, 2vw, 12.5px);">Get verified</button>
             ` : ''}
           </div>
 
@@ -6243,13 +6540,7 @@ function startEnrollFlow(trainingId) {
     return;
   }
 
-  // Step 2: KYC Gate Check
-  // Verification status comes from the connected data source.
-  const isKycOk = Boolean(user.verified || user.kycVerified);
-  if (!isKycOk) {
-    showKycEnrollSheet(trainingId);
-    return;
-  }
+  // KYC is optional (owner decision): it never blocks enrolling.
 
   // Step 3: Payment Sheet (Free trainings skip payment sheet)
   if (training.priceInr === 0) {
@@ -6431,7 +6722,6 @@ async function completeEnrolmentSuccess(training) {
     const res = await API.enrollTraining(training.id);
     if (!res.ok) {
       toast(res.error || 'Enrolment failed', 'error');
-      if (res.requiresKyc) showKycEnrollSheet(training.id);
       return;
     }
     const key = training.id + '_' + user.id;
@@ -6835,7 +7125,7 @@ function renderMeView(main) {
   const userIsAdmin = isAdmin(user);
   const initials = (user.displayName || 'HT').split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
   const myLedger = (STATE.ledger || []).filter(l => l.userId === user.id).sort((a, b) => b.at - a.at).slice(0, 15);
-  const isKycVerified = Boolean(user.verified || user.kycVerified);
+  const isKycVerified = isKycVerifiedUser(user);
 
   main.innerHTML = `
     <div class="me-container">
@@ -6846,7 +7136,7 @@ function renderMeView(main) {
         </div>
         <div style="flex:1;">
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <span style="font-size:18px; font-weight:800; color:var(--text);">${escHtml(user.displayName)}</span>
+            <span style="font-size:18px; font-weight:800; color:var(--text);">${escHtml(user.displayName)}${verifiedTick(user)}</span>
             <span class="role-pill ${user.role || 'user'}">${user.role || 'user'}</span>
           </div>
           <div style="font-size:12px; color:var(--muted); margin-top:2px;">${escHtml(user.email)} · ${escHtml(user.handle)}</div>
@@ -6854,10 +7144,10 @@ function renderMeView(main) {
           <!-- KYC Verified Status Badge (staff skip KYC) -->
           <div>
             ${isStaff(user) ? '' : isKycVerified ? `
-              <span class="me-badge-kyc-verified">${ICONS.check} KYC Verified</span>
+              <span class="me-badge-kyc-verified">${verifiedTick()} Verified</span>
             ` : `
-              <button class="me-badge-kyc-unverified" id="me-kyc-start-btn" style="border:none; cursor:pointer;" title="Click to verify identity">
-                ${ICONS.shield} KYC Unverified (Click to verify)
+              <button class="me-badge-kyc-unverified" id="me-kyc-start-btn" style="border:none; cursor:pointer;" title="Optional: verify your identity to get the verified badge">
+                ${ICONS.shield} Get the verified badge (optional)
               </button>
             `}
           </div>

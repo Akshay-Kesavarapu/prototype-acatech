@@ -20,8 +20,10 @@ setGlobalOptions({ region: "asia-south1", maxInstances: 5 });
 
 const STARTING_COINS = 30;
 const JOB_POST_COST = 1;
-// A job can be reposted at most once every 24 hours (owner decision).
-const REPOST_GAP_MS = 24 * 60 * 60 * 1000;
+// A job can be reposted at most once every 2 hours, for free (owner decision).
+const REPOST_GAP_MS = 2 * 60 * 60 * 1000;
+// Each posting time of a job is one message in its group. The newest 50 are kept.
+const MAX_POSTED_TIMES = 50;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Owner decision: a chat that has become read-only is deleted permanently 5 days later
 // (unless it is reported; the scheduled clean-up must skip chats with an open report).
@@ -77,6 +79,40 @@ function assertCanUseGroup(request, profile, groupId) {
     throw new HttpsError("permission-denied", "Join this group to see its posts and post in it.", {
       reason: "JOIN_REQUIRED"
     });
+  }
+}
+
+// Owner decision: group and channel invite links of outside chat apps (WhatsApp, Telegram,
+// Discord, Signal and similar) are refused in group posts and job chat. Ordinary links
+// (a company site, LinkedIn) stay allowed. Spaces or "[dot]" inside the address don't help.
+const INVITE_LINK_PATTERNS = [
+  /chat\.whatsapp\.com/, /whatsapp\.com\/(channel|invite)/, /\bwa\.me\//, /\bwa\.link\//,
+  /\bt\.me\//, /telegram\.(me|dog|org\/join)/, /tg:\/\/(join|resolve)/,
+  /discord\.gg\//, /discord(app)?\.com\/invite/,
+  /signal\.group/, /signal\.me\//,
+  /join\.skype\.com/, /line\.me\/(r\/)?ti\/g/, /\bm\.me\/j\//,
+  /invite\.viber\.com/, /\bvb\.me\//, /chat\.google\.com\/invite/
+];
+
+function normalizeForLinks(text) {
+  return String(text || "").toLowerCase()
+    .replace(/\s*(\[\s*dot\s*\]|\(\s*dot\s*\))\s*/g, ".")
+    .replace(/\s*\.\s*/g, ".")
+    .replace(/\s*\/\s*/g, "/");
+}
+
+function hasInviteLink(...texts) {
+  return texts.some(text => {
+    const value = normalizeForLinks(text);
+    return INVITE_LINK_PATTERNS.some(pattern => pattern.test(value));
+  });
+}
+
+function assertNoInviteLinks(...texts) {
+  if (hasInviteLink(...texts)) {
+    throw new HttpsError("invalid-argument",
+      "Links to WhatsApp, Telegram or other chat groups are not allowed. Please remove the link.",
+      { reason: "INVITE_LINK" });
   }
 }
 
@@ -173,7 +209,66 @@ function createWalletWithWelcome(transaction, db, uid, extraCoins = 0) {
   });
 }
 
+// A permanent download link for a stored file: reuses the file's download token, or creates
+// one the first time.
+async function downloadUrlFor(file, storagePath, objectMetadata) {
+  let token = String(objectMetadata.metadata?.firebaseStorageDownloadTokens || "")
+    .split(",")[0].trim();
+  if (!token) {
+    token = crypto.randomUUID();
+    await file.setMetadata({ metadata: { firebaseStorageDownloadTokens: token } });
+  }
+  return `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/` +
+    `${encodeURIComponent(storagePath)}?alt=media&token=${token}`;
+}
+
+// Job post attachment (owner decision): one file per post, at most 5 MB, separate from the
+// 10 MB resume drive. The website uploads it to jobFiles/{uid}/{requestId} before calling
+// createJob. It is deleted when the job is removed.
+const JOB_FILE_MAX_BYTES = 5 * 1024 * 1024;
+const JOB_FILE_TYPES = {
+  "application/pdf": [".pdf"],
+  "image/jpeg": [".jpg", ".jpeg"],
+  "image/png": [".png"],
+  "application/msword": [".doc"],
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"]
+};
+
+// Checks an uploaded job attachment; a wrong file is deleted. Returns what the job stores.
+async function checkJobAttachment(uid, requestId, rawName) {
+  const name = cleanString(rawName, 120).replace(/[\\/]/g, "_");
+  const path = `jobFiles/${uid}/${requestId}`;
+  const file = getStorage().bucket(STORAGE_BUCKET).file(path);
+  let objectMetadata;
+  try {
+    [objectMetadata] = await file.getMetadata();
+  } catch (error) {
+    throw new HttpsError("not-found", "The attachment was not uploaded. Please attach it again.");
+  }
+  const extension = (name.toLowerCase().match(/\.[a-z0-9]+$/) || [""])[0];
+  const allowedExtensions = JOB_FILE_TYPES[objectMetadata.contentType];
+  const size = Number(objectMetadata.size) || 0;
+  if (!allowedExtensions || !allowedExtensions.includes(extension) || size <= 0 || size > JOB_FILE_MAX_BYTES) {
+    await file.delete().catch(() => {});
+    throw new HttpsError("invalid-argument",
+      "Attach one PDF, JPG, PNG, XLSX, DOC or DOCX file of at most 5 MB.", { reason: "BAD_ATTACHMENT" });
+  }
+  return {
+    name,
+    size,
+    contentType: objectMetadata.contentType,
+    path,
+    url: await downloadUrlFor(file, path, objectMetadata)
+  };
+}
+
 // ── Groups ───────────────────────────────────────────────────────────────────
+
+// Group info (owner decision): optional description and icon, set by staff only.
+const GROUP_DESCRIPTION_MAX = 500;
+const GROUP_ICON_MAX_BYTES = 1024 * 1024;
+const GROUP_ICON_TYPES = ["image/jpeg", "image/png"];
 
 // Staff create a group. Names are unique ignoring case and extra spaces.
 exports.createGroup = onCall(async (request) => {
@@ -181,6 +276,11 @@ exports.createGroup = onCall(async (request) => {
 
   const name = cleanString(request.data?.name, 200).replace(/\s+/g, " ");
   const type = request.data?.type;
+  const description = cleanString(request.data?.description, GROUP_DESCRIPTION_MAX + 1);
+  if (description.length > GROUP_DESCRIPTION_MAX) {
+    throw new HttpsError("invalid-argument", `The description can be at most ${GROUP_DESCRIPTION_MAX} characters.`);
+  }
+  assertNoInviteLinks(name, description);
 
   if (name.length < 2 || name.length > 80) {
     throw new HttpsError("invalid-argument", "Group name must contain 2 to 80 characters.");
@@ -198,7 +298,7 @@ exports.createGroup = onCall(async (request) => {
   const nameRef = db.collection("groupNames").doc(nameKey);
   const groupRef = db.collection("groups").doc();
   const now = Date.now();
-  const group = { name, type, createdBy: actor.uid, createdAt: now, updatedAt: now };
+  const group = { name, type, description, iconUrl: "", createdBy: actor.uid, createdAt: now, updatedAt: now };
 
   await db.runTransaction(async (transaction) => {
     const taken = await transaction.get(nameRef);
@@ -217,6 +317,89 @@ exports.createGroup = onCall(async (request) => {
   });
 
   return { success: true, group: { id: groupRef.id, ...group } };
+});
+
+// Staff change a group's description and/or icon. To set an icon, upload it first to
+// groupIcons/{groupId}/{fileName} (JPG or PNG, at most 1 MB), then pass iconFileName.
+// removeIcon: true takes the icon away.
+exports.updateGroupInfo = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  const data = request.data || {};
+  const groupId = cleanId(data.groupId, "group");
+  const db = getFirestore();
+  const groupRef = db.collection("groups").doc(groupId);
+
+  const preview = await groupRef.get();
+  if (!preview.exists) {
+    throw new HttpsError("not-found", "This group could not be found.");
+  }
+  const before = preview.data();
+  const changes = {};
+
+  if (data.description !== undefined) {
+    const description = cleanString(data.description, GROUP_DESCRIPTION_MAX + 1);
+    if (description.length > GROUP_DESCRIPTION_MAX) {
+      throw new HttpsError("invalid-argument", `The description can be at most ${GROUP_DESCRIPTION_MAX} characters.`);
+    }
+    assertNoInviteLinks(description);
+    changes.description = description;
+  }
+
+  const bucket = getStorage().bucket(STORAGE_BUCKET);
+  if (data.iconFileName !== undefined) {
+    const fileName = cleanId(data.iconFileName, "icon file");
+    const iconPath = `groupIcons/${groupId}/${fileName}`;
+    const file = bucket.file(iconPath);
+    let objectMetadata;
+    try {
+      [objectMetadata] = await file.getMetadata();
+    } catch (error) {
+      throw new HttpsError("not-found", "The icon was not uploaded. Please try again.");
+    }
+    if (!GROUP_ICON_TYPES.includes(objectMetadata.contentType) ||
+        Number(objectMetadata.size) > GROUP_ICON_MAX_BYTES) {
+      await file.delete().catch(() => {});
+      throw new HttpsError("invalid-argument", "The icon must be a JPG or PNG of at most 1 MB.");
+    }
+    changes.iconUrl = await downloadUrlFor(file, iconPath, objectMetadata);
+    changes.iconPath = iconPath;
+  } else if (data.removeIcon === true) {
+    changes.iconUrl = "";
+    changes.iconPath = "";
+  }
+
+  if (!Object.keys(changes).length) {
+    throw new HttpsError("invalid-argument", "Nothing to change.");
+  }
+  changes.updatedAt = Date.now();
+
+  await db.runTransaction(async (transaction) => {
+    transaction.update(groupRef, changes);
+    await writeAudit(transaction, {
+      actor,
+      action: "updateGroupInfo",
+      targetType: "group",
+      targetId: groupId,
+      detail: {
+        description: changes.description !== undefined,
+        icon: changes.iconUrl !== undefined ? (changes.iconUrl ? "set" : "removed") : "unchanged"
+      }
+    });
+  });
+
+  // The old icon file is no longer used.
+  if (changes.iconPath !== undefined && before.iconPath && before.iconPath !== changes.iconPath) {
+    await bucket.file(before.iconPath).delete().catch(() => {});
+  }
+
+  return {
+    success: true,
+    group: {
+      id: groupId,
+      description: changes.description ?? before.description ?? "",
+      iconUrl: changes.iconUrl ?? before.iconUrl ?? ""
+    }
+  };
 });
 
 // A user joins a group (free, instant). Staff don't need to: they see every group.
@@ -497,6 +680,8 @@ exports.createJob = onCall(async (request) => {
   if (!title || title.length > 120) {
     throw new HttpsError("invalid-argument", "Job title must contain 1 to 120 characters.");
   }
+  assertNoInviteLinks(title, data.template, data.location, data.pay, data.endDate, data.attachmentName,
+    ...(Array.isArray(data.skills) ? data.skills : []));
 
   if (data.skills !== undefined && !Array.isArray(data.skills)) {
     throw new HttpsError("invalid-argument", "Skills must be a list.");
@@ -520,15 +705,43 @@ exports.createJob = onCall(async (request) => {
     throw new HttpsError("invalid-argument", "Invalid number of available spots.");
   }
 
+  // The website sends a new requestId for each post it composes. A second send of the same
+  // post (double tap, slow network retry) returns the first job instead of making a duplicate.
+  const requestId = data.requestId === undefined ? "" : cleanId(data.requestId, "request");
+  if (data.attachmentName && !requestId) {
+    throw new HttpsError("invalid-argument", "An attachment needs a request ID.");
+  }
+
   const db = getFirestore();
   const wallet = walletRef(db, uid);
-  const jobRef = db.collection("jobs").doc();
+  const jobRef = requestId
+    ? db.collection("jobs").doc(`${uid}_${requestId}`)
+    : db.collection("jobs").doc();
   const ledgerEntry = ledgerRef(db, uid).doc();
   const groupRef = groupId ? db.collection("groups").doc(groupId) : null;
+
+  // The attachment is checked before the transaction (Storage is not part of it). A repeat
+  // send of a post that already exists skips the check: that job already has its file.
+  let attachment = null;
+  if (data.attachmentName && !(await jobRef.get()).exists) {
+    attachment = await checkJobAttachment(uid, requestId, data.attachmentName);
+  }
 
   const result = await db.runTransaction(async (transaction) => {
     const profile = await loadActiveProfile(uid, transaction);
     const staff = isStaffCaller(request, profile);
+
+    if (requestId) {
+      const earlier = await transaction.get(jobRef);
+      if (earlier.exists) {
+        const walletNow = staff ? null : await transaction.get(wallet);
+        return {
+          job: { id: jobRef.id, ...earlier.data() },
+          coins: staff ? null : Number(walletNow.data()?.coins || 0),
+          duplicate: true
+        };
+      }
+    }
 
     const walletSnapshot = staff ? null : await transaction.get(wallet);
     const groupSnapshot = groupRef ? await transaction.get(groupRef) : null;
@@ -563,7 +776,10 @@ exports.createJob = onCall(async (request) => {
       template: cleanString(data.template, 5000),
       pay: cleanString(data.pay, 150),
       endDate: cleanString(data.endDate, 50),
+      attachment,
       createdAt: now,
+      // Every time this job was posted (first post, then each repost): one group message each.
+      postedTimes: [now],
       // Any change to a job sets updatedAt; the cached feeds use it to pick up changes.
       updatedAt: now,
       // One format everywhere: milliseconds as a number (the 90-day clean-up depends on it).
@@ -598,7 +814,7 @@ exports.createJob = onCall(async (request) => {
     return { job: newJob, coins: nextBalance };
   });
 
-  return { success: true, job: result.job, coins: result.coins };
+  return { success: true, job: result.job, coins: result.coins, duplicate: Boolean(result.duplicate) };
 });
 
 // ── Cached feeds and paged lists ─────────────────────────────────────────────
@@ -795,6 +1011,8 @@ exports.getGroups = onCall(async (request) => {
       lastPostTitle: group.lastPostTitle || "",
       postCount: Number(group.postCount) || 0,
       memberCount: Number(group.memberCount) || 0,
+      description: group.description || "",
+      iconUrl: group.iconUrl || "",
       // Staff see every group; users see the posts of groups they joined.
       joined: staff || joined.has(group.id)
     })),
@@ -1228,23 +1446,20 @@ exports.closeJob = onCall(async (request) => {
   return { success: true, job: { id: jobId, closed: true } };
 });
 
-// Reposts a job (owner decision): the SAME job, with its applicants and chats, moves to the
-// newest place in its group and on the Jobs page, and its 90-day clock restarts. A closed job
-// reopens; a removed job cannot be reposted. Costs 1 coin (free for staff). At most once every
-// 24 hours. "createdAt" is the job's place in the lists, so a repost moves it to now;
-// "firstPostedAt" keeps the original posting time.
+// Reposts a job (owner decision): the SAME job (same applicants and chats) is posted again as
+// a new message at the bottom of its group; the earlier messages stay where they are. On the
+// Jobs page it moves to the top. Its 90-day clock restarts. A closed job reopens; a removed job
+// cannot be reposted. Free, at most once every 2 hours. "createdAt" is the job's place in the
+// lists (its latest posting); "postedTimes" lists every posting; "firstPostedAt" the first.
 exports.repostJob = onCall(async (request) => {
   const uid = requireVerified(request);
   const jobId = cleanId(request.data?.jobId, "job");
 
   const db = getFirestore();
   const jobRef = db.collection("jobs").doc(jobId);
-  const wallet = walletRef(db, uid);
-  const ledgerEntry = ledgerRef(db, uid).doc();
 
   return db.runTransaction(async (transaction) => {
     const profile = await loadActiveProfile(uid, transaction);
-    const staff = isStaffCaller(request, profile);
     const jobSnapshot = await transaction.get(jobRef);
     if (!jobSnapshot.exists) {
       throw new HttpsError("not-found", "This job no longer exists.");
@@ -1260,24 +1475,15 @@ exports.repostJob = onCall(async (request) => {
     const now = Date.now();
     const lastPosted = Number(job.createdAt) || 0;
     if (now - lastPosted < REPOST_GAP_MS) {
-      const hours = Math.ceil((lastPosted + REPOST_GAP_MS - now) / (60 * 60 * 1000));
+      const minutes = Math.ceil((lastPosted + REPOST_GAP_MS - now) / 60000);
       throw new HttpsError("failed-precondition",
-        `You can repost this job once every 24 hours. Try again in about ${hours} hour${hours === 1 ? "" : "s"}.`,
+        `You can repost this job once every 2 hours. Try again in about ${minutes} minute${minutes === 1 ? "" : "s"}.`,
         { reason: "REPOST_TOO_SOON", retryAt: lastPosted + REPOST_GAP_MS });
     }
 
     const groupRef = job.groupId ? db.collection("groups").doc(job.groupId) : null;
     const groupSnapshot = groupRef ? await transaction.get(groupRef) : null;
     if (groupRef && groupSnapshot.exists) assertCanUseGroup(request, profile, job.groupId);
-
-    const walletSnapshot = staff ? null : await transaction.get(wallet);
-    if (!staff && !walletSnapshot.exists) {
-      throw new HttpsError("failed-precondition", "Wallet is not initialized. Please refresh.");
-    }
-    const balance = staff ? null : Number(walletSnapshot.data().coins || 0);
-    if (!staff && balance < JOB_POST_COST) {
-      throw new HttpsError("failed-precondition", "You need at least 1 coin to repost a job.");
-    }
 
     // Reopening a closed job: chats of applicants still waiting were made read-only by the
     // close; they open again and their 5-day deletion countdown is cancelled.
@@ -1287,9 +1493,13 @@ exports.repostJob = onCall(async (request) => {
         .filter(doc => doc.data().status === "applied" && !doc.data().chatDeletedAt)
       : [];
 
+    const earlierTimes = Array.isArray(job.postedTimes) && job.postedTimes.length
+      ? job.postedTimes.map(Number).filter(Number.isFinite)
+      : [lastPosted];
     const update = {
       createdAt: now,
-      firstPostedAt: Number(job.firstPostedAt) || lastPosted,
+      postedTimes: [...earlierTimes, now].slice(-MAX_POSTED_TIMES),
+      firstPostedAt: Number(job.firstPostedAt) || earlierTimes[0] || lastPosted,
       lastRepostAt: now,
       repostCount: (Number(job.repostCount) || 0) + 1,
       updatedAt: now,
@@ -1304,23 +1514,8 @@ exports.repostJob = onCall(async (request) => {
     if (groupRef && groupSnapshot.exists) {
       transaction.update(groupRef, { lastPostAt: now, lastPostTitle: job.title, updatedAt: now });
     }
-    if (!staff) {
-      transaction.update(wallet, { coins: balance - JOB_POST_COST, updatedAt: FieldValue.serverTimestamp() });
-      transaction.create(ledgerEntry, {
-        type: "spend",
-        amount: -JOB_POST_COST,
-        note: `Repost: ${job.title}`,
-        jobId,
-        createdAt: FieldValue.serverTimestamp()
-      });
-    }
 
-    return {
-      success: true,
-      job: { id: jobId, ...job, ...update },
-      coins: staff ? null : balance - JOB_POST_COST,
-      reopened: reopening
-    };
+    return { success: true, job: { id: jobId, ...job, ...update }, reopened: reopening };
   });
 });
 
@@ -1359,6 +1554,7 @@ exports.removeJob = onCall(async (request) => {
 
   const groupId = preview.data().groupId;
   const groupRef = groupId ? db.collection("groups").doc(groupId) : null;
+  let removedAttachmentPath = "";
 
   await db.runTransaction(async (transaction) => {
     if (!byStaff) await loadActiveProfile(uid, transaction);
@@ -1375,7 +1571,8 @@ exports.removeJob = onCall(async (request) => {
       throw new HttpsError("permission-denied", "Only the poster or staff can remove this job.");
     }
 
-    transaction.update(jobRef, removal);
+    transaction.update(jobRef, { ...removal, attachment: null });
+    removedAttachmentPath = job.attachment?.path || "";
     if (groupSnapshot && groupSnapshot.exists && Number(groupSnapshot.data().postCount) > 0) {
       transaction.update(groupRef, { postCount: FieldValue.increment(-1), updatedAt: now });
     }
@@ -1413,7 +1610,12 @@ exports.removeJob = onCall(async (request) => {
     }
   });
 
-  return { success: true, job: { id: jobId, ...removal } };
+  // Owner decision: a removed job's posts are gone for good, so its attachment is deleted now.
+  if (removedAttachmentPath) {
+    await getStorage().bucket(STORAGE_BUCKET).file(removedAttachmentPath).delete().catch(() => {});
+  }
+
+  return { success: true, job: { id: jobId, ...removal, attachment: null } };
 });
 
 // Gives the poster (or the applicant) a link to the resume sent with an application.
@@ -1453,17 +1655,7 @@ exports.getResumeLink = onCall(async (request) => {
     throw new HttpsError("not-found", "The resume file was deleted.");
   }
 
-  // Reuse the file's download token, or create one the first time.
-  let token = String(objectMetadata.metadata?.firebaseStorageDownloadTokens || "")
-    .split(",")[0].trim();
-  if (!token) {
-    token = crypto.randomUUID();
-    await file.setMetadata({ metadata: { firebaseStorageDownloadTokens: token } });
-  }
-
-  const url = `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/` +
-    `${encodeURIComponent(storagePath)}?alt=media&token=${token}`;
-
+  const url = await downloadUrlFor(file, storagePath, objectMetadata);
   return { success: true, url, name: application.resumeName || "" };
 });
 
@@ -1503,6 +1695,7 @@ exports.sendJobMessage = onCall(async (request) => {
   if (text.length > MESSAGE_MAX_CHARS) {
     throw new HttpsError("invalid-argument", `Messages can be at most ${MESSAGE_MAX_CHARS} characters.`);
   }
+  assertNoInviteLinks(text);
 
   const db = getFirestore();
   const now = Date.now();

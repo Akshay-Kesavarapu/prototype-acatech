@@ -316,8 +316,8 @@ function resetSignupState() {
     const { auth, onAuthStateChanged } = await getFirebaseAuthModules();
 
     onAuthStateChanged(auth, async firebaseUser => {
-      if (!firebaseUser) return;
-      if (authFlowBusy || authScreen === 'signup2' || authScreen === 'verify_email') return;
+      if (!firebaseUser) { finishAuthRestore(); return; }
+      if (authFlowBusy || authScreen === 'signup2' || authScreen === 'verify_email') { finishAuthRestore(); return; }
 
       // An unverified email never gets into the app, not even after a reload.
       if (!firebaseUser.emailVerified) {
@@ -325,6 +325,7 @@ function resetSignupState() {
         currentUserId = null;
         if (window.API && typeof API.setCurrentUser === 'function') API.setCurrentUser(null);
         authScreen = 'verify_email';
+        authRestoring = false;
         render();
         return;
       }
@@ -334,6 +335,7 @@ function resetSignupState() {
         const previousRole = user.role;
         await syncFirebaseRole(firebaseUser, user);
 
+        authRestoring = false;
         if (currentUserId !== user.id || previousRole !== user.role) {
           currentUserId = user.id;
           saveSelf();
@@ -342,10 +344,12 @@ function resetSignupState() {
         await connectApiSession(user);
       } catch (error) {
         console.error('Could not restore Firebase user:', error);
+        finishAuthRestore();
       }
     });
   } catch (error) {
     console.error('Firebase initialization failed:', error);
+    finishAuthRestore();
   }
 })();
 

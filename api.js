@@ -72,6 +72,22 @@
     return firebaseDataModulesPromise;
   }
 
+  // Job post attachments: allowed types by extension (some browsers leave file.type empty).
+  const JOB_ATTACHMENT_TYPES = {
+    '.pdf': 'application/pdf',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.doc': 'application/msword',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  };
+  function jobAttachmentType(file) {
+    const extension = (file?.name || '').toLowerCase().match(/\.[a-z0-9]+$/)?.[0] || '';
+    return JOB_ATTACHMENT_TYPES[extension] || '';
+  }
+  const uploadedJobFiles = new Set();
+
   // Calls a Cloud Function and returns its data. Throws the server's error.
   async function callServer(name, payload = {}) {
     const { functions, httpsCallable } = await getFirebaseDataModules();
@@ -244,13 +260,7 @@
         };
       }
 
-      if (!user.kycVerified) {
-        return {
-          ok: false,
-          error: 'Identity verification required. Complete KYC to enroll in paid trainings.',
-          requiresKyc: true
-        };
-      }
+      // KYC is optional (owner decision): it never blocks enrolling.
 
       const training = DB.trainings.find(t => t.id === trainingId);
 
@@ -815,7 +825,25 @@
           return { ok: false, error: 'Sign-in required' };
         }
 
-        const { functions, httpsCallable } = await getFirebaseDataModules();
+        const { functions, httpsCallable, storage, storageApi, auth } = await getFirebaseDataModules();
+
+        // Attachment (owner decision): uploaded first to jobFiles/{uid}/{requestId}, at most
+        // 5 MB. A file cannot be replaced there, so a retry of the same post reuses the upload.
+        let attachmentName = '';
+        if (jobData.attachmentFile) {
+          const file = jobData.attachmentFile;
+          const contentType = jobAttachmentType(file);
+          if (!contentType) throw new Error('Attach a PDF, JPG, PNG, XLSX, DOC or DOCX file.');
+          if (!file.size || file.size > 5 * 1024 * 1024) throw new Error('The attachment must be at most 5 MB.');
+          if (!jobData.requestId) throw new Error('Please try posting again.');
+          const uidNow = auth?.currentUser?.uid || currentUserId;
+          if (!uploadedJobFiles.has(jobData.requestId)) {
+            await storageApi.uploadBytes(
+              storageApi.ref(storage, `jobFiles/${uidNow}/${jobData.requestId}`), file, { contentType });
+            uploadedJobFiles.add(jobData.requestId);
+          }
+          attachmentName = file.name;
+        }
 
         const createJob = httpsCallable(functions, 'createJob');
 
@@ -828,7 +856,10 @@
           postType: jobData.postType || 'form',
           template: jobData.template || '',
           pay: jobData.pay || '',
-          endDate: jobData.endDate || ''
+          endDate: jobData.endDate || '',
+          // Same requestId = same post: the server never makes a duplicate.
+          ...(jobData.requestId ? { requestId: jobData.requestId } : {}),
+          ...(attachmentName ? { attachmentName } : {})
         });
 
         const data = result.data;
@@ -891,7 +922,33 @@
       }
     },
 
-    async createGroup({ name, type } = {}) {
+    // Staff change a group's description and/or icon (JPG or PNG, at most 1 MB).
+    // changes: { description?, iconFile?, removeIcon? }
+    async updateGroupInfo(groupId, changes = {}) {
+      try {
+        const { storage, storageApi } = await getFirebaseDataModules();
+        const payload = { groupId };
+        if (typeof changes.description === 'string') payload.description = changes.description.trim();
+        if (changes.iconFile) {
+          const file = changes.iconFile;
+          if (!['image/jpeg', 'image/png'].includes(file.type)) throw new Error('The icon must be a JPG or PNG image.');
+          if (!file.size || file.size > 1024 * 1024) throw new Error('The icon must be at most 1 MB.');
+          const fileName = 'icon_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+          await storageApi.uploadBytes(storageApi.ref(storage, `groupIcons/${groupId}/${fileName}`), file,
+            { contentType: file.type });
+          payload.iconFileName = fileName;
+        } else if (changes.removeIcon) {
+          payload.removeIcon = true;
+        }
+        const data = await callServer('updateGroupInfo', payload);
+        return { ok: true, group: data.group };
+      } catch (error) {
+        console.error('Updating the group failed:', error);
+        return { ok: false, error: error?.message || 'Could not update the group.' };
+      }
+    },
+
+    async createGroup({ name, type, description = '' } = {}) {
       const cleanName = typeof name === 'string' ? name.trim() : '';
 
       if (!cleanName) {
@@ -909,7 +966,8 @@
 
         const result = await createGroupCall({
           name: cleanName,
-          type
+          type,
+          description: typeof description === 'string' ? description.trim() : ''
         });
 
         const group = result.data?.group;

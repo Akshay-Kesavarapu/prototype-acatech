@@ -1,5 +1,5 @@
-// Tests for reposting a job (owner decision: the same job moves to the newest place, the
-// 90-day clock restarts, 1 coin, free for staff, open or closed jobs, once every 24 hours).
+// Tests for reposting a job (owner decision: the same job is posted again as a new group
+// message, the 90-day clock restarts, free, open or closed jobs, once every 2 hours).
 // Run with:  npm run test:functions
 const { test, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
@@ -35,7 +35,7 @@ async function setup() {
 const repost = (jobId, ms, uid = "poster", role) =>
   at(ms, () => fns.repostJob(asUser(uid, { role, data: { jobId } })));
 
-test("repost: same job moves to now, keeps applicants, restarts the clock, costs 1 coin", async () => {
+test("repost: same job posted again (new message), keeps applicants, restarts the clock, free", async () => {
   const jobId = await setup();
   const coinsBefore = world.get("wallets/poster").coins;
   const res = await repost(jobId, T0 + 2 * DAY);
@@ -45,12 +45,13 @@ test("repost: same job moves to now, keeps applicants, restarts the clock, costs
   assert.equal(job.firstPostedAt, T0);
   assert.equal(job.lastActivity, T0 + 2 * DAY);
   assert.equal(job.repostCount, 1);
+  assert.deepEqual(job.postedTimes, [T0, T0 + 2 * DAY]);      // two messages in the group
   assert.equal(job.applicantCount, 1);
   assert.equal(world.list("jobs").length, 1);                 // no new job
   assert.equal(world.get(`jobs/${jobId}/applications/a1`).status, "applied");
-  assert.equal(res.coins, coinsBefore - 1);
-  assert.equal(world.get("wallets/poster").coins, coinsBefore - 1);
-  assert.ok(world.list("wallets/poster/ledger").some(e => e.data.note === "Repost: Java trainer"));
+  assert.equal(world.get("wallets/poster").coins, coinsBefore);     // free
+  assert.ok(!world.list("wallets/poster/ledger").some(e => /Repost/.test(e.data.note)));
+  assert.equal(res.reopened, false);
   assert.equal(world.get("groups/g1").lastPostAt, T0 + 2 * DAY);
   assert.equal(world.get("groups/g1").postCount, 1);          // still one post
 
@@ -60,13 +61,23 @@ test("repost: same job moves to now, keeps applicants, restarts the clock, costs
   assert.deepEqual(jobs.map(j => j.title), ["Other", "Java trainer"]);
 });
 
-test("repost: once every 24 hours, counted from the last posting", async () => {
+test("repost: once every 2 hours, counted from the last posting", async () => {
   const jobId = await setup();
-  await expectCode(repost(jobId, T0 + 23 * HOUR), "failed-precondition", "REPOST_TOO_SOON");
-  await repost(jobId, T0 + DAY);
-  await expectCode(repost(jobId, T0 + DAY + 5 * HOUR), "failed-precondition", "REPOST_TOO_SOON");
-  await repost(jobId, T0 + 2 * DAY);
+  await expectCode(repost(jobId, T0 + 2 * HOUR - 1), "failed-precondition", "REPOST_TOO_SOON");
+  await repost(jobId, T0 + 2 * HOUR);
+  await expectCode(repost(jobId, T0 + 3 * HOUR), "failed-precondition", "REPOST_TOO_SOON");
+  await repost(jobId, T0 + 4 * HOUR);
   assert.equal(world.get(`jobs/${jobId}`).repostCount, 2);
+  assert.equal(world.get(`jobs/${jobId}`).postedTimes.length, 3);
+});
+
+test("repost: only the newest 50 posting times are kept", async () => {
+  const jobId = await setup();
+  for (let i = 1; i <= 55; i++) await repost(jobId, T0 + i * 2 * HOUR);
+  const times = world.get(`jobs/${jobId}`).postedTimes;
+  assert.equal(times.length, 50);
+  assert.equal(times[49], T0 + 55 * 2 * HOUR);
+  assert.equal(world.get(`jobs/${jobId}`).firstPostedAt, T0);
 });
 
 test("repost: a closed job reopens and waiting applicants' chats open again", async () => {
@@ -85,16 +96,15 @@ test("repost: a closed job reopens and waiting applicants' chats open again", as
     fns.sendJobMessage(asUser("a1", { data: { jobId, applicantId: "a1", text: "Still keen" } })));
 });
 
-test("repost: only the poster, never a removed job, needs a coin", async () => {
+test("repost: only the poster, never a removed job, works with 0 coins", async () => {
   const jobId = await setup();
   await expectCode(repost(jobId, T0 + 2 * DAY, "a1"), "permission-denied");
   await expectCode(repost("nope", T0 + 2 * DAY), "not-found");
 
   world.get("wallets/poster").coins = 0;
-  await expectCode(repost(jobId, T0 + 2 * DAY), "failed-precondition");
-  assert.equal(world.get(`jobs/${jobId}`).createdAt, T0);    // nothing changed
+  await repost(jobId, T0 + DAY);
+  assert.equal(world.get(`jobs/${jobId}`).createdAt, T0 + DAY);
 
-  world.get("wallets/poster").coins = 5;
   await at(T0 + 2 * DAY, () => fns.removeJob(asUser("poster", { data: { jobId } })));
   await expectCode(repost(jobId, T0 + 3 * DAY), "failed-precondition");
 });
@@ -105,12 +115,12 @@ test("repost: a poster who left the group cannot push the job back into it", asy
   await expectCode(repost(jobId, T0 + 2 * DAY), "permission-denied", "JOIN_REQUIRED");
 });
 
-test("repost: free for staff, no wallet needed", async () => {
+test("repost: staff repost too, no wallet needed", async () => {
   world.seed("groups/g1", { name: "Java", type: "technical", createdAt: 1, updatedAt: 1 });
   addUser("s1", { role: "admin" });
   const { job } = await at(T0, () =>
     fns.createJob(asUser("s1", { role: "admin", data: { title: "Staff job", groupId: "g1" } })));
-  const res = await repost(job.id, T0 + DAY, "s1", "admin");
-  assert.equal(res.coins, null);
+  await repost(job.id, T0 + DAY, "s1", "admin");
+  assert.equal(world.get(`jobs/${job.id}`).repostCount, 1);
   assert.equal(world.get("wallets/s1"), undefined);
 });

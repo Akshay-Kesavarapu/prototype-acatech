@@ -30,6 +30,34 @@ service firebase.storage {
       allow update, delete: if false;
     }
 
+    // Job post attachment (owner decision): one file per post, at most 5 MB, uploaded by the
+    // poster under their own folder before posting. createJob checks it again. Read through
+    // the link the server stores on the job; deleted by the server when the job is removed.
+    match /jobFiles/{uid}/{requestId} {
+      allow read: if false;
+      allow create: if verified()
+        && request.auth.uid == uid
+        && requestId.matches('[A-Za-z0-9_-]{1,128}')
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches(
+             'application/pdf|image/jpeg|image/png|application/msword|application/vnd\\.openxmlformats-officedocument\\.(wordprocessingml\\.document|spreadsheetml\\.sheet)');
+      allow update, delete: if false;
+    }
+
+    // Group icons (owner decision): staff upload a JPG or PNG under 1 MB; the
+    // updateGroupInfo function checks it again and links it to the group.
+    match /groupIcons/{groupId}/{fileName} {
+      allow read: if verified();
+      allow create: if verified()
+        && !notStaff()
+        && fileName.matches('[A-Za-z0-9_-]{1,128}')
+        && request.resource.size > 0
+        && request.resource.size <= 1024 * 1024
+        && request.resource.contentType.matches('image/jpeg|image/png');
+      allow update, delete: if false;
+    }
+
     // Deny all other paths.
     match /{allPaths=**} {
       allow read, write: if false;

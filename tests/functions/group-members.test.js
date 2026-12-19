@@ -89,3 +89,53 @@ test("leaving keeps the user's own jobs in that group", async () => {
   const { jobs } = await fns.getMyJobs(asUser("u1"));
   assert.deepEqual(jobs.map(j => j.title), ["Mine"]);
 });
+
+// ── Group info (description, icon) ─────────────────────────────────────────
+
+test("createGroup takes an optional description; the list shows description, icon, date", async () => {
+  addUser("a1", { role: "admin" });
+  const admin = data => asUser("a1", { role: "admin", data });
+  const { group } = await fns.createGroup(admin({ name: "Cloud", type: "technical", description: "AWS and Azure trainers" }));
+  addUser("u1");
+  const { groups } = await fns.getGroups(asUser("u1"));
+  const cloud = groups.find(g => g.id === group.id);
+  assert.equal(cloud.description, "AWS and Azure trainers");
+  assert.equal(cloud.iconUrl, "");
+  assert.ok(cloud.createdAt > 0);
+  await expectCode(fns.createGroup(admin({ name: "Long", type: "technical", description: "x".repeat(501) })),
+    "invalid-argument");
+  await expectCode(fns.createGroup(admin({ name: "Spam", type: "technical", description: "join t.me/abc" })),
+    "invalid-argument", "INVITE_LINK");
+});
+
+test("updateGroupInfo: staff only; description and icon are checked; old icon deleted; audited", async () => {
+  addUser("a1", { role: "admin" });
+  addUser("u1");
+  const admin = data => fns.updateGroupInfo(asUser("a1", { role: "admin", data }));
+  await expectCode(fns.updateGroupInfo(asUser("u1", { data: { groupId: "g1", description: "hi" } })),
+    "permission-denied");
+
+  await admin({ groupId: "g1", description: "Java and Spring trainers" });
+  assert.equal(world.get("groups/g1").description, "Java and Spring trainers");
+
+  await expectCode(admin({ groupId: "g1", iconFileName: "missing" }), "not-found");
+
+  world.files["groupIcons/g1/big"] = { size: String(2 * 1024 * 1024), contentType: "image/png", metadata: {} };
+  await expectCode(admin({ groupId: "g1", iconFileName: "big" }), "invalid-argument");
+  assert.equal(world.files["groupIcons/g1/big"], undefined);          // rejected upload deleted
+
+  world.files["groupIcons/g1/one"] = { size: "5000", contentType: "image/png", metadata: {} };
+  const first = await admin({ groupId: "g1", iconFileName: "one" });
+  assert.match(first.group.iconUrl, /groupIcons%2Fg1%2Fone\?alt=media&token=/);
+
+  world.files["groupIcons/g1/two"] = { size: "5000", contentType: "image/jpeg", metadata: {} };
+  await admin({ groupId: "g1", iconFileName: "two" });
+  assert.equal(world.files["groupIcons/g1/one"], undefined);          // old icon removed
+  assert.equal(world.get("groups/g1").iconPath, "groupIcons/g1/two");
+
+  await admin({ groupId: "g1", removeIcon: true });
+  assert.equal(world.get("groups/g1").iconUrl, "");
+  await expectCode(admin({ groupId: "g1" }), "invalid-argument");
+  await expectCode(admin({ groupId: "nope", description: "x" }), "not-found");
+  assert.ok(world.list("auditLog").some(e => e.data.action === "updateGroupInfo"));
+});

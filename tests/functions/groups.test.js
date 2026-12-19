@@ -347,3 +347,20 @@ test("a freshly promoted admin (old token still says user) is also refused", asy
   world.seed("driveFiles/p2/files/f1", { ownerId: "p2", name: "cv.pdf" });
   await expectCode(apply("p2", jobId, "f1", "user"), "permission-denied");
 });
+
+test("createJob: the same requestId twice makes one job and charges one coin", async () => {
+  addUser("u1");
+  await fns.ensureMyWallet(asUser("u1"));
+  const send = () => fns.createJob(asUser("u1", { data: { title: "Python trainer", requestId: "req-1" } }));
+  const first = await send();
+  const second = await send();
+  assert.equal(second.job.id, first.job.id);
+  assert.equal(second.duplicate, true);
+  assert.equal(world.list("jobs").length, 1);
+  assert.equal(world.get("wallets/u1").coins, 29);
+  assert.equal(second.coins, 29);
+  // A different post gets its own job.
+  await fns.createJob(asUser("u1", { data: { title: "Java trainer", requestId: "req-2" } }));
+  assert.equal(world.list("jobs").length, 2);
+  await expectCode(fns.createJob(asUser("u1", { data: { title: "x", requestId: "bad id!" } })), "invalid-argument");
+});

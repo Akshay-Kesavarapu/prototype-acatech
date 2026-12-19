@@ -128,3 +128,35 @@ Notes:
 - Nobody has joined any group yet, so after this deploy every user (including people who already posted) sees all groups under "Other groups" and must join. Test data only.
 - Because the Jobs page lists every open job, a group's OPEN jobs can still be read there by non-members. Joining hides only the group feed (which also shows closed jobs).
 - A repost changes the job's `createdAt` (its place in the lists). `firstPostedAt` keeps the original time; `repostCount` and `lastRepostAt` are stored too.
+
+## Fix 8: repost as a new message, attachments, group info, link blocking, optional KYC (19 Dec 2026)
+Changed functions, all in the `groups` codebase:
+- New: `updateGroupInfo` (staff set a group's description and icon).
+- Changed: `createJob` (no duplicates when the same post is sent twice, attachment, invite-link check), `repostJob` (free, every 2 hours, new message), `removeJob` (deletes the attachment at once), `createGroup` (description), `getGroups` (description and icon), `sendJobMessage` (invite-link check), `getResumeLink` (shares the download-link code).
+
+Storage rules changed: new `jobFiles/{uid}/{requestId}` (attachments) and `groupIcons/{groupId}/{fileName}` (icons).
+
+```powershell
+firebase deploy --only storage
+```
+```powershell
+firebase deploy --only "functions:groups:createJob,functions:groups:repostJob,functions:groups:removeJob,functions:groups:createGroup,functions:groups:getGroups,functions:groups:updateGroupInfo,functions:groups:sendJobMessage,functions:groups:getResumeLink"
+```
+If Fix 7 is not deployed yet, also add `functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:getGroupJobs` to the list. Push the website (`?v=20261219_4`).
+
+Owner decisions:
+- Repost: free, once every 2 hours, from the Repost button just above the group's send button (picks one of your jobs in that group). The job appears again as a new message at the bottom; earlier messages stay. Not offered under Jobs > Posted. Removing the job removes every one of its messages.
+- Attachment: one PDF, JPG, PNG, XLSX, DOC or DOCX per post, at most 5 MB, not counted in the 10 MB drive. Anyone who can see the post can open it. Deleted as soon as the job is removed.
+- Group info: tap the group name to see icon, description, members, posts and created date. Staff set description (500 characters) and icon (JPG/PNG, 1 MB) when creating a group or later with "Edit info".
+- Invite links to WhatsApp, Telegram, Discord, Signal and similar groups are refused in job posts, group descriptions and job chat. Ordinary links are allowed.
+- KYC is optional everywhere. A KYC-verified user gets a blue tick; it changes nothing they can do.
+- Long posts and chat messages show "Read more" (limits unchanged).
+- On reload a loading ring shows until the sign-in is checked.
+
+Notes:
+- Only the newest 50 posting times of a job are kept, so a job reposted more than 49 times loses its oldest messages.
+- A removed job's messages disappear at once, and its attachment file is deleted at once. The job record itself stays hidden until the scheduled clean-up (not built yet) deletes it after its 5-day chat window.
+- An attachment uploaded for a post that was never sent stays in Storage until the scheduled clean-up removes it.
+- Attachments are not scanned, so a link inside a PDF can't be blocked.
+- The blue tick shows for the signed-in person only. Showing it next to other people's names needs the server to send each poster's KYC status, which comes with the KYC feature itself.
+- An expanded "Read more" in job chat collapses again when a new message arrives.

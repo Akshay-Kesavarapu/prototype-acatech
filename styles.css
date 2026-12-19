@@ -1428,6 +1428,25 @@ textarea.input { resize: none; }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* Shown on reload while the saved sign-in is being checked (instead of flashing the
+   login page). */
+.app-loading {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg, #fff);
+}
+.app-loading-ring {
+  width: 44px;
+  height: 44px;
+  border: 4px solid rgba(128,128,128,0.25);
+  border-top-color: var(--primary, #111);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
 /* ── Locked Feature ─────────────────────────────────────────────────────────── */
 .locked { opacity: 0.5; cursor: not-allowed !important; }
 .dimmed { opacity: 0.5; }
@@ -4922,6 +4941,144 @@ svg:not(.brand-logo):not(.hero-banner svg):not(.auth-brand-logo) {
   }
 }
 
+/* Repost button sits just above the group's send button (owner decision). */
+.composer-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+}
+.btn-round.btn-round-ghost {
+  background: var(--surface2, #f2f2f2);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.bubble-repost-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-style: italic;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.bubble-repost-tag svg { width: 12px; height: 12px; }
+.repost-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.repost-pick-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* "Read more" for long messages, like WhatsApp. */
+.read-more-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--primary);
+  font-weight: 700;
+  font-size: inherit;
+  cursor: pointer;
+}
+
+/* Group info (tap the group name), like WhatsApp. */
+.group-info-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.group-icon-avatar { overflow: hidden; padding: 0; }
+.group-icon-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.group-info {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+.group-info-name { font-size: 18px; font-weight: 800; color: var(--text); margin-top: 6px; }
+.group-info-section {
+  width: 100%;
+  text-align: left;
+  border-top: 1px solid var(--border);
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.group-info-label { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; margin-bottom: 4px; }
+.group-info-text { font-size: 13px; color: var(--text); white-space: pre-wrap; line-height: 1.45; overflow-wrap: anywhere; }
+.group-info-stats {
+  display: flex;
+  gap: 28px;
+  justify-content: center;
+  width: 100%;
+  border-top: 1px solid var(--border);
+  margin-top: 8px;
+  padding-top: 10px;
+}
+.group-info-num { font-size: 18px; font-weight: 800; color: var(--text); }
+
+/* Job post attachment: paperclip next to the text box, like WhatsApp. */
+.composer-attach-btn {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.composer-attach-btn:hover { color: var(--text); background: var(--surface2, #f2f2f2); }
+.composer-attach-btn svg { width: 20px; height: 20px; transform: rotate(45deg); }
+.attach-chip, .post-attachment, .form-attach-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface2, #f6f6f6);
+  font-size: 12.5px;
+  color: var(--text);
+}
+.attach-chip-name, .post-attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.attach-chip-remove { border: none; background: none; cursor: pointer; color: var(--muted); font-size: 13px; }
+.post-attachment { text-decoration: none; margin-bottom: 8px; }
+.post-attachment:hover { border-color: var(--primary); }
+.form-attach-pick { cursor: pointer; width: 100%; box-sizing: border-box; }
+
+/* Optional KYC: a blue tick next to a verified user's name. */
+.verified-tick {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-left: 4px;
+  line-height: 0;
+}
+
 /* Groups list sections and the join screen for groups the user has not joined. */
 .group-section-label {
   font-size: 11px;
@@ -4956,3 +5113,67 @@ textarea.auto-grow {
   line-height: 1.4;
   min-height: 0;
 }
+
+/* ═══ WhatsApp-sized message bubbles (owner decision, 19 Dec 2026) ═══════════════
+   Group posts and job chat use WhatsApp's bubble: as wide as the text needs, at most
+   65% of the conversation on wide screens and 85% on phones, small rounded corners,
+   a tail on the top corner, a light shadow and no border. */
+.group-feed { gap: 8px; padding: 12px clamp(10px, 4vw, 60px); }
+.chat-messages { gap: 6px; padding: 12px clamp(10px, 4vw, 60px); }
+
+.bubble-card,
+.chat-msg {
+  width: fit-content;
+  min-width: 0;
+  max-width: 65%;
+  border: none !important;
+  border-radius: 8px;
+  padding: 6px 9px 7px;
+  box-shadow: 0 1px 0.5px rgba(11, 20, 26, 0.13);
+  position: relative;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 767px) {
+  .bubble-card,
+  .chat-msg { max-width: 85%; }
+}
+
+/* The tail: the bubble's top corner on the sender's side is square and gets a small point. */
+.bubble-wrap.mine .bubble-card,
+.chat-msg.mine { border-top-right-radius: 0; }
+.bubble-wrap.theirs .bubble-card,
+.chat-msg.theirs { border-top-left-radius: 0; }
+.bubble-wrap.mine .bubble-card::after,
+.chat-msg.mine::after,
+.bubble-wrap.theirs .bubble-card::after,
+.chat-msg.theirs::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  width: 8px;
+  height: 13px;
+  background: inherit;
+}
+.bubble-wrap.mine .bubble-card::after,
+.chat-msg.mine::after {
+  right: -8px;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+.bubble-wrap.theirs .bubble-card::after,
+.chat-msg.theirs::after {
+  left: -8px;
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+
+/* Text sizes as in WhatsApp. */
+.bubble-header { margin-bottom: 2px; gap: 10px; }
+.bubble-handle { font-size: 12.5px; }
+.bubble-time { font-size: 11px; }
+.bubble-title { font-size: 14.5px; margin-bottom: 2px; }
+.bubble-template-text { font-size: 14px; color: var(--text); line-height: 1.4; margin-bottom: 4px; }
+.bubble-skills { margin-bottom: 4px; }
+.bubble-meta-line { margin-bottom: 4px; }
+.bubble-footer { margin-top: 4px; padding-top: 5px; gap: 4px 12px; }
+.post-attachment { margin-bottom: 4px; }
+.chat-msg { font-size: 14px; line-height: 1.4; }
+.chat-msg-time { font-size: 11px; margin-top: 2px; }
