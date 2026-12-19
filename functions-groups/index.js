@@ -140,7 +140,10 @@ function cleanId(value, label) {
 // The newest 50 are kept (owner decision); getMyNotifications deletes older ones.
 const NOTIFICATIONS_KEPT = 50;
 
-function notify(transaction, db, userId, fields) {
+// fields.fromUid (optional): who caused it. Pass recipientProfile to honour the recipient's
+// mute list; a muted person's notices are not written.
+function notify(transaction, db, userId, fields, recipientProfile = null) {
+  if (fields.fromUid && recipientProfile && listOf(recipientProfile, "muted").includes(fields.fromUid)) return;
   const now = Date.now();
   const ref = db.collection("notifications").doc(userId).collection("items").doc();
   transaction.create(ref, {
@@ -187,9 +190,14 @@ function writeChatNotification(transaction, db, recipientId, prepared, fields) {
 // Whether the poster and applicant can still write to each other (owner decision):
 // open while the application is applied or accepted; read-only once it is rejected or
 // withdrawn, the job is removed, or the job is closed while the application is still waiting.
-function chatState(job, application) {
+// block: null, "you" (the viewer blocked the other person) or "them" (the other person
+// blocked the viewer; shown only as "closed" so they are not told).
+function chatState(job, application, block = null) {
   if (application.chatDeletedAt) return { open: false, reason: "deleted" };
   if (job.removed) return { open: false, reason: "job_removed" };
+  if (application.chatClosedByStaff) return { open: false, reason: "closed_by_staff" };
+  if (block === "you") return { open: false, reason: "you_blocked" };
+  if (block === "them") return { open: false, reason: "closed" };
   if (application.status === "rejected") return { open: false, reason: "rejected" };
   if (application.status === "withdrawn") return { open: false, reason: "withdrawn" };
   if (application.status === "applied" && job.closed) return { open: false, reason: "job_closed" };
@@ -197,6 +205,23 @@ function chatState(job, application) {
     return { open: true, reason: null };
   }
   return { open: false, reason: "closed" };
+}
+
+// Block and mute (owner decision), kept on users/{uid}: "blocked" closes every chat between
+// the two people (applying is still allowed); "muted" stops bell notices caused by that person.
+const MAX_BLOCK_LIST = 500;
+const listOf = (profile, field) => (Array.isArray(profile?.[field]) ? profile[field] : []);
+
+// Who blocked whom between the viewer and the other person, from both profiles.
+function blockBetween(viewerProfile, viewerId, otherProfile, otherId) {
+  if (listOf(viewerProfile, "blocked").includes(otherId)) return "you";
+  if (listOf(otherProfile, "blocked").includes(viewerId)) return "them";
+  return null;
+}
+
+async function readProfile(reader, db, uid) {
+  const snapshot = await reader.get(db.collection("users").doc(uid));
+  return snapshot.exists ? snapshot.data() : {};
 }
 
 // Fields that start the 5-day countdown for a chat that has just become read-only.
@@ -1205,6 +1230,8 @@ exports.createJobApplication = onCall(async (request) => {
     const jobSnapshot = await transaction.get(jobRef);
     const resumeSnapshot = await transaction.get(resumeRef);
     const existingApplication = await transaction.get(applicationRef);
+    const posterProfile = jobSnapshot.exists
+      ? await readProfile(transaction, db, jobSnapshot.data().posterId) : {};
 
     assertNotStaff(request, profile);
 
@@ -1270,8 +1297,9 @@ exports.createJobApplication = onCall(async (request) => {
       title: "New job application",
       message: `Someone applied for ${job.title || "your job"}.`,
       jobId,
-      applicationId: uid
-    });
+      applicationId: uid,
+      fromUid: uid
+    }, posterProfile);
 
     return newApplication;
   });
@@ -1407,13 +1435,14 @@ exports.withdrawApplication = onCall(async (request) => {
     }
     const job = jobSnapshot.data();
     const application = applicationSnapshot.data();
+    const posterProfile = await readProfile(transaction, db, job.posterId);
 
     if (application.status !== "applied" && application.status !== "accepted") {
       throw new HttpsError("failed-precondition", "This application can no longer be withdrawn.");
     }
 
     const { changes, spotsFilled } =
-      applyWithdrawal(transaction, db, { jobRef, job, applicationRef, application, now });
+      applyWithdrawal(transaction, db, { jobRef, job, applicationRef, application, now, posterProfile });
 
     return {
       application: publicApplication(uid, { ...application, ...changes }),
@@ -1427,7 +1456,7 @@ exports.withdrawApplication = onCall(async (request) => {
 // Withdraws one application inside a transaction (after all reads): frees an accepted spot,
 // starts the 5-day chat countdown and tells the poster. Shared by withdrawApplication and
 // deleteDriveFile.
-function applyWithdrawal(transaction, db, { jobRef, job, applicationRef, application, now, note }) {
+function applyWithdrawal(transaction, db, { jobRef, job, applicationRef, application, now, note, posterProfile = null }) {
   const wasAccepted = application.status === "accepted";
   const spotsFilled = Math.max(0, (Number(job.spotsFilled) || 0) - (wasAccepted ? 1 : 0));
 
@@ -1443,8 +1472,9 @@ function applyWithdrawal(transaction, db, { jobRef, job, applicationRef, applica
       (note ? ` ${note}` : "") +
       (wasAccepted ? " A spot is available again." : ""),
     jobId: jobRef.id,
-    applicationId: applicationRef.id
-  });
+    applicationId: applicationRef.id,
+    fromUid: applicationRef.id
+  }, posterProfile);
   return { changes, spotsFilled };
 }
 
@@ -1561,28 +1591,10 @@ exports.repostJob = onCall(async (request) => {
   });
 });
 
-// Removes a job: the poster removes their own, staff can remove any (owner decision).
-// The job disappears from lists, its chats become read-only and are deleted after 5 days.
-// Applicants who are still waiting or accepted are told.
-exports.removeJob = onCall(async (request) => {
-  const uid = requireVerified(request);
-  const jobId = cleanId(request.data?.jobId, "job");
-  const reason = cleanString(request.data?.reason, 200);
-
-  const db = getFirestore();
+// Removes a job (shared by removeJob and resolveReport). byStaff: staff removing someone
+// else's job (reason required, poster told, audited).
+async function removeJobNow(db, { jobId, uid, byStaff, actor, reason, preview }) {
   const jobRef = db.collection("jobs").doc(jobId);
-
-  // Staff removing someone else's job are checked against the live account.
-  const preview = await jobRef.get();
-  if (!preview.exists) {
-    throw new HttpsError("not-found", "This job no longer exists.");
-  }
-  const byStaff = preview.data().posterId !== uid;
-  const actor = byStaff ? await requireStaff(request) : null;
-  if (byStaff && !reason) {
-    throw new HttpsError("invalid-argument", "A reason is required when staff remove a job.");
-  }
-
   const now = Date.now();
   const removal = {
     removed: true,
@@ -1657,7 +1669,33 @@ exports.removeJob = onCall(async (request) => {
     await getStorage().bucket(STORAGE_BUCKET).file(removedAttachmentPath).delete().catch(() => {});
   }
 
-  return { success: true, job: { id: jobId, ...removal, attachment: null } };
+  return { id: jobId, ...removal, attachment: null };
+}
+
+// Removes a job: the poster removes their own, staff can remove any (owner decision).
+// The job disappears from lists, its chats become read-only and are deleted after 5 days.
+// Applicants who are still waiting or accepted are told.
+exports.removeJob = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const jobId = cleanId(request.data?.jobId, "job");
+  const reason = cleanString(request.data?.reason, 200);
+
+  const db = getFirestore();
+  const jobRef = db.collection("jobs").doc(jobId);
+
+  // Staff removing someone else's job are checked against the live account.
+  const preview = await jobRef.get();
+  if (!preview.exists) {
+    throw new HttpsError("not-found", "This job no longer exists.");
+  }
+  const byStaff = preview.data().posterId !== uid;
+  const actor = byStaff ? await requireStaff(request) : null;
+  if (byStaff && !reason) {
+    throw new HttpsError("invalid-argument", "A reason is required when staff remove a job.");
+  }
+
+  const job = await removeJobNow(db, { jobId, uid, byStaff, actor, reason, preview });
+  return { success: true, job };
 });
 
 // Gives the poster (or the applicant) a link to the resume sent with an application.
@@ -1743,12 +1781,14 @@ exports.sendJobMessage = onCall(async (request) => {
   const now = Date.now();
 
   const message = await db.runTransaction(async (transaction) => {
-    await loadActiveProfile(uid, transaction);
+    const senderProfile = await loadActiveProfile(uid, transaction);
     const { job, application, threadRef } =
       await loadThread(transaction, db, uid, jobId, applicantId);
     const threadSnapshot = await transaction.get(threadRef);
+    const otherId = uid === applicantId ? job.posterId : applicantId;
+    const otherProfile = await readProfile(transaction, db, otherId);
 
-    const state = chatState(job, application);
+    const state = chatState(job, application, blockBetween(senderProfile, uid, otherProfile, otherId));
     if (!state.open) {
       throw new HttpsError("failed-precondition", "This chat is read-only.", { reason: state.reason });
     }
@@ -1760,8 +1800,10 @@ exports.sendJobMessage = onCall(async (request) => {
       throw new HttpsError("resource-exhausted", "You are sending messages too fast.");
     }
 
-    const recipientId = senderRole === "applicant" ? job.posterId : applicantId;
-    const chatNote = await prepareChatNotification(transaction, db, recipientId, jobId, applicantId);
+    const recipientId = otherId;
+    const recipientMutedMe = listOf(otherProfile, "muted").includes(uid);
+    const chatNote = recipientMutedMe
+      ? null : await prepareChatNotification(transaction, db, recipientId, jobId, applicantId);
 
     const messageRef = threadRef.collection("messages").doc();
     const newMessage = { id: messageRef.id, senderId: uid, text, sentAt: now };
@@ -1777,7 +1819,7 @@ exports.sendJobMessage = onCall(async (request) => {
     }, { merge: true });
 
     const jobTitle = job.title || application.jobTitle || "a job";
-    writeChatNotification(transaction, db, recipientId, chatNote, count => ({
+    if (chatNote) writeChatNotification(transaction, db, recipientId, chatNote, count => ({
       title: "New messages",
       message: senderRole === "applicant"
         ? `${application.applicantName || "An applicant"}: ${count} new message${count === 1 ? "" : "s"} about ${jobTitle}`
@@ -1797,7 +1839,7 @@ exports.sendJobMessage = onCall(async (request) => {
 // Pass "after" (a sentAt value) to get only newer messages.
 exports.getJobMessages = onCall(async (request) => {
   const uid = requireVerified(request);
-  await loadActiveProfile(uid);
+  const viewerProfile = await loadActiveProfile(uid);
   const jobId = cleanId(request.data?.jobId, "job");
   const applicantId = cleanId(request.data?.applicantId, "applicant");
   const after = Number(request.data?.after) || 0;
@@ -1806,7 +1848,9 @@ exports.getJobMessages = onCall(async (request) => {
   const { job, application, threadRef } = await loadThread(
     { get: ref => ref.get() }, db, uid, jobId, applicantId
   );
-  const state = chatState(job, application);
+  const otherId = uid === applicantId ? job.posterId : applicantId;
+  const otherProfile = await readProfile({ get: ref => ref.get() }, db, otherId);
+  const state = chatState(job, application, blockBetween(viewerProfile, uid, otherProfile, otherId));
 
   // Opening the chat clears its "new messages" notification for the reader.
   const noteRef = db.collection("notifications").doc(uid).collection("items").doc(`chat_${jobId}_${applicantId}`);
@@ -1884,7 +1928,9 @@ exports.deleteDriveFile = onCall(async (request) => {
       const jobRef = db.collection("jobs").doc(doc.data().jobId);
       const applicationSnapshot = await transaction.get(doc.ref);
       const jobSnapshot = await transaction.get(jobRef);
-      pairs.push({ applicationSnapshot, jobSnapshot, jobRef });
+      const posterProfile = jobSnapshot.exists
+        ? await readProfile(transaction, db, jobSnapshot.data().posterId) : {};
+      pairs.push({ applicationSnapshot, jobSnapshot, jobRef, posterProfile });
     }
 
     if (!fileSnapshot.exists) {
@@ -1892,13 +1938,14 @@ exports.deleteDriveFile = onCall(async (request) => {
     }
 
     let count = 0;
-    for (const { applicationSnapshot, jobSnapshot, jobRef } of pairs) {
+    for (const { applicationSnapshot, jobSnapshot, jobRef, posterProfile } of pairs) {
       const application = applicationSnapshot.exists ? applicationSnapshot.data() : null;
       if (!application || !jobSnapshot.exists) continue;
       if (application.status !== "applied" && application.status !== "accepted") continue;
       applyWithdrawal(transaction, db, {
         jobRef, job: jobSnapshot.data(), applicationRef: applicationSnapshot.ref, application, now,
-        note: "They deleted the resume they applied with."
+        note: "They deleted the resume they applied with.",
+        posterProfile
       });
       count += 1;
     }
@@ -2007,4 +2054,311 @@ exports.markNotificationsRead = onCall(async (request) => {
     await counter.ref.set({ unread: 0 }, { merge: true });
   }
   return { success: true, marked: docs.length };
+});
+
+// ── Block and mute ───────────────────────────────────────────────────────────
+
+async function updatePersonList(request, field, on) {
+  const uid = requireVerified(request);
+  const otherId = cleanId(request.data?.userId, "person");
+  if (otherId === uid) {
+    throw new HttpsError("invalid-argument", "You cannot do this to yourself.");
+  }
+  const db = getFirestore();
+  const userRef = db.collection("users").doc(uid);
+  return db.runTransaction(async (transaction) => {
+    const profile = await loadActiveProfile(uid, transaction);
+    const other = await transaction.get(db.collection("users").doc(otherId));
+    if (on && !other.exists) {
+      throw new HttpsError("not-found", "This person could not be found.");
+    }
+    const list = listOf(profile, field);
+    const next = on ? [...new Set([...list, otherId])] : list.filter(id => id !== otherId);
+    if (next.length > MAX_BLOCK_LIST) {
+      throw new HttpsError("resource-exhausted", `You can have at most ${MAX_BLOCK_LIST} people in this list.`);
+    }
+    if (next.length !== list.length) {
+      transaction.update(userRef, { [field]: next, updatedAt: Date.now() });
+    }
+    return { success: true, [field]: next.includes(otherId) };
+  });
+}
+
+// Block or unblock a person (owner decision): every chat between you becomes read-only while
+// blocked. They are not told. { userId, blocked: true | false }
+exports.setBlocked = onCall(request => updatePersonList(request, "blocked", request.data?.blocked === true));
+
+// Mute or unmute a person: no bell notices caused by them. { userId, muted: true | false }
+exports.setMuted = onCall(request => updatePersonList(request, "muted", request.data?.muted === true));
+
+// The people you blocked or muted, with names (for Me -> Blocked and muted).
+exports.getMyBlockList = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const profile = await loadActiveProfile(uid);
+  const db = getFirestore();
+  const blocked = listOf(profile, "blocked");
+  const muted = listOf(profile, "muted");
+  const ids = [...new Set([...blocked, ...muted])].slice(0, MAX_BLOCK_LIST);
+  const snapshots = await Promise.all(ids.map(id => db.collection("users").doc(id).get()));
+  const people = snapshots.map((snapshot, i) => ({
+    userId: ids[i],
+    name: (snapshot.exists && snapshot.data().displayName) || "HireTrainers user",
+    blocked: blocked.includes(ids[i]),
+    muted: muted.includes(ids[i])
+  }));
+  return { success: true, people };
+});
+
+// ── Reports (owner decision) ─────────────────────────────────────────────────
+// Anyone can report a job or a chat they are part of. Staff see the reports, read the whole
+// reported chat while the report is open, and close each report with a note: for a chat they
+// make it read-only or leave it; for a job they keep or remove it. Only the reporter is told
+// the outcome. An open report keeps its chat from being deleted (the clean-up checks
+// openReports on the application).
+const REPORT_CATEGORIES = [
+  "Spam or unwanted advertising",
+  "Harassment or abusive conduct",
+  "Payment fraud or scam",
+  "Misleading job description",
+  "Other community violation"
+];
+
+exports.submitReport = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const data = request.data || {};
+  const targetType = data.targetType === "chat" ? "chat" : data.targetType === "job" ? "job" : "";
+  if (!targetType) throw new HttpsError("invalid-argument", "Say what you are reporting.");
+  const jobId = cleanId(data.jobId, "job");
+  const applicantId = targetType === "chat" ? cleanId(data.applicantId, "applicant") : null;
+  const category = typeof data.category === "string" ? data.category : "";
+  if (!REPORT_CATEGORIES.includes(category)) {
+    throw new HttpsError("invalid-argument", "Choose a reason for the report.");
+  }
+  const details = cleanString(data.details, 1001);
+  if (details.length > 1000) {
+    throw new HttpsError("invalid-argument", "Details can be at most 1000 characters.");
+  }
+
+  const db = getFirestore();
+  const reportId = `${uid}_${targetType}_${jobId}${applicantId ? `_${applicantId}` : ""}`;
+  const reportRef = db.collection("reports").doc(reportId);
+
+  return db.runTransaction(async (transaction) => {
+    const profile = await loadActiveProfile(uid, transaction);
+    const existing = await transaction.get(reportRef);
+    let job;
+    let applicationRef = null;
+    let reportedUserId;
+    if (targetType === "chat") {
+      const thread = await loadThread(transaction, db, uid, jobId, applicantId);
+      job = thread.job;
+      applicationRef = thread.jobRef.collection("applications").doc(applicantId);
+      reportedUserId = uid === applicantId ? job.posterId : applicantId;
+    } else {
+      const jobSnapshot = await transaction.get(db.collection("jobs").doc(jobId));
+      if (!jobSnapshot.exists || jobSnapshot.data().removed) {
+        throw new HttpsError("not-found", "This job no longer exists.");
+      }
+      job = jobSnapshot.data();
+      if (job.posterId === uid) throw new HttpsError("invalid-argument", "You cannot report your own job.");
+      reportedUserId = job.posterId;
+    }
+    const reported = await readProfile(transaction, db, reportedUserId);
+
+    if (existing.exists && existing.data().status === "open") {
+      return { success: true, alreadyReported: true, reportId };
+    }
+
+    const now = Date.now();
+    transaction.set(reportRef, {
+      id: reportId,
+      targetType,
+      jobId,
+      applicantId,
+      jobTitle: job.title || "",
+      reporterId: uid,
+      reporterName: profile.displayName || "",
+      reportedUserId,
+      reportedName: reported.displayName || "",
+      category,
+      details,
+      status: "open",
+      createdAt: now,
+      updatedAt: now
+    });
+    if (applicationRef) {
+      transaction.update(applicationRef, { openReports: FieldValue.increment(1) });
+    }
+    return { success: true, alreadyReported: false, reportId };
+  });
+});
+
+const publicReport = data => ({
+  id: data.id,
+  targetType: data.targetType,
+  jobId: data.jobId,
+  applicantId: data.applicantId || null,
+  jobTitle: data.jobTitle || "",
+  reporterId: data.reporterId,
+  reporterName: data.reporterName || "",
+  reportedUserId: data.reportedUserId,
+  reportedName: data.reportedName || "",
+  category: data.category,
+  details: data.details || "",
+  status: data.status,
+  outcome: data.outcome || null,
+  note: data.note || "",
+  resolvedBy: data.resolvedBy || null,
+  resolvedAt: Number(data.resolvedAt) || null,
+  createdAt: Number(data.createdAt) || 0
+});
+
+// Staff: the newest 200 reports, open ones first.
+exports.getReports = onCall(async (request) => {
+  await requireStaff(request);
+  const snapshot = await getFirestore().collection("reports").orderBy("createdAt", "desc").limit(200).get();
+  const reports = snapshot.docs.map(doc => publicReport(doc.data()))
+    .sort((a, b) => (a.status === "open" ? 0 : 1) - (b.status === "open" ? 0 : 1) || b.createdAt - a.createdAt);
+  return { success: true, reports };
+});
+
+// Staff: the whole reported chat, read-only, while its report is open. Each look is audited.
+exports.getReportedChat = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  const reportId = cleanId(request.data?.reportId, "report");
+  const db = getFirestore();
+  const reportSnapshot = await db.collection("reports").doc(reportId).get();
+  if (!reportSnapshot.exists) throw new HttpsError("not-found", "This report could not be found.");
+  const report = reportSnapshot.data();
+  if (report.targetType !== "chat") throw new HttpsError("invalid-argument", "This report is not about a chat.");
+  if (report.status !== "open") {
+    throw new HttpsError("failed-precondition", "This report is closed, so its chat can no longer be read.");
+  }
+
+  const jobRef = db.collection("jobs").doc(report.jobId);
+  const [jobSnapshot, messagesSnapshot] = await Promise.all([
+    jobRef.get(),
+    jobRef.collection("threads").doc(report.applicantId).collection("messages")
+      .orderBy("sentAt", "asc").limit(2000).get()
+  ]);
+  const job = jobSnapshot.exists ? jobSnapshot.data() : {};
+  const names = { [report.reporterId]: report.reporterName, [report.reportedUserId]: report.reportedName };
+
+  await db.runTransaction(async (transaction) => {
+    await writeAudit(transaction, {
+      actor,
+      action: "viewReportedChat",
+      targetType: "report",
+      targetId: reportId,
+      detail: { jobId: report.jobId, applicantId: report.applicantId }
+    });
+  });
+
+  return {
+    success: true,
+    jobTitle: job.title || report.jobTitle || "",
+    posterId: job.posterId || null,
+    applicantId: report.applicantId,
+    messages: messagesSnapshot.docs.map(doc => {
+      const m = doc.data();
+      return {
+        id: doc.id,
+        senderId: m.senderId,
+        senderName: names[m.senderId] || (m.senderId === report.applicantId ? "Applicant" : "Poster"),
+        text: m.text,
+        sentAt: Number(m.sentAt) || 0
+      };
+    })
+  };
+});
+
+// Staff close a report. { reportId, note, chatAction: "read_only" | "leave",
+//   jobAction: "keep" | "remove", removeReason }
+exports.resolveReport = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  const data = request.data || {};
+  const reportId = cleanId(data.reportId, "report");
+  const note = cleanString(data.note, 501);
+  if (note.length < 3 || note.length > 500) {
+    throw new HttpsError("invalid-argument", "Write a note of 3 to 500 characters.");
+  }
+  const db = getFirestore();
+  const reportRef = db.collection("reports").doc(reportId);
+  const preview = await reportRef.get();
+  if (!preview.exists) throw new HttpsError("not-found", "This report could not be found.");
+  const report = preview.data();
+  if (report.status !== "open") throw new HttpsError("failed-precondition", "This report is already closed.");
+
+  let outcome;
+  if (report.targetType === "job") {
+    const jobAction = data.jobAction === "remove" ? "remove" : data.jobAction === "keep" ? "keep" : "";
+    if (!jobAction) throw new HttpsError("invalid-argument", "Choose to keep or remove the job.");
+    if (jobAction === "remove") {
+      const removeReason = cleanString(data.removeReason, 200);
+      if (!removeReason) throw new HttpsError("invalid-argument", "A reason is required to remove the job.");
+      const jobPreview = await db.collection("jobs").doc(report.jobId).get();
+      if (jobPreview.exists && !jobPreview.data().removed) {
+        await removeJobNow(db, {
+          jobId: report.jobId, uid: actor.uid, byStaff: true, actor, reason: removeReason, preview: jobPreview
+        });
+      }
+      outcome = "job_removed";
+    } else {
+      outcome = "no_action";
+    }
+  } else {
+    const chatAction = data.chatAction === "read_only" ? "read_only" : data.chatAction === "leave" ? "leave" : "";
+    if (!chatAction) throw new HttpsError("invalid-argument", "Choose to make the chat read-only or leave it.");
+    outcome = chatAction === "read_only" ? "chat_closed" : "no_action";
+  }
+
+  const OUTCOME_TEXT = {
+    job_removed: "the job was removed",
+    chat_closed: "the conversation was closed",
+    no_action: "no action was needed"
+  };
+
+  await db.runTransaction(async (transaction) => {
+    const fresh = await transaction.get(reportRef);
+    if (fresh.data().status !== "open") throw new HttpsError("failed-precondition", "This report is already closed.");
+    let applicationRef = null;
+    let application = null;
+    if (report.targetType === "chat") {
+      applicationRef = db.collection("jobs").doc(report.jobId).collection("applications").doc(report.applicantId);
+      const applicationSnapshot = await transaction.get(applicationRef);
+      application = applicationSnapshot.exists ? applicationSnapshot.data() : null;
+    }
+
+    const now = Date.now();
+    if (applicationRef && application) {
+      const changes = { openReports: Math.max(0, (Number(application.openReports) || 0) - 1) };
+      if (outcome === "chat_closed") {
+        Object.assign(changes, { chatClosedByStaff: true }, readOnlyChatFields(application, now));
+      }
+      transaction.update(applicationRef, changes);
+    }
+    transaction.update(reportRef, {
+      status: "closed",
+      outcome,
+      note,
+      resolvedBy: actor.uid,
+      resolvedAt: now,
+      updatedAt: now
+    });
+    notify(transaction, db, report.reporterId, {
+      type: "report_resolved",
+      title: "Your report was reviewed",
+      message: `Thank you. We reviewed your report about ${report.jobTitle || "a job"}: ${OUTCOME_TEXT[outcome]}.`,
+      jobId: report.jobId
+    });
+    await writeAudit(transaction, {
+      actor,
+      action: "resolveReport",
+      targetType: "report",
+      targetId: reportId,
+      detail: { outcome, note, jobId: report.jobId, applicantId: report.applicantId || null }
+    });
+  });
+
+  return { success: true, report: publicReport({ ...report, status: "closed", outcome, note, resolvedBy: actor.uid, resolvedAt: Date.now() }) };
 });

@@ -3034,12 +3034,7 @@ function renderJobDetail(pane, jid) {
   });
 
   document.getElementById('job-report-btn')?.addEventListener('click', () => {
-    showReportModal({
-      targetType: 'job',
-      targetId: jid,
-      jobId: jid,
-      reportedUserId: job.posterId
-    });
+    showReportModal({ targetType: 'job', jobId: jid });
   });
 
   document.getElementById('simulate-inactivity-btn')?.addEventListener('click', () => {
@@ -3491,6 +3486,7 @@ function stopChatLive() {
 function localChatState(job, app) {
   if (app.chatDeletedAt) return { open: false, reason: 'deleted' };
   if (job.removed) return { open: false, reason: 'job_removed' };
+  if (app.chatClosedByStaff) return { open: false, reason: 'closed_by_staff' };
   if (app.status === REJECTED_LABEL) return { open: false, reason: 'rejected' };
   if (app.status === 'Withdrawn') return { open: false, reason: 'withdrawn' };
   if (app.status === 'Under review' && job.closed) return { open: false, reason: 'job_closed' };
@@ -3504,9 +3500,13 @@ function readOnlyChatNotice(reason, deleteAfter) {
     job_removed: 'This job was removed. Chat is read-only.',
     rejected: `This application was ${REJECTED_LABEL.toLowerCase()}. Chat is read-only.`,
     withdrawn: 'This application was withdrawn. Chat is read-only.',
-    job_closed: 'This job was closed. Chat is read-only.'
+    job_closed: 'This job was closed. Chat is read-only.',
+    closed_by_staff: 'HireTrainers staff closed this chat after a report. Chat is read-only.',
+    you_blocked: 'You blocked this person. Unblock them to chat again.',
+    closed: 'This chat is closed.'
   }[reason] || 'Chat is read-only.';
-  return reason === 'deleted' ? why : why + when;
+  // A block can be undone, so a blocked chat is never deleted for that reason.
+  return (reason === 'deleted' || reason === 'you_blocked' || reason === 'closed') ? why : why + when;
 }
 
 function mergeChatMessages(list) {
@@ -3597,6 +3597,11 @@ function renderChatView(main) {
   // The poster sees the applicant's name; the applicant sees "Job poster" (no contact details).
   const otherHandle = isPoster ? (app.applicantName || 'Applicant') : 'Job poster';
 
+  // Block and mute state for the ⋮ menu (loaded once per sign-in).
+  if (myPeopleList.uid !== user.id) loadMyPeopleList().then(() => {
+    if (currentView === 'chat' && document.getElementById('chat-menu')) renderChatView(main);
+  });
+
   const key = `${jobId}_${app.applicantId}`;
   if (chatLive.key !== key) {
     stopChatLive();
@@ -3628,9 +3633,14 @@ function renderChatView(main) {
         <div style="font-weight:700">${escHtml(otherHandle)}</div>
         <div class="text-xs text-muted">Re: ${escHtml(job.title)}</div>
       </div>
-      <button class="btn-icon" id="chat-report-btn" aria-label="Report conversation" title="Report conversation" style="margin-left:auto; min-width:clamp(38px, 6vw, 44px); min-height:clamp(38px, 6vw, 44px); font-size:clamp(14px, 2.5vw, 16px); display:inline-flex; align-items:center; justify-content:center;">
-        🚩
-      </button>
+      <div class="chat-menu-wrap">
+        <button class="btn-icon" id="chat-menu-btn" aria-label="More options" title="More options" aria-haspopup="true">${ICONS.more}</button>
+        <div class="chat-menu" id="chat-menu" hidden role="menu">
+          <button role="menuitem" id="chat-menu-mute">${isMutedPerson(otherUserId) ? 'Unmute notifications' : 'Mute notifications'}</button>
+          <button role="menuitem" id="chat-menu-block">${isBlockedPerson(otherUserId) ? 'Unblock' : 'Block'}</button>
+          <button role="menuitem" id="chat-menu-report" class="danger">Report</button>
+        </div>
+      </div>
     </div>
 
     <div class="chat-messages" id="chat-messages-container"></div>
@@ -3638,6 +3648,7 @@ function renderChatView(main) {
     ${isReadOnly ? `
       <div class="chat-readonly-notice">
         ${escHtml(chatNotice)}
+        ${state.reason === 'you_blocked' ? '<button class="btn btn-sm btn-ghost" id="chat-unblock-btn" style="margin-left:8px;">Unblock</button>' : ''}
       </div>
     ` : `
       <div class="chat-composer">
@@ -3654,13 +3665,45 @@ function renderChatView(main) {
   const msgContainer = document.getElementById('chat-messages-container');
   if (msgContainer) msgContainer.scrollTop = msgContainer.scrollHeight;
 
-  document.getElementById('chat-report-btn')?.addEventListener('click', () => {
-    showReportModal({
-      targetType: 'chat',
-      jobId,
-      applicationId,
-      reportedUserId: otherUserId
+  // ⋮ menu: mute notifications, block, report (owner decision).
+  const menu = document.getElementById('chat-menu');
+  document.getElementById('chat-menu-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (menu) menu.hidden = !menu.hidden;
+  });
+  document.addEventListener('click', () => { if (menu) menu.hidden = true; }, { once: true });
+  const reopenChat = () => { chatLive.chat = null; stopChatLive(); renderChatView(main); };
+  document.getElementById('chat-menu-mute')?.addEventListener('click', async () => {
+    const muting = !isMutedPerson(otherUserId);
+    const res = await API.setMuted(otherUserId, muting);
+    if (!res.ok) { toast(res.error, 'error'); return; }
+    setPersonFlag(otherUserId, 'muted', muting, otherHandle);
+    toast(muting ? 'Notifications from this person are muted' : 'Notifications unmuted', 'info');
+    renderChatView(main);
+  });
+  const toggleBlock = () => {
+    const blocking = !isBlockedPerson(otherUserId);
+    const go = async () => {
+      const res = await API.setBlocked(otherUserId, blocking);
+      if (!res.ok) { toast(res.error, 'error'); return; }
+      setPersonFlag(otherUserId, 'blocked', blocking, otherHandle);
+      toast(blocking ? 'Blocked. Your chats with this person are closed.' : 'Unblocked', 'info');
+      reopenChat();
+    };
+    if (!blocking) { go(); return; }
+    showModal({
+      title: `Block ${escHtml(otherHandle)}?`,
+      body: 'All your chats with this person become read-only until you unblock them. They are not told. You can unblock any time from Me.',
+      actions: [
+        { id: 'block', label: 'Block', cls: 'btn-danger', fn: go },
+        { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
+      ]
     });
+  };
+  document.getElementById('chat-menu-block')?.addEventListener('click', toggleBlock);
+  document.getElementById('chat-unblock-btn')?.addEventListener('click', toggleBlock);
+  document.getElementById('chat-menu-report')?.addEventListener('click', () => {
+    showReportModal({ targetType: 'chat', jobId, applicantId: app.applicantId });
   });
 
   document.getElementById('chat-back-btn')?.addEventListener('click', () => {
@@ -4455,172 +4498,129 @@ function staffRemoveJobPrompt(jid, onDone) {
 // Shared by Admin and Super-Admin
 // ═══════════════════════════════════════════════════════════════════════════════
 async function renderStaffReportsView(mount) {
-  mount.innerHTML = '<div style="padding:40px; text-align:center; color:var(--muted);">Loading reports...</div>';
-
-  let reports = [];
-  if (window.API && typeof API.getReports === 'function') {
-    const res = await API.getReports();
-    if (res.ok) reports = res.reports || [];
+  mount.innerHTML = '<div style="padding:40px; text-align:center; color:var(--muted);">Loading reports…</div>';
+  const res = await API.getReports();
+  if (!res.ok) {
+    mount.innerHTML = `<div style="padding:40px; text-align:center; color:var(--muted);">${escHtml(res.error)}</div>`;
+    return;
   }
-
-  let currentFilter = 'all';
+  let reports = res.reports;
+  let currentFilter = 'open';
+  const OUTCOME_LABEL = { job_removed: 'Job removed', chat_closed: 'Chat closed', no_action: 'No action' };
 
   function draw() {
     const openCount = reports.filter(r => r.status === 'open').length;
-    const filtered = currentFilter === 'all'
-      ? reports
-      : reports.filter(r => r.status === currentFilter);
-
+    const filtered = reports.filter(r => currentFilter === 'all' || r.status === currentFilter);
     mount.innerHTML = `
       <div style="max-width:1000px; margin:0 auto; width:100%; box-sizing:border-box;">
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; flex-wrap:wrap; gap:10px;">
           <div>
-            <h2 style="font-size:20px; font-weight:800; color:var(--text); margin:0;">Staff Moderation — Reports</h2>
-            <div style="font-size:12px; color:var(--muted); margin-top:2px;">
-              Review user-flagged chats and job postings (${openCount} open)
-            </div>
+            <h2 style="font-size:20px; font-weight:800; color:var(--text); margin:0;">Reports</h2>
+            <div style="font-size:12px; color:var(--muted); margin-top:2px;">Reported job posts and chats (${openCount} open)</div>
           </div>
-
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <button class="btn btn-sm ${currentFilter === 'all' ? 'btn-primary' : 'btn-ghost'}" id="rf-all">All (${reports.length})</button>
-            <button class="btn btn-sm ${currentFilter === 'open' ? 'btn-primary' : 'btn-ghost'}" id="rf-open">Open (${openCount})</button>
-            <button class="btn btn-sm ${currentFilter === 'resolved' ? 'btn-primary' : 'btn-ghost'}" id="rf-resolved">Resolved</button>
-            <button class="btn btn-sm ${currentFilter === 'dismissed' ? 'btn-primary' : 'btn-ghost'}" id="rf-dismissed">Dismissed</button>
+            <button class="btn btn-sm ${currentFilter === 'open' ? 'btn-primary' : 'btn-ghost'}" data-rf="open">Open (${openCount})</button>
+            <button class="btn btn-sm ${currentFilter === 'closed' ? 'btn-primary' : 'btn-ghost'}" data-rf="closed">Closed</button>
+            <button class="btn btn-sm ${currentFilter === 'all' ? 'btn-primary' : 'btn-ghost'}" data-rf="all">All (${reports.length})</button>
           </div>
         </div>
-
         <div class="reports-list-wrap">
           ${filtered.length === 0 ? `
             <div style="text-align:center; padding:60px 20px; color:var(--muted); font-size:14px; background:var(--surface); border:1px solid var(--border); border-radius:12px;">
-              No ${currentFilter === 'all' ? '' : currentFilter} reports found.
-            </div>
-          ` : filtered.map(r => `
-            <div class="report-card ${r.status === 'open' ? 'is-open' : ''}" data-rid="${r.id}">
+              No ${currentFilter === 'all' ? '' : currentFilter} reports.
+            </div>` : filtered.map(r => `
+            <div class="report-card ${r.status === 'open' ? 'is-open' : ''}" data-rid="${escHtml(r.id)}">
               <div class="report-card-top">
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                  <span class="report-badge ${r.status}">${r.status}</span>
-                  <span style="font-weight:700; color:var(--text); font-size:14px;">
-                    ${r.targetType === 'chat' ? '💬 Chat Report' : '💼 Job Posting Report'}
-                  </span>
-                  <span style="font-size:12px; color:var(--muted);">ID: ${r.id.slice(0, 10)}</span>
+                  <span class="report-badge ${r.status === 'open' ? 'open' : 'resolved'}">${r.status === 'open' ? 'Open' : escHtml(OUTCOME_LABEL[r.outcome] || 'Closed')}</span>
+                  <span style="font-weight:700; color:var(--text); font-size:14px;">${r.targetType === 'chat' ? 'Chat' : 'Job post'}: ${escHtml(r.jobTitle || 'Untitled job')}</span>
                 </div>
-                <div style="font-size:11px; color:var(--muted);">
-                  ${new Date(r.createdAt).toLocaleString()}
-                </div>
+                <div style="font-size:11px; color:var(--muted);">${new Date(r.createdAt).toLocaleString('en-IN')}</div>
               </div>
-
-              <div style="font-size:13px; color:var(--text);">
-                <strong>Category:</strong> <span style="color:#EF4444; font-weight:600;">${escHtml(r.category)}</span>
-              </div>
-
-              ${r.details ? `
-                <div style="font-size:12px; color:var(--muted); background:var(--surface2); padding:8px 12px; border-radius:8px;">
-                  "${escHtml(r.details)}"
-                </div>
-              ` : ''}
-
-              <div style="font-size:12px; color:var(--muted); display:flex; gap:16px; flex-wrap:wrap;">
-                <span><strong>Reporter:</strong> ${escHtml(r.reporterEmail || r.reporterId)}</span>
-                ${r.jobId ? `<span><strong>Job ID:</strong> ${escHtml(r.jobId)}</span>` : ''}
-                ${r.applicationId ? `<span><strong>App ID:</strong> ${escHtml(r.applicationId)}</span>` : ''}
-              </div>
-
-              ${r.chatSnapshot && r.chatSnapshot.length > 0 ? `
-                <div>
-                  <div style="font-size:11px; font-weight:700; color:var(--muted); margin-bottom:4px;">Captured Chat Messages (last ${r.chatSnapshot.length}):</div>
-                  <div class="report-snapshot-box">
-                    ${r.chatSnapshot.map(m => `
-                      <div style="margin-bottom:4px;">
-                        <span style="font-weight:700; color:var(--primary);">${escHtml(m.senderId)}:</span>
-                        <span>${escHtml(m.text)}</span>
-                      </div>
-                    `).join('')}
-                  </div>
-                </div>
-              ` : ''}
-
-              ${r.status === 'open' ? `
-                <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:8px; flex-wrap:wrap;">
-                  <button class="btn btn-sm btn-ghost report-dismiss-btn" data-id="${r.id}" style="font-size:12px;">Dismiss</button>
-                  <button class="btn btn-sm btn-primary report-resolve-btn" data-id="${r.id}" data-type="${r.targetType}" style="font-size:12px;">Resolve Report</button>
-                </div>
-              ` : `
-                <div style="font-size:11px; color:var(--muted); margin-top:4px; border-top:1px dashed var(--border); padding-top:6px;">
-                  Resolved by ${escHtml(r.resolvedBy || 'staff')} on ${r.resolvedAt ? new Date(r.resolvedAt).toLocaleString() : 'N/A'}${r.resolverNote ? ' — Note: ' + escHtml(r.resolverNote) : ''}
-                </div>
-              `}
-            </div>
-          `).join('')}
+              <div style="font-size:13px; color:var(--text);"><strong>Reason:</strong> <span style="color:#DC2626; font-weight:600;">${escHtml(r.category)}</span></div>
+              <div style="font-size:12px; color:var(--muted);">Reported by ${escHtml(r.reporterName || 'a user')} · about ${escHtml(r.reportedName || 'a user')}</div>
+              ${r.details ? `<div style="font-size:12.5px; color:var(--text); background:var(--surface2); padding:8px 12px; border-radius:8px; white-space:pre-wrap;">${escHtml(r.details)}</div>` : ''}
+              ${r.status !== 'open' ? `<div style="font-size:12px; color:var(--muted);">Staff note: ${escHtml(r.note || '—')}${r.resolvedAt ? ` · ${new Date(r.resolvedAt).toLocaleString('en-IN')}` : ''}</div>` : `
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                ${r.targetType === 'chat' ? `<button class="btn btn-sm btn-ghost report-view-chat" data-rid="${escHtml(r.id)}">Read the chat</button>` : `<button class="btn btn-sm btn-ghost report-view-job" data-jid="${escHtml(r.jobId)}">Open the job</button>`}
+                <button class="btn btn-sm btn-primary report-resolve" data-rid="${escHtml(r.id)}">Close report</button>
+              </div>`}
+            </div>`).join('')}
         </div>
-      </div>
-    `;
+      </div>`;
 
-    mount.querySelector('#rf-all')?.addEventListener('click', () => { currentFilter = 'all'; draw(); });
-    mount.querySelector('#rf-open')?.addEventListener('click', () => { currentFilter = 'open'; draw(); });
-    mount.querySelector('#rf-resolved')?.addEventListener('click', () => { currentFilter = 'resolved'; draw(); });
-    mount.querySelector('#rf-dismissed')?.addEventListener('click', () => { currentFilter = 'dismissed'; draw(); });
+    mount.querySelectorAll('[data-rf]').forEach(btn => btn.addEventListener('click', () => { currentFilter = btn.dataset.rf; draw(); }));
+    mount.querySelectorAll('.report-view-chat').forEach(btn => btn.addEventListener('click', () => showReportedChat(btn.dataset.rid)));
+    mount.querySelectorAll('.report-view-job').forEach(btn => btn.addEventListener('click', () => {
+      selectedJobId = btn.dataset.jid;
+      navigateTo(`#/jobs/${btn.dataset.jid}`);
+    }));
+    mount.querySelectorAll('.report-resolve').forEach(btn => btn.addEventListener('click', () => {
+      const report = reports.find(r => r.id === btn.dataset.rid);
+      if (report) showResolveReport(report);
+    }));
+  }
 
-    mount.querySelectorAll('.report-dismiss-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const rid = btn.dataset.id;
-        if (window.API && typeof API.resolveReport === 'function') {
-          const res = await API.resolveReport(rid, { resolution: 'dismissed', note: 'Dismissed by staff' });
-          if (res.ok) {
-            toast('Report dismissed', 'success');
-            renderStaffReportsView(mount);
-          }
-        }
-      });
+  async function showReportedChat(reportId) {
+    const chat = await API.getReportedChat(reportId);
+    if (!chat.ok) { toast(chat.error, 'error'); return; }
+    const rows = chat.messages.length ? chat.messages.map(m => `
+      <div class="reported-msg ${m.senderId === chat.applicantId ? 'from-applicant' : 'from-poster'}">
+        <div class="reported-msg-head"><strong>${escHtml(m.senderName)}</strong><span>${new Date(m.sentAt).toLocaleString('en-IN')}</span></div>
+        <div class="reported-msg-text">${readMoreHtml(m.text)}</div>
+      </div>`).join('') : '<div class="text-sm text-muted">This chat has no messages.</div>';
+    showModal({
+      title: `Reported chat: ${escHtml(chat.jobTitle || 'job')}`,
+      body: `<div class="text-xs text-muted" style="margin-bottom:8px;">Read-only. Your viewing is recorded in the audit log.</div><div class="reported-chat">${rows}</div>`,
+      actions: [{ id: 'close', label: 'Close', cls: 'btn-ghost' }]
     });
+  }
 
-    mount.querySelectorAll('.report-resolve-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const rid = btn.dataset.id;
-        const targetType = btn.dataset.type;
-        const isJob = (targetType === 'job');
-
-        showModal({
-          title: 'Resolve Report',
-          body: `
-            <div style="font-size:13px; color:var(--muted); margin-bottom:14px;">
-              Enter a resolution note for the audit log and reporter notification.
-            </div>
-            <div style="margin-bottom:12px;">
-              <label style="display:block; font-size:12px; font-weight:700; color:var(--text); margin-bottom:4px;">Resolution Note</label>
-              <input type="text" id="report-resolve-note" class="input" placeholder="e.g. Issue resolved / action taken" style="width:100%; box-sizing:border-box;">
-            </div>
-            ${isJob ? `
-              <div>
-                <label style="display:flex; align-items:center; gap:8px; font-size:clamp(11px, 2vw, 12px); cursor:pointer;">
-                  <input type="checkbox" id="report-remove-job-chk" checked style="width:clamp(15px, 2.5vw, 18px); height:clamp(15px, 2.5vw, 18px); cursor:pointer;">
-                  <span>Remove reported job posting from catalog</span>
-                </label>
-              </div>
-            ` : ''}
-          `,
-          actions: [
-            { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' },
-            {
-              id: 'resolve',
-              label: 'Confirm Resolve',
-              cls: 'btn-primary',
-              fn: async () => {
-                const note = document.getElementById('report-resolve-note')?.value.trim();
-                const removeTargetJob = Boolean(document.getElementById('report-remove-job-chk')?.checked);
-                if (window.API && typeof API.resolveReport === 'function') {
-                  const res = await API.resolveReport(rid, { resolution: 'resolved', note: note || 'Resolved by staff', removeTargetJob });
-                  if (res.ok) {
-                    toast('Report resolved successfully', 'success');
-                    renderStaffReportsView(mount);
-                  } else {
-                    toast(res.error || 'Failed to resolve report', 'error');
-                  }
-                }
-              }
-            }
-          ]
-        });
-      });
+  function showResolveReport(report) {
+    const isChat = report.targetType === 'chat';
+    showModal({
+      title: 'Close report',
+      body: `
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="text-sm">${isChat ? 'Chat' : 'Job post'}: <strong>${escHtml(report.jobTitle || '')}</strong> · ${escHtml(report.category)}</div>
+          <div>
+            <label class="auth-label">${isChat ? 'What happens to the chat?' : 'What happens to the job?'}</label>
+            ${isChat ? `
+              <label class="resolve-option"><input type="radio" name="resolve-action" value="read_only" checked> Make the chat read-only (deleted 5 days later)</label>
+              <label class="resolve-option"><input type="radio" name="resolve-action" value="leave"> Leave the chat as it is</label>
+            ` : `
+              <label class="resolve-option"><input type="radio" name="resolve-action" value="keep" checked> Keep the job</label>
+              <label class="resolve-option"><input type="radio" name="resolve-action" value="remove"> Remove the job</label>
+              <input class="input" id="resolve-remove-reason" placeholder="Reason shown to the poster (required to remove)" maxlength="200" style="margin-top:6px;width:100%;box-sizing:border-box;">
+            `}
+          </div>
+          <div>
+            <label class="auth-label">Note for the audit log (required)</label>
+            <textarea class="input auto-grow" id="resolve-note" rows="2" maxlength="500" style="width:100%;box-sizing:border-box;"></textarea>
+          </div>
+          <div class="text-xs text-muted">The reporter is told the outcome (not your note). The reported person is not told about the report.</div>
+        </div>`,
+      actions: [
+        {
+          id: 'close-report',
+          label: 'Close report',
+          cls: 'btn-primary',
+          fn: async () => {
+            const action = document.querySelector('input[name="resolve-action"]:checked')?.value;
+            const note = (document.getElementById('resolve-note')?.value || '').trim();
+            const removeReason = (document.getElementById('resolve-remove-reason')?.value || '').trim();
+            if (note.length < 3) { toast('Write a note of at least 3 characters.', 'error'); return false; }
+            if (action === 'remove' && !removeReason) { toast('Give a reason for removing the job.', 'error'); return false; }
+            const choices = isChat ? { note, chatAction: action } : { note, jobAction: action, removeReason };
+            const result = await API.resolveReport(report.id, choices);
+            if (!result.ok) { toast(result.error, 'error'); return false; }
+            Object.assign(report, result.report);
+            toast('Report closed', 'success');
+            draw();
+          }
+        },
+        { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
+      ]
     });
   }
 
@@ -5302,6 +5302,7 @@ function renderProfileView(main) {
 
           <!-- Settings & Actions Card -->
           <div class="profile-card" style="display:flex; flex-direction:column; gap:10px;">
+            ${staffMode ? `<button class="btn btn-ghost w-full" id="profile-blocked-btn" style="display:flex; align-items:center; justify-content:center; gap:8px;">${ICONS.shield}<span>Blocked and muted people</span></button>` : ''}
             <button class="btn btn-ghost w-full" id="profile-theme-toggle-btn" style="display:flex; align-items:center; justify-content:center; gap:8px;">
               ${currentTheme === 'dark' ? ICONS.sun : ICONS.moon}
               <span>Switch Theme (${currentTheme === 'dark' ? 'Light mode' : 'Dark mode'})</span>
@@ -5436,6 +5437,7 @@ function renderProfileView(main) {
       navigateTo('#/learning');
     });
 
+    document.getElementById('profile-blocked-btn')?.addEventListener('click', showBlockListModal);
     document.getElementById('profile-theme-toggle-btn')?.addEventListener('click', toggleTheme);
 
     document.getElementById('profile-signout-btn')?.addEventListener('click', doSignOut);
@@ -7187,14 +7189,69 @@ function bindReferCardEvents(user) {
 // ═══════════════════════════════════════════════════════════════════════════════
 // REPORT SYSTEM MODAL (PART 3)
 // ═══════════════════════════════════════════════════════════════════════════════
-function showReportModal({ targetType, targetId, jobId, applicationId, reportedUserId }) {
+// People I blocked or muted (owner decision), loaded from the server once per sign-in.
+let myPeopleList = { uid: null, people: [] };
+async function loadMyPeopleList(force = false) {
+  const user = me();
+  if (!user) return [];
+  if (!force && myPeopleList.uid === user.id) return myPeopleList.people;
+  const res = await API.getMyBlockList();
+  if (res.ok) myPeopleList = { uid: user.id, people: res.people };
+  return myPeopleList.people;
+}
+function personEntry(userId) {
+  return myPeopleList.uid === me()?.id ? myPeopleList.people.find(p => p.userId === userId) : null;
+}
+const isBlockedPerson = userId => Boolean(personEntry(userId)?.blocked);
+const isMutedPerson = userId => Boolean(personEntry(userId)?.muted);
+function setPersonFlag(userId, flag, on, name) {
+  const user = me();
+  if (myPeopleList.uid !== user.id) myPeopleList = { uid: user.id, people: [] };
+  let entry = myPeopleList.people.find(p => p.userId === userId);
+  if (!entry) { entry = { userId, name: name || 'HireTrainers user', blocked: false, muted: false }; myPeopleList.people.push(entry); }
+  entry[flag] = on;
+  myPeopleList.people = myPeopleList.people.filter(p => p.blocked || p.muted);
+}
+
+// Me -> Blocked and muted people.
+async function showBlockListModal() {
+  const people = await loadMyPeopleList(true);
+  const rows = people.map(p => `
+    <div class="repost-pick-row">
+      <div style="flex:1;min-width:0;">
+        <div class="repost-pick-title">${escHtml(p.name)}</div>
+        <div class="text-xs text-muted">${[p.blocked ? 'Blocked' : '', p.muted ? 'Muted' : ''].filter(Boolean).join(' · ')}</div>
+      </div>
+      ${p.muted ? `<button class="btn btn-sm btn-ghost people-unmute" data-uid="${escHtml(p.userId)}">Unmute</button>` : ''}
+      ${p.blocked ? `<button class="btn btn-sm btn-primary people-unblock" data-uid="${escHtml(p.userId)}">Unblock</button>` : ''}
+    </div>`).join('');
+  showModal({
+    title: 'Blocked and muted people',
+    body: people.length ? rows : '<div class="text-sm text-muted">You have not blocked or muted anyone. You can do this from a chat\'s ⋮ menu.</div>',
+    actions: [{ id: 'close', label: 'Close', cls: 'btn-ghost' }]
+  });
+  document.querySelectorAll('.people-unblock, .people-unmute').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      const unblock = btn.classList.contains('people-unblock');
+      const res = unblock ? await API.setBlocked(btn.dataset.uid, false) : await API.setMuted(btn.dataset.uid, false);
+      if (!res.ok) { toast(res.error, 'error'); btn.disabled = false; return; }
+      setPersonFlag(btn.dataset.uid, unblock ? 'blocked' : 'muted', false);
+      btn.closest('.modal-overlay')?.remove();
+      toast(unblock ? 'Unblocked' : 'Unmuted', 'info');
+      showBlockListModal();
+    });
+  });
+}
+
+function showReportModal({ targetType, jobId, applicantId }) {
   const isChat = (targetType === 'chat');
   const title = isChat ? 'Report Conversation' : 'Report Job Posting';
 
   const bodyHtml = `
     <div style="font-size:13px; color:var(--muted); margin-bottom:14px; line-height:1.5;">
       ${isChat 
-        ? 'Reports are reviewed confidentially by our moderation team. The last 10 messages in this thread will be saved to help our review.' 
+        ? 'Reports are reviewed confidentially by our staff. While the report is open, staff can read this whole conversation, and it is kept until they finish. The other person is not told.' 
         : 'Please report postings that contain fraudulent information, suspicious contact requests, or violate community policies.'}
     </div>
 
@@ -7220,11 +7277,8 @@ function showReportModal({ targetType, targetId, jobId, applicationId, reportedU
     </div>
 
     ${isChat ? `
-      <div style="margin-bottom:8px;">
-        <label style="display:flex; align-items:center; gap:8px; font-size:clamp(11px, 2vw, 12px); cursor:pointer;">
-          <input type="checkbox" id="report-mute-chk" style="width:clamp(15px, 2.5vw, 18px); height:clamp(15px, 2.5vw, 18px); cursor:pointer;">
-          <span>Mute this conversation (prevent new messages)</span>
-        </label>
+      <div style="font-size:12px; color:var(--muted); line-height:1.5;">
+        To stop messages from this person, use Block in the chat's ⋮ menu.
       </div>
     ` : ''}
   `;
@@ -7241,35 +7295,20 @@ function showReportModal({ targetType, targetId, jobId, applicationId, reportedU
         fn: async () => {
           const cat = document.getElementById('report-category-select')?.value;
           const det = document.getElementById('report-details-input')?.value.trim();
-          const mute = Boolean(document.getElementById('report-mute-chk')?.checked);
 
           if (!cat) {
             toast('Please select a reason for the report', 'error');
             return false;
           }
 
-          if (window.API && typeof API.submitReport === 'function') {
-            const res = await API.submitReport({
-              targetType,
-              targetId,
-              jobId,
-              applicationId,
-              reportedUserId,
-              category: cat,
-              details: det,
-              muteThread: mute
-            });
-
-            if (res.ok) {
-              toast('Report submitted. Our moderation team will review it.', 'success');
-              if (isChat && mute) {
-                const mainEl = document.getElementById('main') || document.querySelector('.main-content');
-                if (mainEl && currentView === 'chat') renderChatView(mainEl);
-              }
-            } else {
-              toast(res.error || 'Failed to submit report', 'error');
-            }
+          const res = await API.submitReport({ targetType, jobId, applicantId, category: cat, details: det });
+          if (!res.ok) {
+            toast(res.error || 'Failed to submit report', 'error');
+            return false;
           }
+          toast(res.alreadyReported
+            ? 'You already reported this. Our staff will review it.'
+            : 'Report sent. Our staff will review it.', 'success');
         }
       }
     ]
@@ -7319,6 +7358,13 @@ function renderMeView(main) {
           <div class="me-nav-item-left">
             ${ICONS.user}
             <span>Edit Profile & Avatar</span>
+          </div>
+          <span>&rarr;</span>
+        </button>
+        <button class="me-nav-item" id="me-nav-blocked">
+          <div class="me-nav-item-left">
+            ${ICONS.shield}
+            <span>Blocked and muted people</span>
           </div>
           <span>&rarr;</span>
         </button>
@@ -7408,6 +7454,7 @@ function renderMeView(main) {
   document.getElementById('me-kyc-start-btn')?.addEventListener('click', () => {
     showKycEnrollSheet('t1');
   });
+  document.getElementById('me-nav-blocked')?.addEventListener('click', showBlockListModal);
   document.getElementById('me-nav-profile')?.addEventListener('click', () => {
     currentView = 'profile';
     navigateTo('#/me/profile');

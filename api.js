@@ -1575,204 +1575,78 @@
     },
 
     // ─────────────────────────────────────────────
-    // Report System (currently local-only)
+    // Reports, block and mute (server)
     // ─────────────────────────────────────────────
 
-    async submitReport({
-      targetType,
-      targetId,
-      jobId,
-      applicationId,
-      reportedUserId,
-      category,
-      details,
-      muteThread
-    }) {
-      await delay(200);
-
-      if (!currentUserId) {
-        return { ok: false, error: 'Authentication required.' };
+    // targetType 'job' or 'chat'; a chat also needs applicantId.
+    async submitReport({ targetType, jobId, applicantId, category, details }) {
+      try {
+        const data = await callServer('submitReport', {
+          targetType, jobId, ...(applicantId ? { applicantId } : {}), category, details: details || ''
+        });
+        return { ok: true, alreadyReported: Boolean(data.alreadyReported) };
+      } catch (error) {
+        console.error('Reporting failed:', error);
+        return { ok: false, error: error?.message || 'Could not send the report.' };
       }
-
-      const reporter = DB.users.find(u => u.id === currentUserId);
-
-      if (!reporter) return { ok: false, error: 'User not found.' };
-
-      if (!targetType || !category) {
-        return {
-          ok: false,
-          error: 'targetType and category are required.'
-        };
-      }
-
-      const now = Date.now();
-      let chatSnapshot = null;
-
-      if (targetType === 'chat' && jobId && applicationId) {
-        const allMsgs = DB.messages || [];
-
-        chatSnapshot = allMsgs
-          .filter(m => m.jobId === jobId && m.applicationId === applicationId)
-          .sort((a, b) => a.sentAt - b.sentAt)
-          .slice(-10)
-          .map(m => ({
-            senderId: m.senderId,
-            text: m.text,
-            sentAt: m.sentAt
-          }));
-      }
-
-      if (muteThread && jobId && applicationId) {
-        const app = DB.applications.find(a => a.id === applicationId);
-
-        if (app) app.mutedByReport = true;
-      }
-
-      const report = {
-        id: uid(),
-        reporterId: currentUserId,
-        reporterEmail: reporter.email,
-        targetType,
-        targetId: targetId || null,
-        jobId: jobId || null,
-        applicationId: applicationId || null,
-        reportedUserId: reportedUserId || null,
-        category,
-        details: details || '',
-        chatSnapshot,
-        status: 'open',
-        resolution: null,
-        resolvedBy: null,
-        resolvedAt: null,
-        resolverNote: null,
-        createdAt: now
-      };
-
-      if (!DB.reports) DB.reports = [];
-
-      DB.reports.unshift(report);
-
-      DB.auditLog.unshift({
-        id: uid(),
-        time: now,
-        who: reporter.email,
-        action: 'report_submitted',
-        detail: 'Reported ' + targetType + ' (' +
-          (targetId || jobId || 'N/A') + '): ' + category
-      });
-
-      return {
-        ok: true,
-        report: clone(report)
-      };
     },
 
     async getReports() {
-      await delay(120);
-
-      if (!currentUserId) {
-        return { ok: false, error: 'Authentication required.' };
+      try {
+        const data = await callServer('getReports');
+        return { ok: true, reports: data.reports || [] };
+      } catch (error) {
+        console.error('Loading reports failed:', error);
+        return { ok: false, error: error?.message || 'Could not load reports.' };
       }
-
-      const user = DB.users.find(u => u.id === currentUserId);
-
-      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return {
-          ok: false,
-          error: 'Access denied: staff privileges required.'
-        };
-      }
-
-      return {
-        ok: true,
-        reports: clone(DB.reports || [])
-      };
     },
 
-    async resolveReport(reportId, {
-      resolution,
-      note,
-      removeTargetJob
-    } = {}) {
-      await delay(200);
-
-      if (!currentUserId) {
-        return { ok: false, error: 'Authentication required.' };
+    async getReportedChat(reportId) {
+      try {
+        const data = await callServer('getReportedChat', { reportId });
+        return { ok: true, ...data };
+      } catch (error) {
+        console.error('Opening the reported chat failed:', error);
+        return { ok: false, error: error?.message || 'Could not open the chat.' };
       }
+    },
 
-      const user = DB.users.find(u => u.id === currentUserId);
-
-      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return {
-          ok: false,
-          error: 'Access denied: staff privileges required.'
-        };
+    // { note, chatAction: 'read_only'|'leave' } or { note, jobAction: 'keep'|'remove', removeReason }
+    async resolveReport(reportId, choices = {}) {
+      try {
+        const data = await callServer('resolveReport', { reportId, ...choices });
+        return { ok: true, report: data.report };
+      } catch (error) {
+        console.error('Closing the report failed:', error);
+        return { ok: false, error: error?.message || 'Could not close the report.' };
       }
+    },
 
-      if (!DB.reports) DB.reports = [];
-
-      const report = DB.reports.find(r => r.id === reportId);
-
-      if (!report) return { ok: false, error: 'Report not found.' };
-
-      if (report.status !== 'open') {
-        return {
-          ok: false,
-          error: 'Report is already resolved or dismissed.'
-        };
+    async setBlocked(userId, blocked) {
+      try {
+        await callServer('setBlocked', { userId, blocked: Boolean(blocked) });
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not update the block.' };
       }
+    },
 
-      const now = Date.now();
-
-      report.status = resolution || 'resolved';
-      report.resolvedBy = currentUserId;
-      report.resolvedAt = now;
-      report.resolverNote = note || '';
-
-      if (removeTargetJob && report.jobId) {
-        const job = DB.jobs.find(j => j.id === report.jobId);
-
-        if (job) {
-          job.removed = true;
-          job.chatReadOnlyAt = now;
-          job.chatDeleteAfter = now + 90 * 86400000;
-
-          DB.auditLog.unshift({
-            id: uid(),
-            time: now,
-            who: user.email,
-            action: 'job_removed_via_report',
-            detail: 'Job ' + job.title + ' removed by ' +
-              user.email + ' via report ' + reportId
-          });
-        }
+    async setMuted(userId, muted) {
+      try {
+        await callServer('setMuted', { userId, muted: Boolean(muted) });
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not update the mute.' };
       }
+    },
 
-      DB.auditLog.unshift({
-        id: uid(),
-        time: now,
-        who: user.email,
-        action: 'report_' + report.status,
-        detail: 'Report ' + reportId + ' marked ' +
-          report.status + ' by ' + user.email +
-          '. Note: ' + (note || 'none')
-      });
-
-      DB.notifications.push({
-        id: uid(),
-        userId: report.reporterId,
-        title: 'Your report was reviewed',
-        message: 'Your report has been ' + report.status +
-          '.' + (note ? ' Note: ' + note : ''),
-        time: now,
-        read: false,
-        type: 'report'
-      });
-
-      return {
-        ok: true,
-        report: clone(report)
-      };
+    async getMyBlockList() {
+      try {
+        const data = await callServer('getMyBlockList');
+        return { ok: true, people: data.people || [] };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not load the list.' };
+      }
     }
   };
 

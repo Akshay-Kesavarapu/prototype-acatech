@@ -183,3 +183,28 @@ Owner decisions:
 Notes:
 - Notifications written before this fix stored their time differently; they may sort below new ones. Test data only.
 - The red count updates live; if an ad blocker stops the live connection it refreshes every minute.
+
+## Fix 10: reports, block and mute (19 Dec 2026)
+Changed functions, all in the `groups` codebase:
+- New: `submitReport`, `getReports`, `getReportedChat`, `resolveReport`, `setBlocked`, `setMuted`, `getMyBlockList`.
+- Changed: `sendJobMessage` and `getJobMessages` (block, staff-closed chats, mute), `createJobApplication`, `withdrawApplication`, `deleteDriveFile` (mute), `removeJob` (its code is now shared with `resolveReport`; same behaviour).
+
+No rule or index changes: the new `reports` collection is server-only (the catch-all rule already denies the app).
+
+```powershell
+firebase deploy --only "functions:groups:submitReport,functions:groups:getReports,functions:groups:getReportedChat,functions:groups:resolveReport,functions:groups:setBlocked,functions:groups:setMuted,functions:groups:getMyBlockList,functions:groups:sendJobMessage,functions:groups:getJobMessages,functions:groups:createJobApplication,functions:groups:withdrawApplication,functions:groups:deleteDriveFile,functions:groups:removeJob"
+```
+Push the website (`?v=20261219_6`).
+
+Owner decisions:
+- Job posts and chats can be reported (Report on a job; ⋮ → Report in a chat). One open report per person per item.
+- Staff (admin and super-admin) see reports on the Reports page, read the whole reported chat while the report is open (each look is audited), and close every report with a note: chat → make read-only or leave it; job → keep or remove (reason required).
+- Only the reporter is told the outcome (bell). The reported person is not told about the report.
+- Block (chat ⋮ menu, undo from Me → Blocked and muted people): every chat between the two becomes read-only; applying is still allowed; the other person only sees "This chat is closed."
+- Mute notifications: no bell notices caused by that person (messages, applications, withdrawals). Messages still arrive.
+
+Notes:
+- The scheduled clean-up (not built yet) must skip chats whose application has `openReports` above 0.
+- A chat closed by a block has no 5-day deletion countdown, so unblocking restores it.
+- A staff-closed chat (`chatClosedByStaff`) does get the normal 5-day countdown.
+- Reports made before this fix existed only on the device that made them; they are not on the server.
