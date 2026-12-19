@@ -723,10 +723,12 @@ textarea.input { resize: none; }
   justify-content: flex-end;
 }
 .bubble-card {
-  max-width: 82%;
-  min-width: 260px;
+  /* Sized to the screen: about 88% of a phone, at most 560px on wide screens. */
+  max-width: min(560px, 88%);
+  min-width: min(260px, 88%);
   border-radius: var(--radius-bubble);
-  padding: 14px 16px;
+  padding: clamp(10px, 2.6vw, 14px) clamp(12px, 3vw, 16px);
+  overflow-wrap: anywhere;
   position: relative;
   box-shadow: var(--shadow);
 }
@@ -761,7 +763,7 @@ textarea.input { resize: none; }
   color: var(--muted);
 }
 .bubble-title {
-  font-size: 15px;
+  font-size: clamp(14px, 2.4vw, 15px);
   font-weight: 700;
   color: var(--text);
   margin-bottom: 6px;
@@ -785,9 +787,10 @@ textarea.input { resize: none; }
 }
 .bubble-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 12px;
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
@@ -888,7 +891,7 @@ textarea.input { resize: none; }
 }
 .composer-row {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
 }
 .composer-title-wrap {
@@ -4829,10 +4832,8 @@ svg:not(.brand-logo):not(.hero-banner svg):not(.auth-brand-logo) {
 .composer-inner textarea.textarea {
   width: 100%;
   font-size: clamp(12px, 2vw, 13px) !important;
-  line-height: 1.3 !important;
-  height: clamp(34px, 5.5vw, 38px) !important;
-  min-height: 34px !important;
-  padding: 6px 10px !important;
+  line-height: 1.4 !important;
+  padding: 7px 10px !important;
   resize: none !important;
   box-sizing: border-box;
 }
@@ -4919,4 +4920,39 @@ svg:not(.brand-logo):not(.hero-banner svg):not(.auth-brand-logo) {
     flex-direction: column !important;
     overflow-y: auto !important;
   }
+}
+
+/* Groups list sections and the join screen for groups the user has not joined. */
+.group-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 12px 16px 4px;
+}
+.group-section-empty {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 4px 16px 10px;
+  line-height: 1.4;
+}
+.group-join-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px 20px;
+  text-align: center;
+}
+
+/* Message boxes start at one line and grow with the text, up to about a third of the
+   screen (fitTextBox in app.js sets the height). */
+textarea.auto-grow {
+  resize: none;
+  overflow-y: hidden;
+  line-height: 1.4;
+  min-height: 0;
 }

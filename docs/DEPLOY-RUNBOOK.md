@@ -105,3 +105,26 @@ Notes:
 - Super-admins switch between the console and the normal app with "Post & chat" / "Console".
 - Existing test staff accounts keep any old wallet document; it is simply no longer used.
 - `setUserRole` is now on docs/DELETE-CHECKLIST.md (delete only after you confirm).
+
+## Fix 7: join groups, repost, growing message boxes (19 Dec 2026)
+Changed functions, all in the `groups` codebase:
+- New: `joinGroup`, `leaveGroup`, `repostJob`.
+- Changed: `getGroups` (says which groups you joined, plus member counts), `getGroupJobs` (members and staff only), `createJob` (posting in a group needs membership; staff exempt).
+
+`enforceDriveQuota` still can't deploy until the IAM roles from Fix 6 are granted, so deploy these six by name:
+
+```powershell
+firebase deploy --only "functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:repostJob,functions:groups:getGroups,functions:groups:getGroupJobs,functions:groups:createJob"
+```
+No new indexes or rules. Push the website (`?v=20261219_3`).
+
+Owner decisions:
+- Users join a group to read and post in it. Joining is free and instant, and they can leave any time; their own jobs and applications stay. Staff see and post in every group without joining.
+- The Jobs page still lists every open job to everyone.
+- Repost = the same job (same applicants and chats) moves to the newest place, its 90-day clock restarts, 1 coin (free for staff). Open or closed jobs (a closed job reopens and its waiting applicants' chats open again); never removed jobs. At most once every 24 hours.
+- Message boxes start at one line and grow up to about a third of the screen. Job cards in groups are at most 560px wide.
+
+Notes:
+- Nobody has joined any group yet, so after this deploy every user (including people who already posted) sees all groups under "Other groups" and must join. Test data only.
+- Because the Jobs page lists every open job, a group's OPEN jobs can still be read there by non-members. Joining hides only the group feed (which also shows closed jobs).
+- A repost changes the job's `createdAt` (its place in the lists). `firstPostedAt` keeps the original time; `repostCount` and `lastRepostAt` are stored too.

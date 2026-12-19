@@ -333,9 +333,11 @@ function asUser(uid, { verified = true, role, authTime, data = {} } = {}) {
 function anonymous(data = {}) { return { auth: null, data }; }
 
 // Registers a normal user's profile and sign-in record in the fake world.
-function addUser(uid, { role = "user", status = "active", verified = true } = {}) {
+function addUser(uid, { role = "user", status = "active", verified = true, joinedGroups } = {}) {
   world.addAuthUser(uid, { emailVerified: verified, customClaims: { role } });
-  world.seed(`users/${uid}`, { uid, role, status, email: `${uid}@example.com` });
+  world.seed(`users/${uid}`, {
+    uid, role, status, email: `${uid}@example.com`, ...(joinedGroups ? { joinedGroups } : {})
+  });
 }
 
 async function expectCode(promise, code, reason) {

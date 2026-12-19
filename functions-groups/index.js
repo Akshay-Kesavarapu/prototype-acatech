@@ -20,6 +20,8 @@ setGlobalOptions({ region: "asia-south1", maxInstances: 5 });
 
 const STARTING_COINS = 30;
 const JOB_POST_COST = 1;
+// A job can be reposted at most once every 24 hours (owner decision).
+const REPOST_GAP_MS = 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Owner decision: a chat that has become read-only is deleted permanently 5 days later
 // (unless it is reported; the scheduled clean-up must skip chats with an open report).
@@ -62,6 +64,20 @@ function ledgerRef(db, uid) {
 // coins"). The role is read from the server-written profile and the token.
 function isStaffCaller(request, profile) {
   return STAFF_ROLES.includes(request.auth.token.role) || STAFF_ROLES.includes(profile?.role);
+}
+
+// Groups a user has joined, kept on their users/{uid} record (owner decision: join a group to
+// read and post in it; staff see every group without joining).
+const MAX_JOINED_GROUPS = 500;
+const joinedGroupsOf = profile => (Array.isArray(profile?.joinedGroups) ? profile.joinedGroups : []);
+
+function assertCanUseGroup(request, profile, groupId) {
+  if (isStaffCaller(request, profile)) return;
+  if (!joinedGroupsOf(profile).includes(groupId)) {
+    throw new HttpsError("permission-denied", "Join this group to see its posts and post in it.", {
+      reason: "JOIN_REQUIRED"
+    });
+  }
 }
 
 function cleanString(value, max) {
@@ -201,6 +217,62 @@ exports.createGroup = onCall(async (request) => {
   });
 
   return { success: true, group: { id: groupRef.id, ...group } };
+});
+
+// A user joins a group (free, instant). Staff don't need to: they see every group.
+exports.joinGroup = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const groupId = cleanId(request.data?.groupId, "group");
+  const db = getFirestore();
+  const groupRef = db.collection("groups").doc(groupId);
+  const userRef = db.collection("users").doc(uid);
+
+  return db.runTransaction(async (transaction) => {
+    const profile = await loadActiveProfile(uid, transaction);
+    if (isStaffCaller(request, profile)) {
+      throw new HttpsError("failed-precondition", "Staff see every group without joining.");
+    }
+    const groupSnapshot = await transaction.get(groupRef);
+    if (!groupSnapshot.exists) {
+      throw new HttpsError("not-found", "This group could not be found.");
+    }
+    const joined = joinedGroupsOf(profile);
+    if (joined.includes(groupId)) {
+      return { success: true, joined: true, memberCount: Number(groupSnapshot.data().memberCount) || 0 };
+    }
+    if (joined.length >= MAX_JOINED_GROUPS) {
+      throw new HttpsError("resource-exhausted", `You can join at most ${MAX_JOINED_GROUPS} groups.`);
+    }
+    const now = Date.now();
+    const memberCount = (Number(groupSnapshot.data().memberCount) || 0) + 1;
+    transaction.update(userRef, { joinedGroups: [...joined, groupId], updatedAt: now });
+    transaction.update(groupRef, { memberCount, updatedAt: now });
+    return { success: true, joined: true, memberCount };
+  });
+});
+
+// A user leaves a group. Their jobs and applications in it stay; they just stop seeing the
+// group until they join again.
+exports.leaveGroup = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const groupId = cleanId(request.data?.groupId, "group");
+  const db = getFirestore();
+  const groupRef = db.collection("groups").doc(groupId);
+  const userRef = db.collection("users").doc(uid);
+
+  return db.runTransaction(async (transaction) => {
+    const profile = await loadActiveProfile(uid, transaction);
+    const joined = joinedGroupsOf(profile);
+    if (!joined.includes(groupId)) return { success: true, joined: false };
+    const groupSnapshot = await transaction.get(groupRef);
+    const now = Date.now();
+    transaction.update(userRef, { joinedGroups: joined.filter(id => id !== groupId), updatedAt: now });
+    if (groupSnapshot.exists) {
+      const memberCount = Math.max(0, (Number(groupSnapshot.data().memberCount) || 0) - 1);
+      transaction.update(groupRef, { memberCount, updatedAt: now });
+    }
+    return { success: true, joined: false };
+  });
 });
 
 // ── Wallet ───────────────────────────────────────────────────────────────────
@@ -467,6 +539,7 @@ exports.createJob = onCall(async (request) => {
     if (groupRef && !groupSnapshot.exists) {
       throw new HttpsError("not-found", "The selected group could not be found.");
     }
+    if (groupRef) assertCanUseGroup(request, profile, groupId);
 
     const balance = staff ? null : Number(walletSnapshot.data().coins || 0);
     if (!staff && balance < JOB_POST_COST) {
@@ -667,8 +740,9 @@ exports.getPublicJobs = onCall(async (request) => {
 // Older posts: pass the answer's nextCursor as "before" to get 20 more.
 exports.getGroupJobs = onCall(async (request) => {
   const uid = requireVerified(request);
-  await loadActiveProfile(uid);
+  const profile = await loadActiveProfile(uid);
   const groupId = cleanId(request.data?.groupId, "group");
+  assertCanUseGroup(request, profile, groupId);
   const before = Number(request.data?.before);
 
   const db = getFirestore();
@@ -694,7 +768,9 @@ exports.getGroupJobs = onCall(async (request) => {
 // post title and post count.
 exports.getGroups = onCall(async (request) => {
   const uid = requireVerified(request);
-  await loadActiveProfile(uid);
+  const profile = await loadActiveProfile(uid);
+  const staff = isStaffCaller(request, profile);
+  const joined = new Set(joinedGroupsOf(profile));
 
   const db = getFirestore();
   const groups = db.collection("groups");
@@ -717,8 +793,12 @@ exports.getGroups = onCall(async (request) => {
       createdAt: Number(group.createdAt) || 0,
       lastPostAt: Number(group.lastPostAt) || null,
       lastPostTitle: group.lastPostTitle || "",
-      postCount: Number(group.postCount) || 0
-    }))
+      postCount: Number(group.postCount) || 0,
+      memberCount: Number(group.memberCount) || 0,
+      // Staff see every group; users see the posts of groups they joined.
+      joined: staff || joined.has(group.id)
+    })),
+    seesAllGroups: staff
   };
 });
 
@@ -1146,6 +1226,102 @@ exports.closeJob = onCall(async (request) => {
   });
 
   return { success: true, job: { id: jobId, closed: true } };
+});
+
+// Reposts a job (owner decision): the SAME job, with its applicants and chats, moves to the
+// newest place in its group and on the Jobs page, and its 90-day clock restarts. A closed job
+// reopens; a removed job cannot be reposted. Costs 1 coin (free for staff). At most once every
+// 24 hours. "createdAt" is the job's place in the lists, so a repost moves it to now;
+// "firstPostedAt" keeps the original posting time.
+exports.repostJob = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const jobId = cleanId(request.data?.jobId, "job");
+
+  const db = getFirestore();
+  const jobRef = db.collection("jobs").doc(jobId);
+  const wallet = walletRef(db, uid);
+  const ledgerEntry = ledgerRef(db, uid).doc();
+
+  return db.runTransaction(async (transaction) => {
+    const profile = await loadActiveProfile(uid, transaction);
+    const staff = isStaffCaller(request, profile);
+    const jobSnapshot = await transaction.get(jobRef);
+    if (!jobSnapshot.exists) {
+      throw new HttpsError("not-found", "This job no longer exists.");
+    }
+    const job = jobSnapshot.data();
+    if (job.posterId !== uid) {
+      throw new HttpsError("permission-denied", "Only the person who posted this job can repost it.");
+    }
+    if (job.removed) {
+      throw new HttpsError("failed-precondition", "A removed job cannot be reposted.");
+    }
+
+    const now = Date.now();
+    const lastPosted = Number(job.createdAt) || 0;
+    if (now - lastPosted < REPOST_GAP_MS) {
+      const hours = Math.ceil((lastPosted + REPOST_GAP_MS - now) / (60 * 60 * 1000));
+      throw new HttpsError("failed-precondition",
+        `You can repost this job once every 24 hours. Try again in about ${hours} hour${hours === 1 ? "" : "s"}.`,
+        { reason: "REPOST_TOO_SOON", retryAt: lastPosted + REPOST_GAP_MS });
+    }
+
+    const groupRef = job.groupId ? db.collection("groups").doc(job.groupId) : null;
+    const groupSnapshot = groupRef ? await transaction.get(groupRef) : null;
+    if (groupRef && groupSnapshot.exists) assertCanUseGroup(request, profile, job.groupId);
+
+    const walletSnapshot = staff ? null : await transaction.get(wallet);
+    if (!staff && !walletSnapshot.exists) {
+      throw new HttpsError("failed-precondition", "Wallet is not initialized. Please refresh.");
+    }
+    const balance = staff ? null : Number(walletSnapshot.data().coins || 0);
+    if (!staff && balance < JOB_POST_COST) {
+      throw new HttpsError("failed-precondition", "You need at least 1 coin to repost a job.");
+    }
+
+    // Reopening a closed job: chats of applicants still waiting were made read-only by the
+    // close; they open again and their 5-day deletion countdown is cancelled.
+    const reopening = Boolean(job.closed);
+    const waiting = reopening
+      ? (await transaction.get(jobRef.collection("applications"))).docs
+        .filter(doc => doc.data().status === "applied" && !doc.data().chatDeletedAt)
+      : [];
+
+    const update = {
+      createdAt: now,
+      firstPostedAt: Number(job.firstPostedAt) || lastPosted,
+      lastRepostAt: now,
+      repostCount: (Number(job.repostCount) || 0) + 1,
+      updatedAt: now,
+      lastActivity: now,
+      closed: false,
+      closedAt: null
+    };
+    transaction.update(jobRef, update);
+    for (const doc of waiting) {
+      transaction.update(doc.ref, { chatReadOnlyAt: null, chatDeleteAfter: null });
+    }
+    if (groupRef && groupSnapshot.exists) {
+      transaction.update(groupRef, { lastPostAt: now, lastPostTitle: job.title, updatedAt: now });
+    }
+    if (!staff) {
+      transaction.update(wallet, { coins: balance - JOB_POST_COST, updatedAt: FieldValue.serverTimestamp() });
+      transaction.create(ledgerEntry, {
+        type: "spend",
+        amount: -JOB_POST_COST,
+        note: `Repost: ${job.title}`,
+        jobId,
+        createdAt: FieldValue.serverTimestamp()
+      });
+    }
+
+    return {
+      success: true,
+      job: { id: jobId, ...job, ...update },
+      coins: staff ? null : balance - JOB_POST_COST,
+      reopened: reopening
+    };
+  });
 });
 
 // Removes a job: the poster removes their own, staff can remove any (owner decision).

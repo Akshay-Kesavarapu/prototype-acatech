@@ -97,7 +97,13 @@ async function ensureGroupFeed(gid, { force = false } = {}) {
   const feed = listCache.groupFeeds[gid];
   if (!force && feed && isFresh(feed.at, LIST_CACHE_MS.jobs)) return false;
   const res = await API.getGroupJobs(gid);
-  if (!res.ok) return false;
+  if (!res.ok) {
+    if (res.joinRequired) {
+      const group = (STATE.groups || []).find(g => g.id === gid);
+      if (group && group.joined !== false) { group.joined = false; saveListCache(); return true; }
+    }
+    return false;
+  }
   rememberJobs(res.jobs);
   const ids = res.jobs.map(j => j.id);
   // Keep older posts already loaded by scrolling up; refresh only the newest part.
@@ -127,6 +133,22 @@ async function loadOlderGroupPosts(gid) {
 }
 
 // A job I just posted shows at once in the Jobs list and its group (no waiting for caches).
+// After a repost: the same job moves to the newest place in the cached lists.
+function showMyRepostedJob(job) {
+  rememberJobs([job]);
+  if (listCache.jobsPage) listCache.jobsPage.ids = [job.id, ...listCache.jobsPage.ids.filter(id => id !== job.id)];
+  const feed = job.groupId && listCache.groupFeeds[job.groupId];
+  if (feed) feed.ids = [job.id, ...feed.ids.filter(id => id !== job.id)];
+  const group = (STATE.groups || []).find(g => g.id === job.groupId);
+  if (group) {
+    group.lastPostTitle = job.title;
+    group.lastPostAt = job.createdAt;
+  }
+  saveListCache();
+}
+
+const REPOST_GAP_MS = 24 * 60 * 60 * 1000;
+
 function showMyNewJob(job) {
   rememberJobs([job]);
   if (listCache.jobsPage) listCache.jobsPage.ids = [job.id, ...listCache.jobsPage.ids.filter(id => id !== job.id)];
@@ -414,6 +436,24 @@ function isAdmin(user = me()) {
 function isStaff(user = me()) {
   return isAdmin(user) || isSuperAdmin(user);
 }
+
+// Message boxes grow with what is typed or pasted, from one line up to about a third of
+// the screen; past that they scroll (owner decision).
+function fitTextBox(el) {
+  if (!el || !el.isConnected) return;
+  const max = Math.max(96, Math.round(window.innerHeight * 0.35));
+  el.style.height = 'auto';
+  const border = el.offsetHeight - el.clientHeight;
+  const wanted = el.scrollHeight + border;
+  el.style.height = Math.min(wanted, max) + 'px';
+  el.style.overflowY = wanted > max ? 'auto' : 'hidden';
+}
+document.addEventListener('input', e => {
+  if (e.target && e.target.matches && e.target.matches('textarea.auto-grow')) fitTextBox(e.target);
+});
+window.addEventListener('resize', () => {
+  document.querySelectorAll('textarea.auto-grow').forEach(fitTextBox);
+});
 
 // Owner decision: super-admins also post jobs and chat from the normal app, alongside their
 // console. This flag says which of the two a super-admin is looking at.
@@ -1556,15 +1596,51 @@ function toggleNotificationsSlideover() {
 // The admin's normal Groups tab stays the ordinary user view (composer, apply links).
 // Moderation happens only inside Staff!
 // ═══════════════════════════════════════════════════════════════════════════════
+// A group's posts are for its members (owner decision). Staff see every group.
+function isGroupMember(group, user = me()) {
+  return Boolean(group) && (isStaff(user) || group.joined !== false);
+}
+
+async function joinGroupNow(gid) {
+  const res = await API.joinGroup(gid);
+  if (!res.ok) { toast(res.error, 'error'); return false; }
+  const group = (STATE.groups || []).find(g => g.id === gid);
+  if (group) { group.joined = true; group.memberCount = res.memberCount; }
+  delete listCache.groupFeeds[gid];
+  saveListCache();
+  toast(`You joined ${group ? group.name : 'the group'}`, 'success');
+  return true;
+}
+
 function renderGroupsView(main) {
   const groups = STATE.groups || [];
+  const user = me();
+  const staffView = isStaff(user);
 
-  const listRows = groups.map(g => {
+  const groupRow = g => {
+    const joined = isGroupMember(g, user);
     const isSelected = (g.id === selectedGroupId);
     // Latest post and post count are kept on the group by the server (no need to load jobs).
     const preview = g.lastPostTitle ? g.lastPostTitle : 'No posts yet';
     const time = g.lastPostAt ? timeAgoShort(g.lastPostAt) : '';
     const postCount = Number(g.postCount) || 0;
+    const members = Number(g.memberCount) || 0;
+
+    if (!joined) {
+      return `
+    <div class="list-row ${isSelected ? 'selected' : ''}" data-gid="${g.id}">
+      <div class="avatar ${g.type === 'technical' ? 'avatar-primary' : 'avatar-jade'}">
+        ${g.type === 'technical' ? ICONS.code : ICONS.presentation}
+      </div>
+      <div class="list-row-content">
+        <div class="list-row-title">${escHtml(g.name)}</div>
+        <div class="list-row-meta">${members} member${members === 1 ? '' : 's'} · ${postCount} post${postCount === 1 ? '' : 's'}</div>
+      </div>
+      <div class="list-row-right">
+        <button class="btn btn-sm btn-primary group-join-btn" data-join-gid="${g.id}">Join</button>
+      </div>
+    </div>`;
+    }
 
     return `
     <div class="list-row ${isSelected ? 'selected' : ''}" data-gid="${g.id}">
@@ -1580,7 +1656,19 @@ function renderGroupsView(main) {
         ${isSelected ? `<span class="badge badge-accent">${postCount}</span>` : `<span class="badge badge-neutral">${postCount}</span>`}
       </div>
     </div>`;
-  }).join('');
+  };
+
+  let listRows;
+  if (staffView) {
+    listRows = groups.map(groupRow).join('');
+  } else {
+    const mine = groups.filter(g => isGroupMember(g, user));
+    const others = groups.filter(g => !isGroupMember(g, user));
+    listRows = `
+      <div class="group-section-label">My groups</div>
+      ${mine.length ? mine.map(groupRow).join('') : '<div class="group-section-empty">You have not joined any group yet. Join one below to see its jobs and post in it.</div>'}
+      ${others.length ? `<div class="group-section-label">Other groups</div>${others.map(groupRow).join('')}` : ''}`;
+  }
 
   main.innerHTML = `
   <div class="list-pane">
@@ -1595,6 +1683,18 @@ function renderGroupsView(main) {
     row.addEventListener('click', () => {
       selectedGroupId = row.dataset.gid;
       updateImmersiveMode();
+      renderGroupsView(main);
+    });
+  });
+  main.querySelectorAll('.group-join-btn').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      btn.disabled = true;
+      const gid = btn.dataset.joinGid;
+      if (await joinGroupNow(gid)) {
+        selectedGroupId = gid;
+        updateImmersiveMode();
+      }
       renderGroupsView(main);
     });
   });
@@ -1614,7 +1714,7 @@ function redrawGroupFeed(pane, gid, scrollMode = 'bottom') {
   const t = document.getElementById('composer-title');
   const m = document.getElementById('composer-template');
   if (t) t.value = title;
-  if (m) m.value = template;
+  if (m) { m.value = template; fitTextBox(m); }
 }
 
 async function loadOlderInGroup(pane, gid) {
@@ -1633,6 +1733,37 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     return;
   }
   updateImmersiveMode();
+
+  if (!isGroupMember(group)) {
+    const members = Number(group.memberCount) || 0;
+    pane.innerHTML = `
+    <div class="group-detail-header" style="padding:10px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px;background:var(--surface)">
+      <button class="chat-inline-back-btn" id="group-feed-back" aria-label="Back to groups" title="Back to groups">${ICONS.back}</button>
+      <div style="font-size:15px;font-weight:700;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(group.name)}</div>
+    </div>
+    <div class="group-join-panel">
+      <div class="avatar ${group.type === 'technical' ? 'avatar-primary' : 'avatar-jade'}" style="width:56px;height:56px;">
+        ${group.type === 'technical' ? ICONS.code : ICONS.presentation}
+      </div>
+      <div style="font-size:18px;font-weight:800;color:var(--text);">${escHtml(group.name)}</div>
+      <div class="text-sm text-muted">${members} member${members === 1 ? '' : 's'} · ${Number(group.postCount) || 0} posts</div>
+      <div class="text-sm text-muted" style="max-width:320px;">Join this group to see its jobs and post your own. Joining is free, and you can leave any time.</div>
+      <button class="btn btn-primary" id="group-join-panel-btn">Join group</button>
+    </div>`;
+    document.getElementById('group-feed-back')?.addEventListener('click', () => {
+      selectedGroupId = null;
+      pane.classList.remove('open');
+      document.querySelectorAll('.list-row.selected').forEach(r => r.classList.remove('selected'));
+      updateImmersiveMode();
+    });
+    document.getElementById('group-join-panel-btn')?.addEventListener('click', async (e) => {
+      e.currentTarget.disabled = true;
+      await joinGroupNow(gid);
+      const main = document.getElementById('main-content');
+      if (main && currentView === 'groups') renderGroupsView(main);
+    });
+    return;
+  }
 
   // Posts come from the server a page at a time: today's (at least 25), then 20 older ones
   // each time the person scrolls to the top. Refreshed after 1 minute.
@@ -1705,6 +1836,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
         <div class="text-xs text-muted" style="line-height:1.2;">${postCount} postings${isStaff(user) ? '' : ' · 1 coin per post'}</div>
       </div>
     </div>
+    ${isStaff(user) ? '' : `<button class="btn btn-sm btn-ghost" id="group-leave-btn" title="Leave this group">Leave</button>`}
   </div>
 
   <div class="group-feed" id="group-feed-container">
@@ -1728,7 +1860,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
         </div>
       </div>
       <div class="composer-row">
-        <textarea class="input" id="composer-template" rows="1" placeholder="Type your job requirements"></textarea>
+        <textarea class="input auto-grow" id="composer-template" rows="1" placeholder="Type your job requirements"></textarea>
         <button class="btn-round" id="composer-send-btn" aria-label="Send job posting">${ICONS.send}</button>
       </div>
       <div class="composer-footer">
@@ -1753,6 +1885,28 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     });
   }
   document.getElementById('group-load-older-btn')?.addEventListener('click', () => loadOlderInGroup(pane, gid));
+  document.getElementById('group-leave-btn')?.addEventListener('click', () => {
+    showModal({
+      title: 'Leave group',
+      body: `Leave ${escHtml(group.name)}? You will stop seeing its posts until you join again. Your own jobs and applications stay as they are.`,
+      actions: [{
+        id: 'confirm_leave_group',
+        label: 'Leave',
+        cls: 'btn-danger',
+        fn: async () => {
+          const res = await API.leaveGroup(gid);
+          if (!res.ok) { toast(res.error, 'error'); return; }
+          group.joined = false;
+          group.memberCount = Math.max(0, (Number(group.memberCount) || 1) - 1);
+          delete listCache.groupFeeds[gid];
+          saveListCache();
+          toast(`You left ${group.name}`, 'info');
+          const main = document.getElementById('main-content');
+          if (main && currentView === 'groups') renderGroupsView(main);
+        }
+      }]
+    });
+  });
   
   
   document.getElementById('group-feed-back')?.addEventListener('click', () => {
@@ -1858,7 +2012,8 @@ async function createJobPost(jobData, options = {}) {
 
 
 function openJobFormModal(defaultGroupId = null) {
-  const groups = STATE.groups || [];
+  // Users post only in groups they joined (owner decision); staff in any group.
+  const groups = (STATE.groups || []).filter(g => isGroupMember(g));
   const groupOptions = groups.map(g => `<option value="${g.id}" ${g.id === defaultGroupId ? 'selected' : ''}>${escHtml(g.name)} (${g.type})</option>`).join('');
 
   showModal({
@@ -2506,6 +2661,9 @@ function renderPostingDetail(pane, pid) {
   const remainingDays = Math.ceil(daysRemaining(job.lastActivity || job.createdAt));
   const isLowActivity = remainingDays <= WARN_DAYS;
   const isFull = isJobFull(job);
+  // A job can be reposted once every 24 hours, counted from its last posting.
+  const repostAt = (Number(job.createdAt) || 0) + REPOST_GAP_MS;
+  const repostWaitHours = Math.max(0, Math.ceil((repostAt - Date.now()) / (60 * 60 * 1000)));
 
   // Mark unseen as seen
   apps.forEach(a => { a.seenByPoster = true; });
@@ -2571,10 +2729,12 @@ function renderPostingDetail(pane, pid) {
       ${apps.length === 0 ? '<div class="text-sm text-muted">No applicants have applied yet.</div>' : applicantRows}
     </div>
 
-    <div style="display:flex;gap:10px;flex-wrap:wrap">
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+      <button class="btn btn-primary" id="repost-job-btn" ${repostWaitHours ? 'disabled' : ''} title="${repostWaitHours ? `You can repost in about ${repostWaitHours} h` : 'Move this job to the top again'}" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">${job.closed ? 'Repost and reopen' : 'Repost'}</button>
       ${!job.closed ? `<button class="btn btn-ghost" id="close-job-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">Close job</button>` : ''}
       <button class="btn btn-danger" id="delete-job-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">Remove job</button>
     </div>
+    ${repostWaitHours ? `<div class="text-xs text-muted" style="margin-top:6px;">You can repost this job in about ${repostWaitHours} hour${repostWaitHours === 1 ? '' : 's'}.</div>` : ''}
   </div>`;
 
   document.getElementById('posting-detail-back')?.addEventListener('click', () => {
@@ -2642,6 +2802,37 @@ function renderPostingDetail(pane, pid) {
       };
       currentView = 'chat';
       render();
+    });
+  });
+
+  document.getElementById('repost-job-btn')?.addEventListener('click', () => {
+    const user = me();
+    const staff = isStaff(user);
+    showModal({
+      title: job.closed ? 'Repost and reopen job' : 'Repost job',
+      body: `${job.closed ? 'This job opens for applications again and moves' : 'This job moves'} to the top of its group and the Jobs page. Its applicants and chats stay, and its 90-day clock restarts. ${staff ? 'Free for staff.' : 'Costs 1 coin.'} You can repost it again after 24 hours.`,
+      actions: [
+        {
+          id: 'repost',
+          label: staff ? 'Repost' : 'Repost for 1 coin',
+          cls: 'btn-primary',
+          fn: async () => {
+            const res = await API.repostJob(job.id);
+            if (!res.ok) {
+              if (!staff && /coin/i.test(res.error || '')) showOutOfCoinsModal();
+              else toast(res.error, 'error');
+              return;
+            }
+            Object.assign(job, res.job);
+            if (!staff && typeof res.coins === 'number') { user.coins = res.coins; API.setCurrentUser(user); }
+            showMyRepostedJob(job);
+            saveState();
+            toast(res.reopened ? 'Job reposted and open for applications again' : 'Job reposted to the top', 'success');
+            render();
+          }
+        },
+        { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
+      ]
     });
   });
 
@@ -3020,7 +3211,7 @@ function renderChatView(main) {
     ` : `
       <div class="chat-composer">
         <div class="chat-composer-row">
-          <textarea class="input" id="chat-input" rows="2" maxlength="${POST_MAX_CHARS}" placeholder="Type a message…"></textarea>
+          <textarea class="input auto-grow" id="chat-input" rows="1" maxlength="${POST_MAX_CHARS}" placeholder="Type a message…"></textarea>
           <button class="btn-round" id="chat-send-btn" aria-label="Send message">${ICONS.send}</button>
         </div>
         <div class="chat-counter" id="chat-char-counter">0 / ${POST_MAX_CHARS}</div>
@@ -3082,6 +3273,7 @@ function renderChatView(main) {
 
     // Messages are free and do not count as job activity (owner decision).
     chatInp.value = '';
+    fitTextBox(chatInp);
     if (counter) counter.textContent = `0 / ${POST_MAX_CHARS}`;
     mergeChatMessages([res.message]);
     drawChatMessages(user.id, emptyText);

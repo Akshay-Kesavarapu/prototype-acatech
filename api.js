@@ -761,8 +761,32 @@
         const data = await callServer('getGroupJobs', before ? { groupId, before } : { groupId });
         return { ok: true, jobs: data.jobs || [], nextCursor: data.nextCursor || null };
       } catch (error) {
+        if (error?.details?.reason === 'JOIN_REQUIRED') {
+          return { ok: false, joinRequired: true, error: error.message };
+        }
         console.error('Loading group posts failed:', error);
         return { ok: false, error: error?.message || 'Could not load posts.' };
+      }
+    },
+
+    // Join or leave a group (owner decision: join to read and post; staff see every group).
+    async joinGroup(groupId) {
+      try {
+        const data = await callServer('joinGroup', { groupId });
+        return { ok: true, memberCount: data.memberCount || 0 };
+      } catch (error) {
+        console.error('Joining the group failed:', error);
+        return { ok: false, error: error?.message || 'Could not join the group.' };
+      }
+    },
+
+    async leaveGroup(groupId) {
+      try {
+        await callServer('leaveGroup', { groupId });
+        return { ok: true };
+      } catch (error) {
+        console.error('Leaving the group failed:', error);
+        return { ok: false, error: error?.message || 'Could not leave the group.' };
       }
     },
 
@@ -1185,6 +1209,18 @@
       } catch (error) {
         console.error('Closing the job failed:', error);
         return { ok: false, error: error?.message || 'Could not close the job.' };
+      }
+    },
+
+    // Repost the same job (owner decision): newest place again, 90-day clock restarts,
+    // a closed job reopens. 1 coin, free for staff. Once every 24 hours.
+    async repostJob(jobId) {
+      try {
+        const data = await callServer('repostJob', { jobId });
+        return { ok: true, job: data.job, coins: data.coins, reopened: Boolean(data.reopened) };
+      } catch (error) {
+        console.error('Reposting the job failed:', error);
+        return { ok: false, error: error?.message || 'Could not repost the job.' };
       }
     },
 

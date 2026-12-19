@@ -73,7 +73,7 @@ test("when the feed shrinks below its size and older jobs exist, it is rebuilt i
 });
 
 test("group first load: today's posts when there are at least 25", async () => {
-  addUser("u1");
+  addUser("u1", { joinedGroups: ["g1"] });
   const now = Date.UTC(2026, 11, 18, 12, 0);                     // 17:30 in India
   for (let i = 1; i <= 30; i++) seedJob(`t${i}`, { groupId: "g1", createdAt: now - i * MIN, updatedAt: now - i * MIN });
   for (let i = 1; i <= 10; i++) seedJob(`y${i}`, { groupId: "g1", createdAt: now - DAY - i * MIN, updatedAt: now - DAY });
@@ -92,7 +92,7 @@ test("group first load: today's posts when there are at least 25", async () => {
 });
 
 test("group first load: the newest 25 when today has fewer (yesterday fills in)", async () => {
-  addUser("u1");
+  addUser("u1", { joinedGroups: ["g1"] });
   const now = Date.UTC(2026, 11, 18, 12, 0);
   for (let i = 1; i <= 3; i++) seedJob(`t${i}`, { groupId: "g1", createdAt: now - i * MIN, updatedAt: now });
   for (let i = 1; i <= 40; i++) seedJob(`o${i}`, { groupId: "g1", createdAt: now - DAY - i * MIN, updatedAt: now - DAY });
@@ -105,7 +105,7 @@ test("group first load: the newest 25 when today has fewer (yesterday fills in)"
 });
 
 test("'today' uses India time: 00:30 IST counts as today, 23:30 IST yesterday does not", async () => {
-  addUser("u1");
+  addUser("u1", { joinedGroups: ["g1"] });
   const now = Date.UTC(2026, 11, 18, 6, 0);                      // 11:30 IST on 18 Dec
   const todayIst0030 = Date.UTC(2026, 11, 17, 19, 0);            // 00:30 IST 18 Dec
   const yesterdayIst2330 = Date.UTC(2026, 11, 17, 18, 0);        // 23:30 IST 17 Dec
@@ -124,6 +124,8 @@ test("groups list: latest post and post count kept on the group, most recently a
 
   addUser("p1");
   await fns.ensureMyWallet(asUser("p1"));
+  await fns.joinGroup(asUser("p1", { data: { groupId: g1.id } }));
+  await fns.joinGroup(asUser("p1", { data: { groupId: g2.id } }));
   const t0 = Date.now();
   await at(t0 + MIN, () => fns.createJob(asUser("p1", { data: { title: "Old post", groupId: g2.id } })));
   const { job } = await at(t0 + 2 * MIN,
