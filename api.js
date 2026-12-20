@@ -853,6 +853,8 @@
           template: jobData.template || '',
           pay: jobData.pay || '',
           endDate: jobData.endDate || '',
+          // Posted for someone else: no Apply option, their contact shown (owner decision).
+          ...(jobData.onBehalf ? { onBehalf: jobData.onBehalf } : {}),
           // Same requestId = same post: the server never makes a duplicate.
           ...(jobData.requestId ? { requestId: jobData.requestId } : {}),
           ...(attachmentName ? { attachmentName } : {})

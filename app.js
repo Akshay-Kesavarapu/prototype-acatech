@@ -2040,11 +2040,25 @@ function redrawGroupFeed(pane, gid, scrollMode = 'bottom') {
   if (!pane.isConnected || selectedGroupId !== gid) return;
   const title = document.getElementById('composer-title')?.value || '';
   const template = document.getElementById('composer-template')?.value || '';
+  const behalf = {
+    checked: Boolean(document.getElementById('composer-ob-check')?.checked),
+    name: document.getElementById('composer-ob-name')?.value || '',
+    phone: document.getElementById('composer-ob-phone')?.value || ''
+  };
   renderNormalGroupFeed(pane, gid, scrollMode);
   const t = document.getElementById('composer-title');
   const m = document.getElementById('composer-template');
   if (t) t.value = title;
   if (m) { m.value = template; fitTextBox(m); }
+  if (behalf.checked) {
+    const check = document.getElementById('composer-ob-check');
+    if (check) check.checked = true;
+    document.getElementById('composer-ob-fields')?.classList.remove('hidden');
+    const n = document.getElementById('composer-ob-name');
+    const ph = document.getElementById('composer-ob-phone');
+    if (n) n.value = behalf.name;
+    if (ph) ph.value = behalf.phone;
+  }
 }
 
 async function loadOlderInGroup(pane, gid) {
@@ -2120,7 +2134,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     const isMine = (j.posterId === user.id);
     const spotsFilled = j.spotsFilled || 0;
     const spotsTotal = j.spotsTotal || 1;
-    const canApply = !isMine && !isStaff(user) && hasAvailableSlot(j);
+    const canApply = !isMine && !isStaff(user) && hasAvailableSlot(j) && !j.onBehalf;
     const appsCount = Number(j.applicantCount) || 0;
 
     let contentHtml = '';
@@ -2130,7 +2144,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       const skillsHtml = (j.skills || []).map(s => `<span class="chip skill">${escHtml(s)}</span>`).join('');
       contentHtml = `
       <div class="bubble-skills">${skillsHtml}</div>
-      <div class="bubble-meta-line">${escHtml(j.location || 'Remote')} · ${spotsText(j)}</div>`;
+      <div class="bubble-meta-line">${escHtml(j.location || 'Remote')}${j.onBehalf ? '' : ` · ${spotsText(j)}`}</div>`;
     }
 
     return `
@@ -2144,15 +2158,18 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
         <div class="bubble-title">${escHtml(j.title)}</div>
         ${contentHtml}
         ${jobAttachmentHtml(j)}
+        ${onBehalfContactHtml(j)}
         <div class="bubble-footer">
-          ${isMine ? `
+          ${j.onBehalf ? `
+            <span class="text-xs text-muted">${isMine ? 'Posted on behalf · no applications' : 'Contact the number above'}</span>
+          ` : isMine ? `
             <span class="text-xs text-muted">${spotsText(j)}</span>
           ` : canApply ? `
             <a href="#" class="bubble-footer-link apply-link" data-jid="${j.id}">${ICONS.paperclip} Attach resume to apply</a>
           ` : `
             <span class="text-xs text-muted">${j.closed ? 'Applications closed' : 'Currently filled — may reopen'}</span>
           `}
-          <span class="bubble-footer-meta">${appsCount} applied · ${timeAgoShort(at)}</span>
+          <span class="bubble-footer-meta">${j.onBehalf ? '' : `${appsCount} applied · `}${timeAgoShort(at)}</span>
         </div>
       </div>
     </div>`;
@@ -2203,6 +2220,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
         <textarea class="input auto-grow" id="composer-template" rows="1" placeholder="Type your job requirements"></textarea>
         <button class="btn-round" id="composer-send-btn" aria-label="Send job posting">${ICONS.send}</button>
       </div>
+      ${onBehalfFieldsHtml('composer')}
       <div class="composer-footer">
         <a href="#" id="composer-form-link" class="link-utility">Use the form instead</a>
         <span class="text-muted text-xs">${isStaff(user) ? 'Free for staff' : 'Cost: 1 coin'}</span>
@@ -2292,13 +2310,14 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     const title = document.getElementById('composer-title')?.value.trim();
     const template = document.getElementById('composer-template')?.value.trim();
     if (!title) { toast('Job title is required', 'error'); return false; }
+    const behalf = readOnBehalf('composer');
+    if (behalf.error) { toast(behalf.error, 'error'); document.getElementById('composer-ob-phone')?.focus(); return false; }
 
     // The same composed post keeps its requestId until it is published, so a retry after a
     // slow or failed answer can never publish it twice.
     if (!composerRequestId) composerRequestId = newRequestId();
-    sendBtn.disabled = true;
     const attachmentFile = composerAttachment && composerAttachment.gid === gid ? composerAttachment.file : null;
-    const posted = await createJobPost({
+    const jobData = {
       requestId: composerRequestId,
       attachmentFile,
       groupId: gid,
@@ -2309,11 +2328,23 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       skills: [],
       spotsTotal: 0,
       pay: '',
-      endDate: ''
+      endDate: '',
+      onBehalf: behalf.onBehalf
+    };
+    // Preview first (owner decision); the post is sent only after "Post".
+    showPostPreview(jobData, async () => {
+      sendBtn.disabled = true;
+      const posted = await createJobPost(jobData);
+      if (posted) {
+        composerRequestId = null; composerAttachment = null; drawComposerAttachment(gid);
+        ['composer-title', 'composer-template'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+        clearOnBehalf('composer');
+      }
+      if (sendBtn.isConnected) sendBtn.disabled = false;
+      return posted;
     });
-    if (posted) { composerRequestId = null; composerAttachment = null; drawComposerAttachment(gid); }
-    if (sendBtn.isConnected) sendBtn.disabled = false;
   });
+  wireOnBehalf('composer');
 }
 let composerRequestId = null;
 let composerAttachment = null;   // { gid, file } chosen in a group's composer
@@ -2354,6 +2385,123 @@ function jobAttachmentHtml(job) {
   return `<a class="post-attachment" href="${escHtml(a.url)}" target="_blank" rel="noopener noreferrer">
       ${ICONS.paperclip}<span class="post-attachment-name">${escHtml(a.name || 'Attachment')}</span>
       <span class="text-xs text-muted">${fileSizeText(a.size)}</span></a>`;
+}
+
+
+// ── Post on behalf of someone (owner decision, 20 Dec 2026) ───────────────────
+// A tick box under the message box: "Post on behalf of", then the person's name (optional) and
+// phone number. Such a post has no Apply option; it says "Contact {name} on {phone} for the
+// training and details." Indian mobile numbers only (the server checks again).
+function onBehalfFieldsHtml(prefix) {
+  return `
+    <div class="onbehalf-box">
+      <label class="onbehalf-check">
+        <input type="checkbox" id="${prefix}-ob-check">
+        <span>Post on behalf of</span>
+      </label>
+      <div class="onbehalf-fields hidden" id="${prefix}-ob-fields">
+        <div class="onbehalf-row">
+          <input class="input" id="${prefix}-ob-name" maxlength="60" placeholder="Name (optional)" autocomplete="off">
+          <input class="input" id="${prefix}-ob-phone" type="tel" inputmode="tel" maxlength="16" placeholder="Phone number *" autocomplete="off">
+        </div>
+        <div class="onbehalf-note">No Apply button on this post. People contact this number instead.</div>
+      </div>
+    </div>`;
+}
+
+function wireOnBehalf(prefix, onToggle) {
+  const check = document.getElementById(`${prefix}-ob-check`);
+  const fields = document.getElementById(`${prefix}-ob-fields`);
+  if (!check || !fields) return;
+  check.addEventListener('change', () => {
+    fields.classList.toggle('hidden', !check.checked);
+    if (check.checked) document.getElementById(`${prefix}-ob-phone`)?.focus();
+    if (onToggle) onToggle(check.checked);
+  });
+}
+
+// The 10 digits of an Indian mobile number, or '' if it is not one. Accepts +91, 91 or 0 first.
+function indianMobileDigits(raw) {
+  let digits = String(raw || '').replace(/[\s()-]/g, '');
+  if (digits.startsWith('+91')) digits = digits.slice(3);
+  else if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  return /^[6-9]\d{9}$/.test(digits) ? digits : '';
+}
+function formatIndianPhone(phone) {
+  const digits = indianMobileDigits(phone);
+  return digits ? `+91 ${digits.slice(0, 5)} ${digits.slice(5)}` : String(phone || '');
+}
+
+// { onBehalf: null } when not ticked; { onBehalf: { name, phone } }; or { error }.
+function readOnBehalf(prefix) {
+  if (!document.getElementById(`${prefix}-ob-check`)?.checked) return { onBehalf: null };
+  const name = (document.getElementById(`${prefix}-ob-name`)?.value || '').trim().replace(/\s+/g, ' ');
+  const digits = indianMobileDigits(document.getElementById(`${prefix}-ob-phone`)?.value);
+  if (!digits) return { error: 'Enter a 10-digit Indian mobile number (for example 98765 43210).' };
+  if (name && name.length < 2) return { error: 'The name must have at least 2 letters (or leave it empty).' };
+  return { onBehalf: { name, phone: `+91${digits}` } };
+}
+
+function clearOnBehalf(prefix) {
+  const check = document.getElementById(`${prefix}-ob-check`);
+  if (check) check.checked = false;
+  document.getElementById(`${prefix}-ob-fields`)?.classList.add('hidden');
+  ['name', 'phone'].forEach(f => { const el = document.getElementById(`${prefix}-ob-${f}`); if (el) el.value = ''; });
+}
+
+// "Contact Ravi on +91 98765 43210 for the training and details." with a tap-to-call link.
+function onBehalfContactHtml(job) {
+  const ob = job && job.onBehalf;
+  if (!ob || !ob.phone) return '';
+  const phone = `<a class="onbehalf-phone" href="tel:${escHtml(ob.phone)}">${escHtml(formatIndianPhone(ob.phone))}</a>`;
+  const who = ob.name ? `<strong>${escHtml(ob.name)}</strong> on ${phone}` : phone;
+  return `<div class="onbehalf-contact">Contact ${who} for the training and details.</div>`;
+}
+
+// Preview before posting (owner decision): shows the post as others will see it.
+// onConfirm() posts; it returns the job when it worked (then every open box closes).
+function showPostPreview(jobData, onConfirm) {
+  const group = (STATE.groups || []).find(g => g.id === jobData.groupId);
+  const staff = isStaff();
+  const body = jobData.postType === 'template'
+    ? (jobData.template ? `<div class="bubble-template-text">${escHtml(jobData.template)}</div>` : '')
+    : `${(jobData.skills || []).length ? `<div class="bubble-skills">${jobData.skills.map(sk => `<span class="chip skill">${escHtml(sk)}</span>`).join('')}</div>` : ''}
+       <div class="bubble-meta-line">${escHtml(jobData.location || 'Remote')}${jobData.onBehalf ? '' : ` · ${spotsText(jobData)}`}</div>
+       ${jobData.pay ? `<div class="bubble-meta-line">${escHtml(jobData.pay)}</div>` : ''}`;
+  const file = jobData.attachmentFile
+    ? `<div class="post-attachment">${ICONS.paperclip}<span class="post-attachment-name">${escHtml(jobData.attachmentFile.name)}</span><span class="text-xs text-muted">${fileSizeText(jobData.attachmentFile.size)}</span></div>`
+    : '';
+  showModal({
+    title: 'Check your post',
+    body: `
+      <div class="post-preview-where">Posting in <strong>${escHtml(group?.name || 'the group')}</strong>. Is everything right?</div>
+      <div class="post-preview">
+        <div class="bubble-card">
+          <div class="bubble-title">${escHtml(jobData.title)}</div>
+          ${body}
+          ${file}
+          ${onBehalfContactHtml(jobData)}
+          <div class="bubble-footer">
+            <span class="text-xs text-muted">${jobData.onBehalf ? 'No Apply button: people contact the number above.' : 'People can attach a resume to apply.'}</span>
+          </div>
+        </div>
+      </div>
+      <div class="text-xs text-muted" style="margin-top:10px">${staff ? 'Free for staff.' : 'Posting costs 1 coin.'}</div>`,
+    actions: [
+      {
+        id: 'confirm_post',
+        label: staff ? 'Post' : 'Post (1 coin)',
+        cls: 'btn-primary',
+        fn: async () => {
+          const posted = await onConfirm();
+          if (!posted) return false;
+          document.querySelectorAll('.modal-overlay').forEach(o => o.remove());
+        }
+      },
+      { id: 'edit', label: 'Edit', cls: 'btn-ghost' }
+    ]
+  });
 }
 
 // ── Job Post Creation & 1 Coin Spend Rule ──────────────────────────────────────
@@ -2456,6 +2604,8 @@ function openJobFormModal(defaultGroupId = null) {
       const label = document.getElementById('fm-attach-label');
       if (label) label.textContent = file ? `${file.name} (${fileSizeText(file.size)})` : 'Attach a file (PDF, image, XLSX, DOC; up to 5 MB)';
     });
+    // No spots on an "on behalf of" post (nobody applies).
+    wireOnBehalf('fm', checked => document.getElementById('fm-spots-wrap')?.classList.toggle('hidden', checked));
   }, 0);
   const groupOptions = groups.map(g => `<option value="${g.id}" ${g.id === defaultGroupId ? 'selected' : ''}>${escHtml(g.name)} (${g.type})</option>`).join('');
 
@@ -2479,7 +2629,7 @@ function openJobFormModal(defaultGroupId = null) {
           <label class="auth-label">Skills (comma-separated)</label>
           <input class="input" id="fm-skills" placeholder="e.g. Flutter, Dart, Firebase">
         </div>
-        <div>
+        <div id="fm-spots-wrap">
           <label class="auth-label">Total spots</label>
           <input class="input" type="number" id="fm-spots" min="0" max="50" placeholder="Number of openings (0 = unlimited)" required>
         </div>
@@ -2494,31 +2644,38 @@ function openJobFormModal(defaultGroupId = null) {
             <input type="file" id="fm-attach" accept="${JOB_ATTACH_ACCEPT}" hidden>
           </label>
         </div>
+        ${onBehalfFieldsHtml('fm')}
       </div>
       <div style="font-size:11px;color:var(--muted);margin-top:10px">${isStaff() ? 'Free for staff.' : 'Posting costs 1 coin.'}</div>`,
     actions: [
       {
         id: 'post',
-        label: isStaff() ? 'Post role' : 'Post role (1 coin)',
+        label: 'Preview',
         cls: 'btn-primary',
         fn: async () => {
-          if (!title) { toast('Job title is required', 'error'); return; }
+          // Returning false keeps the form open (to fix a field, or under the preview).
+          const title = (document.getElementById('fm-title')?.value || '').trim();
+          if (!title) { toast('Job title is required', 'error'); return false; }
           const gid = document.getElementById('fm-group')?.value;
+          if (!gid) { toast('Join a group first to post in it.', 'error'); return false; }
+          const behalf = readOnBehalf('fm');
+          if (behalf.error) { toast(behalf.error, 'error'); document.getElementById('fm-ob-phone')?.focus(); return false; }
           const location = document.getElementById('fm-location')?.value.trim() || '';
           const skillsRaw = document.getElementById('fm-skills')?.value || '';
           const skills = skillsRaw.split(',').map(s => s.trim()).filter(Boolean);
           const spotsRaw = (document.getElementById('fm-spots')?.value || '').trim();
-          const spotsTotal = /^\d{1,2}$/.test(spotsRaw) ? parseInt(spotsRaw, 10) : NaN;
+          // An "on behalf of" post takes no applications, so it has no spots.
+          const spotsTotal = behalf.onBehalf ? 0 : /^\d{1,2}$/.test(spotsRaw) ? parseInt(spotsRaw, 10) : NaN;
 
           // 0 means unlimited spots.
           if (!Number.isInteger(spotsTotal) || spotsTotal < 0 || spotsTotal > 50) {
             toast('Enter 0 to 50 openings (0 = unlimited).', 'error');
-            return;
+            return false;
           }
 
           const pay = document.getElementById('fm-pay')?.value.trim();
 
-          await createJobPost({
+          const jobData = {
             requestId: formRequestId,
             attachmentFile: formAttachment,
             groupId: gid,
@@ -2527,8 +2684,11 @@ function openJobFormModal(defaultGroupId = null) {
             skills,
             spotsTotal,
             pay,
-            postType: 'form'
-          });
+            postType: 'form',
+            onBehalf: behalf.onBehalf
+          };
+          showPostPreview(jobData, () => createJobPost(jobData));
+          return false;
         }
       },
       { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
@@ -2547,6 +2707,10 @@ function applyToJob(jid, options = {}) {
 
   const job = (STATE.jobs || []).find(j => j.id === jid);
   if (!job) return;
+  if (job.onBehalf) {
+    toast('This post takes no applications. Contact the number shown on it.', 'info');
+    return;
+  }
 
   // KYC is optional (owner decision): it never blocks applying.
 
@@ -2849,7 +3013,8 @@ function renderJobsView(main) {
         <div class="list-row-meta">${escHtml(j.location || 'Remote')} · ${timeAgo(j.createdAt)}</div>
       </div>
       <div class="list-row-right">
-        <span class="badge ${isJobFull(j) ? 'badge-neutral' : 'badge-green'}">${(Number(j.spotsTotal) || 0) > 0 ? `${j.spotsFilled || 0}/${j.spotsTotal} spots` : 'Unlimited spots'}</span>
+        ${j.onBehalf ? '<span class="badge badge-neutral">Contact to apply</span>'
+          : `<span class="badge ${isJobFull(j) ? 'badge-neutral' : 'badge-green'}">${(Number(j.spotsTotal) || 0) > 0 ? `${j.spotsFilled || 0}/${j.spotsTotal} spots` : 'Unlimited spots'}</span>`}
       </div>
     </div>`;
   }).join('');
@@ -2947,7 +3112,7 @@ function renderJobDetail(pane, jid) {
       <div class="detail-title" style="margin:0;">${escHtml(job.title)}</div>
     </div>
     <div class="detail-meta">
-      ${escHtml(group?.name || 'Group')} · Posted ${timeAgo(job.createdAt)} · ${spotsText(job)}
+      ${escHtml(group?.name || 'Group')} · Posted ${timeAgo(job.createdAt)}${job.onBehalf ? ' · Posted on behalf of someone' : ` · ${spotsText(job)}`}
     </div>
     <div class="countdown ${isLowActivity ? 'warn' : ''}" style="margin-top:6px">
       Removed in ${remainingDays} days if there is no activity
@@ -2984,9 +3149,16 @@ function renderJobDetail(pane, jid) {
       </div>
     </div>
 
+    ${job.onBehalf ? `
+    <div class="section-title">Contact</div>
+    <div style="margin-bottom:20px">${onBehalfContactHtml(job)}</div>` : ''}
+
     <!-- Actions -->
     <div style="margin-top:30px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-      ${isMine ? `
+      ${job.onBehalf ? `
+        ${isMine ? '<span class="badge badge-accent">Your posting</span>' : `<a class="btn btn-primary" href="tel:${escHtml(job.onBehalf.phone)}">Call ${escHtml(job.onBehalf.name || formatIndianPhone(job.onBehalf.phone))}</a>`}
+        ${isMine ? '' : `<button class="btn btn-ghost" id="job-report-btn" style="min-height:clamp(38px, 5.5vw, 44px); padding:clamp(6px, 1.5vw, 8px) clamp(14px, 3vw, 20px); font-size:clamp(12px, 2vw, 13px); color:var(--bad);">🚩 Report</button>`}
+      ` : isMine ? `
         <span class="badge badge-accent">Your posting</span>
       ` : existingApp ? `
         <span class="badge badge-green">Applied (${existingApp.status})</span>

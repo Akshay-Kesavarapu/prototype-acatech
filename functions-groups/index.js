@@ -749,6 +749,30 @@ exports.grantCoins = onCall(async (request) => {
 
 // ── Jobs ─────────────────────────────────────────────────────────────────────
 
+// "Post on behalf of" (owner decision, 20 Dec 2026): a user posts for someone else (who may not
+// be a user). The post has no Apply option; it shows "Contact {name} on {phone} for the training
+// and details." to everyone who sees it. Name optional (2 to 60 characters); phone an Indian
+// mobile number (10 digits starting 6 to 9; +91 or a leading 0 is accepted and removed).
+// Returns null when the post is not on someone's behalf.
+function cleanOnBehalf(value) {
+  if (value === undefined || value === null || value === false) return null;
+  if (typeof value !== "object") throw new HttpsError("invalid-argument", "Invalid 'on behalf of' details.");
+  const name = cleanString(value.name, 61).replace(/\s+/g, " ");
+  if (name && (name.length < 2 || name.length > 60)) {
+    throw new HttpsError("invalid-argument", "The name must have 2 to 60 characters (or leave it empty).");
+  }
+  let digits = String(value.phone || "").replace(/[\s()-]/g, "");
+  if (digits.startsWith("+91")) digits = digits.slice(3);
+  else if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+  if (!/^[6-9]\d{9}$/.test(digits)) {
+    throw new HttpsError("invalid-argument", "Enter a 10-digit Indian mobile number (for example 98765 43210).",
+      { reason: "BAD_PHONE" });
+  }
+  assertNoInviteLinks(name);
+  return { name, phone: `+91${digits}` };
+}
+
 // Creates a job and takes its posting fee in one transaction.
 exports.createJob = onCall(async (request) => {
   const uid = requireVerified(request);
@@ -788,6 +812,7 @@ exports.createJob = onCall(async (request) => {
   // The website sends a new requestId for each post it composes. A second send of the same
   // post (double tap, slow network retry) returns the first job instead of making a duplicate.
   const requestId = data.requestId === undefined ? "" : cleanId(data.requestId, "request");
+  const onBehalf = cleanOnBehalf(data.onBehalf);
   if (data.attachmentName && !requestId) {
     throw new HttpsError("invalid-argument", "An attachment needs a request ID.");
   }
@@ -849,7 +874,7 @@ exports.createJob = onCall(async (request) => {
       title,
       location: cleanString(data.location, 150),
       skills,
-      spotsTotal,
+      spotsTotal: onBehalf ? 0 : spotsTotal,   // no applications on an "on behalf of" post
       spotsFilled: 0,
       applicantCount: 0,
       postType: data.postType === "template" ? "template" : "form",
@@ -857,6 +882,8 @@ exports.createJob = onCall(async (request) => {
       pay: cleanString(data.pay, 150),
       endDate: cleanString(data.endDate, 50),
       attachment,
+      // Posted for someone else: no Apply option, their contact is shown instead.
+      onBehalf,
       createdAt: now,
       // Every time this job was posted (first post, then each repost): one group message each.
       postedTimes: [now],
@@ -1250,6 +1277,10 @@ exports.createJobApplication = onCall(async (request) => {
 
     if (!jobSnapshot.exists) {
       throw new HttpsError("not-found", "This job no longer exists.");
+    }
+    if (jobSnapshot.data().onBehalf) {
+      throw new HttpsError("failed-precondition",
+        "This post takes no applications. Contact the number shown on the post.", { reason: "NO_APPLY" });
     }
     if (!resumeSnapshot.exists) {
       throw new HttpsError(

@@ -329,3 +329,21 @@ Push the website (`?v=20261219_11`).
 - Old browser tabs from before the key went live will need a reload.
 
 Cost: reCAPTCHA Enterprise has a free monthly allowance (check the reCAPTCHA pricing page in Google Cloud). One check happens about once an hour per open browser, so a small site stays within it.
+
+## Fix 15: post on behalf of someone, preview before posting (20 Dec 2026)
+Changed functions in the `groups` codebase: `createJob` (stores the "on behalf of" contact), `createJobApplication` (refuses applications to such posts).
+
+```powershell
+firebase deploy --only "functions:groups:createJob,functions:groups:createJobApplication"
+```
+No rule or index changes. Website version `?v=20261220_1` (the website is a prototype for testing the backend and is not hosted for now).
+
+Owner decisions:
+- Under the message box in a group, and at the end of the form: a tick box "Post on behalf of" (off by default). Ticked, it shows "Name (optional)" and "Phone number".
+- Such a post has no Apply button (and no spots). It shows "Contact {name} on {phone} for the training and details." to everyone who sees it, with tap-to-call; the Jobs list shows "Contact to apply" and the job page a Call button.
+- Indian mobile numbers only: 10 digits starting 6 to 9; +91, 91 or a leading 0 are accepted. Stored as +91XXXXXXXXXX.
+- No permission tick for sharing the number.
+- Every post (message box or form) first shows a preview, "Check your post", with Post and Edit. Nothing is sent until Post.
+- Costs the same as any post (1 coin; free for staff). Repost, remove, report and the 60-day clean-up work as for any job.
+
+Also fixed: the form's "Post role" button did nothing (it read the job title from a name that did not exist). It is now "Preview".
