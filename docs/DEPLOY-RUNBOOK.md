@@ -1,4 +1,11 @@
-# Deploy runbook for fixes 1 and 2
+# Deploy runbook
+
+## Where things run (read this first)
+- **Firebase = the backend only**: sign-in (Authentication), database (Firestore), file storage (Storage) and the server functions. Every `firebase deploy --only …` command in this file updates the backend. Firebase Hosting is **not** used. Never run plain `firebase deploy`.
+- **The website now = a prototype on GitHub Pages**, used to build and check the backend. After a fix, push the website files to GitHub as usual; each fix lists its website version (the `?v=` number in `index.html`, which makes browsers load the new files).
+- **The real website = Hostinger, later.** See "Putting the website on Hostinger" at the end when the time comes.
+
+# Fixes 1 and 2
 
 Nothing here is deployed yet. Function tests pass (38/38). Rules tests are written but **never run** (they need Java 21+ and the Firebase CLI).
 
@@ -38,7 +45,7 @@ Indexes take a few minutes to build. Wait for them in the console before testing
 ## 4. Afterwards
 - Sign in with each admin and super-admin test account once.
 - Delete old `admins` and `superAdmins` documents by hand in the console, only after the matching `users/{uid}` exists.
-- Push the website files (`api.js`, `index.html`) to GitHub Pages.
+- Website files changed: `api.js`, `index.html` (upload to Hostinger once the website is live).
 - Old function deletion: see `docs/DELETE-CHECKLIST.md`.
 
 ## Rollback
@@ -51,7 +58,7 @@ New functions in the `groups` codebase: `getMyJobApplications`, `decideApplicati
 firebase deploy --only firestore:indexes
 firebase deploy --only functions:groups
 ```
-Wait until the new index shows **Enabled** (Firestore, Indexes, Single field) before testing "My postings". Then push the website (`?v=20261218_2`).
+Wait until the new index shows **Enabled** (Firestore, Indexes, Single field) before testing "My postings". Then website version `?v=20261218_2`.
 
 Notes:
 - Resume links do not expire (owner decision). Anyone who gets a link can open the file until the file is deleted.
@@ -65,7 +72,7 @@ New functions in the `groups` codebase: `sendJobMessage`, `getJobMessages`. Chan
 ```powershell
 firebase deploy --only functions:groups
 ```
-The website reads messages live using the Firestore rules from Fix 1 (`jobs/{jobId}/threads/{applicantId}/messages`), so those rules must be the deployed ones. Push the website (`?v=20261218_3`).
+The website reads messages live using the Firestore rules from Fix 1 (`jobs/{jobId}/threads/{applicantId}/messages`), so those rules must be the deployed ones. Website version `?v=20261218_3`.
 
 Notes:
 - Chat is free and is not 90-day activity. One message per second per person.
@@ -79,7 +86,7 @@ New functions in `groups`: `getGroupJobs`, `getGroups`, `getMyJobs`. Changed: `g
 firebase deploy --only firestore:indexes
 firebase deploy --only functions:groups
 ```
-Wait until all indexes show **Enabled** (Firestore, Indexes, Composite) before testing. Push the website (`?v=20261218_4`).
+Wait until all indexes show **Enabled** (Firestore, Indexes, Composite) before testing. Website version `?v=20261218_4`.
 
 Freshness (owner decision): job posts within 2 minutes (1 min server + 1 min browser), groups list within 5 minutes (2 + 3). Your own new post shows immediately.
 
@@ -98,7 +105,7 @@ Changed functions:
 firebase deploy --only functions:groups
 firebase deploy --only functions:default
 ```
-The first deploy of `enforceDriveQuota` may ask to enable Eventarc / grant the Storage service account a role: answer yes. Push the website (`?v=20261219_1`).
+The first deploy of `enforceDriveQuota` may ask to enable Eventarc / grant the Storage service account a role: answer yes. Website version `?v=20261219_1`.
 
 Notes:
 - New staff: Roles page, "Add an admin or super-admin". The email must never have been used on HireTrainers. They get Firebase's set-password email, then verify their email on first sign-in.
@@ -116,7 +123,7 @@ Changed functions, all in the `groups` codebase:
 ```powershell
 firebase deploy --only "functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:repostJob,functions:groups:getGroups,functions:groups:getGroupJobs,functions:groups:createJob"
 ```
-No new indexes or rules. Push the website (`?v=20261219_3`).
+No new indexes or rules. Website version `?v=20261219_3`.
 
 Owner decisions:
 - Users join a group to read and post in it. Joining is free and instant, and they can leave any time; their own jobs and applications stay. Staff see and post in every group without joining.
@@ -142,7 +149,7 @@ firebase deploy --only storage
 ```powershell
 firebase deploy --only "functions:groups:createJob,functions:groups:repostJob,functions:groups:removeJob,functions:groups:createGroup,functions:groups:getGroups,functions:groups:updateGroupInfo,functions:groups:sendJobMessage,functions:groups:getResumeLink"
 ```
-If Fix 7 is not deployed yet, also add `functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:getGroupJobs` to the list. Push the website (`?v=20261219_4`).
+If Fix 7 is not deployed yet, also add `functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:getGroupJobs` to the list. Website version `?v=20261219_4`.
 
 Owner decisions:
 - Repost: free, once every 2 hours, from the Repost button beside the job title in the group (picks one of your jobs in that group). The job appears again as a new message at the bottom; earlier messages stay. Not offered under Jobs > Posted. Removing the job removes every one of its messages.
@@ -174,7 +181,7 @@ firebase deploy --only firestore:rules
 ```powershell
 firebase deploy --only "functions:groups:getMyNotifications,functions:groups:markNotificationsRead,functions:groups:createJobApplication,functions:groups:decideApplication,functions:groups:withdrawApplication,functions:groups:removeJob,functions:groups:deleteDriveFile,functions:groups:grantCoins,functions:groups:sendJobMessage,functions:groups:getJobMessages"
 ```
-Push the website (`?v=20261219_5`; this version also moves the Repost button beside the job title and fixes the "-1m" time).
+Website version `?v=20261219_5`; this version also moves the Repost button beside the job title and fixes the "-1m" time.
 
 Owner decisions:
 - The bell shows: new application, accepted or rejected, withdrawn, job removed, new chat messages (one notice per conversation, cleared when the chat is opened) and coins granted.
@@ -194,7 +201,7 @@ No rule or index changes: the new `reports` collection is server-only (the catch
 ```powershell
 firebase deploy --only "functions:groups:submitReport,functions:groups:getReports,functions:groups:getReportedChat,functions:groups:resolveReport,functions:groups:setBlocked,functions:groups:setMuted,functions:groups:getMyBlockList,functions:groups:sendJobMessage,functions:groups:getJobMessages,functions:groups:createJobApplication,functions:groups:withdrawApplication,functions:groups:deleteDriveFile,functions:groups:removeJob"
 ```
-Push the website (`?v=20261219_6`).
+Website version `?v=20261219_6`.
 
 Owner decisions:
 - Job posts and chats can be reported (Report on a job; ⋮ → Report in a chat). One open report per person per item.
@@ -220,7 +227,7 @@ firebase deploy --only firestore:indexes
 ```powershell
 firebase deploy --only "functions:groups:submitTrainingRequest,functions:groups:getMyTrainingRequests,functions:groups:getTrainingRequests,functions:groups:decideTrainingRequest,functions:groups:createTraining,functions:groups:getTrainings,functions:groups:joinTraining,functions:groups:getMyLearning,functions:groups:getTrainingLink,functions:groups:setTrainingLink"
 ```
-No rule changes: `trainingRequests`, `trainings` and their `enrollments` and `private` parts are server-only. Push the website (`?v=20261219_8`).
+No rule changes: `trainingRequests`, `trainings` and their `enrollments` and `private` parts are server-only. Website version `?v=20261219_8`.
 
 Owner decisions:
 - Users send a training request (Trainings → Request a training). The trainer's name, email and mobile are taken from their account by the server, never typed. The trainer fills: course title, LinkedIn profile, demo video link (optional), course content, fee, start date, end date (last session) and session times.
@@ -247,7 +254,7 @@ firebase deploy --only firestore:indexes
 ```powershell
 firebase deploy --only "functions:groups:dailyCleanup,functions:groups:removeJob,functions:groups:resolveReport,functions:groups:getMyLearning"
 ```
-The first deploy of a scheduled function may ask to turn on the Cloud Scheduler API; answer yes. (Cloud Scheduler gives 3 jobs a month free per billing account; this is one.) Push the website (`?v=20261219_9`).
+The first deploy of a scheduled function may ask to turn on the Cloud Scheduler API; answer yes. (Cloud Scheduler gives 3 jobs a month free per billing account; this is one.) Website version `?v=20261219_9`.
 
 To check it: Google Cloud console → Cloud Scheduler shows the job `firebase-schedule-dailyCleanup-asia-south1`; "Force run" runs it now. Each run writes one `dailyCleanup` entry in the audit log with the counts, and the function logs show "Daily clean-up finished".
 
@@ -275,7 +282,7 @@ firebase deploy --only "functions:groups:createGroup,functions:groups:updateGrou
 ```powershell
 firebase deploy --only "functions:accounts:syncMyAccount"
 ```
-No rule or index changes. Push the website (`?v=20261219_10`). Fix 11 and Fix 12 must be deployed first.
+No rule or index changes. Website version `?v=20261219_10`. Fix 11 and Fix 12 must be deployed first.
 
 Owner decisions:
 - Me → Delete account: the user types DELETE (no password). Staff accounts cannot be deleted this way.
@@ -307,16 +314,16 @@ firebase deploy --only "functions:accounts:syncMyAccount"
 ```powershell
 firebase deploy --only "functions:default:setUserRole,functions:default:createStaffAccount,functions:default:listAuthUsers,functions:default:setUserDisabled"
 ```
-Push the website (`?v=20261219_11`).
+Website version `?v=20261219_11`.
 
 ### Your steps in the console (once)
 1. Firebase console → your project → **Build → App Check** → **Get started** → **Apps** tab → click your web app → choose **reCAPTCHA Enterprise**. If asked, turn on the reCAPTCHA Enterprise API.
 2. It asks for a site key. Open **Google Cloud console → Security → reCAPTCHA** → **Create key**:
    - Display name: `HireTrainers website`; Application type: **Web**.
-   - Domains: every address the website runs on (for example `hiretrainers.in`, `www.hiretrainers.in` and the `github.io` address). Do not add `localhost`.
+   - Domains: the GitHub Pages address of the prototype (`<name>.github.io`) now; add the Hostinger addresses (for example `hiretrainers.in`, `www.hiretrainers.in`) when the real website goes live. Do not add `localhost`.
    - Leave the checkbox challenge OFF (score-based, invisible to users). Create, then copy the **key ID**.
 3. Paste that key ID in App Check and press **Save** (leave the token time at the default).
-4. Send me the key ID. It is a public site key, safe to share and to put in Git (not like the PhonePe keys). I put it in `firebase.js`, you push the website.
+4. Send me the key ID. It is a public site key, safe to share and to put in Git (not like the PhonePe keys). I put it in `firebase.js`; you push the prototype to GitHub Pages as usual.
 5. Local testing on your computer: open the site on `localhost`, open the browser console (F12), copy the line "App Check debug token: …", then in App Check → Apps → ⋮ → **Manage debug tokens** → add it. Never send this debug token to anyone or put it in code.
 
 ### Watching (about a week after the key is live)
@@ -361,3 +368,24 @@ Owner decisions:
 - The groups list no longer shows a count bubble on each group; the post count is in the group info.
 
 Wrong-group fix: a post keeps one ID until it is published (so a retry never posts twice). That ID was shared across groups, so after a failed try, posting again in another group could return the post from the first group. Now the ID belongs to one group (message box and form), and `createJob` refuses an ID that was already used in another group ("This post was already published in another group").
+
+
+## Putting the website on Hostinger (when you are ready)
+1. **Upload only the website files** to `public_html` (hPanel → File Manager, or FTP): `index.html`, `app.js`, `api.js`, `auth.js`, `firebase.js`, `styles.css` and the images/logo files. Do **not** upload `functions*`, `tests`, `docs`, `node_modules`, `.claude`, `firebase.json`, `.firebaserc` or any `*.rules` file.
+2. **HTTPS**: in hPanel turn on the free SSL certificate and "Force HTTPS". Google sign-in and App Check need HTTPS.
+3. **Firebase sign-in must know the domain**: Firebase console → Authentication → Settings → **Authorized domains** → Add domain: `hiretrainers.in` and `www.hiretrainers.in`. Without this, Google sign-in on the live site fails with "unauthorized domain". Keep the `github.io` entry while the prototype is still used; remove it when the prototype is retired.
+4. **App Check**: add the Hostinger domains to the reCAPTCHA key (Fix 14, step 2).
+5. **Caching**: Hostinger may cache files (LiteSpeed Cache / CDN). The `?v=` number makes browsers fetch the new `app.js`, `api.js`, `auth.js` and `styles.css`, but `firebase.js` has no `?v=`: after changing it, purge the cache in hPanel (Website → Cache Manager / CDN → Purge all).
+6. **Check after upload**: open the site in a private window, sign in, open Groups and Jobs. If something fails, open the browser console (F12) and send me the red error lines.
+
+## Fix 17: the poster's real name on posts (20 Dec 2026)
+Changed: `createJob` (`groups`) stores the poster's name on the job; `syncMyAccount` (`accounts`) copies a changed name onto the person's live jobs.
+
+```powershell
+firebase deploy --only "functions:groups:createJob,functions:accounts:syncMyAccount"
+```
+Website version `?v=20261220_3` (push the prototype to GitHub Pages).
+
+Owner decision: posts show the poster's real (display) name instead of the made-up "user-1234" handle, which was random per browser (other people's posts showed "user-unknown"). Posts with no saved name show "HireTrainers user". Removed posts keep the old name.
+
+Notes: posts made before this fix have no stored name and keep showing "HireTrainers user" (test data only; delete them or post again). When someone changes their name, their live posts get the new name the next time the app saves their profile (sign-in or profile save).

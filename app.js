@@ -499,6 +499,19 @@ function getUser(id) {
   return (STATE.users || []).find(u => u.id === id) || null;
 }
 
+// The name shown on a post (owner decision, 20 Dec 2026: the poster's real name). The server
+// stores it on the job; for my own posts my current name is used.
+function posterNameOf(job) {
+  if (!job) return 'HireTrainers user';
+  const mine = me();
+  if (mine && job.posterId === mine.id && mine.displayName) return mine.displayName;
+  return job.posterName || getUser(job.posterId)?.displayName || 'HireTrainers user';
+}
+function nameInitials(name) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] || 'U') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+}
+
 function getUserByEmail(email) {
   if (!email) return null;
   const n = email.trim().toLowerCase();
@@ -2115,8 +2128,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     .sort((a, b) => a.at - b.at);
 
   const bubbleRows = posts.map(({ j, at, isRepost }) => {
-    const poster = getUser(j.posterId);
-    const posterHandle = poster?.handle || 'user-unknown';
+    const posterHandle = posterNameOf(j);
     const isMine = (j.posterId === user.id);
     const spotsFilled = j.spotsFilled || 0;
     const spotsTotal = j.spotsTotal || 1;
@@ -3139,10 +3151,10 @@ function renderJobDetail(pane, jid) {
 
     <div class="section-title">Posted by</div>
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:24px">
-      <div class="avatar avatar-primary">${(poster?.handle || 'U').slice(0, 2).toUpperCase()}</div>
+      <div class="avatar avatar-primary">${escHtml(nameInitials(posterNameOf(job)))}</div>
       <div>
-        <div style="font-weight:700">${escHtml(poster?.handle || 'user-unknown')}</div>
-        <div class="text-xs text-muted">Member since ${poster?.createdAt ? new Date(poster.createdAt).toLocaleDateString() : 'recently'}</div>
+        <div style="font-weight:700">${escHtml(posterNameOf(job))}</div>
+        ${job.onBehalf ? '<div class="text-xs text-muted">Posted on behalf of someone</div>' : ''}
       </div>
     </div>
 
@@ -4261,8 +4273,7 @@ function renderStaffGroupsView(mount) {
     const groupJobs = (STATE.jobs || []).filter(j => j.groupId === group.id && !j.removed);
 
     const postBubbles = groupJobs.map(j => {
-      const poster = getUser(j.posterId);
-      const posterHandle = poster?.handle || 'user-unknown';
+      const posterHandle = posterNameOf(j);
       const spotsFilled = j.spotsFilled || 0;
       const spotsTotal = j.spotsTotal || 1;
       const appsCount = Number(j.applicantCount) || 0;
@@ -4503,7 +4514,7 @@ function renderStaffJobsView(mount) {
       </div>` : ''}
 
       <div class="section-title">Poster</div>
-      <div class="text-sm" style="font-weight:600;margin-bottom:24px">${escHtml(poster?.handle || 'user')}</div>
+      <div class="text-sm" style="font-weight:600;margin-bottom:24px">${escHtml(posterNameOf(selectedJob))}</div>
 
       <div>
         <button class="btn btn-danger" id="staff-remove-this-job-btn">Remove job</button>

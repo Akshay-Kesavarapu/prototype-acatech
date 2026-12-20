@@ -875,6 +875,9 @@ exports.createJob = onCall(async (request) => {
     const newJob = {
       id: jobRef.id,
       posterId: uid,
+      // Owner decision (20 Dec 2026): posts show the poster's real name. Kept up to date by
+      // syncMyAccount when the person changes their name.
+      posterName: cleanString(profile.displayName, 100) || "HireTrainers user",
       groupId: groupId || null,
       title,
       location: cleanString(data.location, 150),

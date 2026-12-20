@@ -80,9 +80,11 @@ exports.syncMyAccount = onCall(async (request) => {
   const ref = db.collection("users").doc(uid);
   const legacyRefs = LEGACY_COLLECTIONS.map(name => db.collection(name).doc(uid));
 
+  let previousName = "";
   const saved = await db.runTransaction(async (transaction) => {
     // Read everything before writing.
     const current = await transaction.get(ref);
+    previousName = current.exists ? String(current.data().displayName || "") : "";
     const legacySnapshots = current.exists
       ? []
       : await Promise.all(legacyRefs.map(legacyRef => transaction.get(legacyRef)));
@@ -108,6 +110,19 @@ exports.syncMyAccount = onCall(async (request) => {
     // What the record holds after this write, for the app to show.
     return { ...(current.exists ? current.data() : {}), ...carriedOver, ...profile };
   });
+
+  // Posts show the poster's real name (owner decision): a new name is copied onto their
+  // live jobs, and updatedAt makes the cached lists pick it up.
+  if (profile.displayName && previousName && profile.displayName !== previousName) {
+    const jobs = await db.collection("jobs").where("posterId", "==", uid).limit(500).get();
+    const live = jobs.docs.filter(doc => !doc.data().removed);
+    for (let i = 0; i < live.length; i += 400) {
+      const batch = db.batch();
+      const now = Date.now();
+      live.slice(i, i + 400).forEach(doc => batch.update(doc.ref, { posterName: profile.displayName, updatedAt: now }));
+      await batch.commit();
+    }
+  }
 
   // The app keeps its profile in memory only, so it shows these saved values after a reload.
   return {
