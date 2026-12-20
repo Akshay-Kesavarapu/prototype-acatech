@@ -42,3 +42,17 @@ test("nobody can apply to an on-behalf post", async () => {
   world.seed("driveFiles/seeker/files/f1", { name: "cv.pdf", ownerId: "seeker" });
   await expectCode(fns.createJobApplication(asUser("seeker", { data: { jobId: job.id, fileId: "f1" } })), "failed-precondition", "NO_APPLY");
 });
+
+test("the same post ID in another group is refused, never returned from the first group", async () => {
+  addUser("a1", { role: "admin" });
+  const { group: gA } = await fns.createGroup(asUser("a1", { role: "admin", data: { name: "Group A", type: "technical" } }));
+  const { group: gB } = await fns.createGroup(asUser("a1", { role: "admin", data: { name: "Group B", type: "technical" } }));
+  await fns.joinGroup(asUser("poster", { data: { groupId: gA.id } }));
+  await fns.joinGroup(asUser("poster", { data: { groupId: gB.id } }));
+  const first = await post({ groupId: gA.id, requestId: "req-same-0001" });
+  assert.equal(first.job.groupId, gA.id);
+  // A retry in the same group returns the same post (no duplicate).
+  assert.equal((await post({ groupId: gA.id, requestId: "req-same-0001" })).duplicate, true);
+  await expectCode(post({ groupId: gB.id, requestId: "req-same-0001" }), "failed-precondition", "OTHER_GROUP");
+  assert.equal((await post({ groupId: gB.id, requestId: "req-other-0001" })).job.groupId, gB.id);
+});

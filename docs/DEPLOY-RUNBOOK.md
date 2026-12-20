@@ -347,3 +347,17 @@ Owner decisions:
 - Costs the same as any post (1 coin; free for staff). Repost, remove, report and the 60-day clean-up work as for any job.
 
 Also fixed: the form's "Post role" button did nothing (it read the job title from a name that did not exist). It is now "Preview".
+
+## Fix 16: "Post on behalf of" moved into the preview, wrong-group fix, no counts on groups (20 Dec 2026)
+Changed function in the `groups` codebase: `createJob`.
+
+```powershell
+firebase deploy --only "functions:groups:createJob"
+```
+Website version `?v=20261220_2`.
+
+Owner decisions:
+- The "Post on behalf of" tick box (with Name (optional) and Phone number) is now in the "Check your post" preview, for posts from the message box and from the form. It is no longer under the message box or in the form. The preview updates as the number is typed.
+- The groups list no longer shows a count bubble on each group; the post count is in the group info.
+
+Wrong-group fix: a post keeps one ID until it is published (so a retry never posts twice). That ID was shared across groups, so after a failed try, posting again in another group could return the post from the first group. Now the ID belongs to one group (message box and form), and `createJob` refuses an ID that was already used in another group ("This post was already published in another group").

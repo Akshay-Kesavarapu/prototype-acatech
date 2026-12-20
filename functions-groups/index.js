@@ -838,6 +838,11 @@ exports.createJob = onCall(async (request) => {
 
     if (requestId) {
       const earlier = await transaction.get(jobRef);
+      // Same requestId but another group: never return the post from the other group.
+      if (earlier.exists && (earlier.data().groupId || "") !== (groupId || "")) {
+        throw new HttpsError("failed-precondition",
+          "This post was already published in another group. Please post it again.", { reason: "OTHER_GROUP" });
+      }
       if (earlier.exists) {
         const walletNow = staff ? null : await transaction.get(wallet);
         return {
