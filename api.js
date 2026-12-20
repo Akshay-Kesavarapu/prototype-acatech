@@ -89,21 +89,33 @@
   const uploadedJobFiles = new Set();
 
   // A server training in the shape the training screens use.
+  // A training runs every day from its start date to its end date, in its time slot, India
+  // time (owner decision, 20 Dec 2026). One session per day (at most 366).
+  function dailySessions(t) {
+    const day = /^\d{4}-\d{2}-\d{2}$/, time = /^\d{2}:\d{2}$/;
+    if (!day.test(t.startDate || '') || !day.test(t.endDate || '') || !time.test(t.startTime || '') || !time.test(t.endTime || '')) {
+      return [{ title: 'Course schedule', date: t.startDate, startAt: Number(t.startAt) || 0, endAt: Number(t.endAt) || 0,
+        startStr: t.startTime, endStr: t.endTime, topics: [] }];
+    }
+    const sessions = [];
+    const DAY = 86400000;
+    const first = Date.parse(`${t.startDate}T00:00:00Z`), last = Date.parse(`${t.endDate}T00:00:00Z`);
+    for (let d = first; d <= last && sessions.length < 366; d += DAY) {
+      const date = new Date(d).toISOString().slice(0, 10);
+      const startAt = Date.parse(`${date}T${t.startTime}:00+05:30`);
+      let endAt = Date.parse(`${date}T${t.endTime}:00+05:30`);
+      if (endAt <= startAt) endAt += DAY;     // a slot that runs past midnight
+      sessions.push({ title: `Day ${sessions.length + 1}`, date, startAt, endAt, startStr: t.startTime, endStr: t.endTime, topics: [] });
+    }
+    return sessions;
+  }
+
   function toUiTraining(t) {
     return {
       ...t,
       trainer: { name: t.trainer?.name || '', linkedinUrl: t.trainer?.linkedinUrl || '', skills: [], bio: '' },
       seats: null,
-      sessions: [{
-        title: 'Course schedule',
-        date: t.startDate,
-        endDate: t.endDate,
-        startAt: Number(t.startAt) || 0,
-        endAt: Number(t.endAt) || 0,
-        startStr: t.startTime,
-        endStr: t.endTime,
-        topics: []
-      }],
+      sessions: dailySessions(t),
       enrolBy: Number(t.endAt) || 0
     };
   }
@@ -228,7 +240,7 @@
     async getTrainingLink(trainingId) {
       try {
         const data = await callServer('getTrainingLink', { trainingId });
-        return data.link ? { ok: true, link: data.link } : { ok: false, error: 'The session link has not been added yet.' };
+        return data.link ? { ok: true, link: data.link } : { ok: false, missing: true, error: 'The session link has not been added yet.' };
       } catch (error) {
         return { ok: false, error: error?.message || 'Could not load the session link.' };
       }
@@ -395,6 +407,8 @@
         await syncMyAccount({
           displayName: next.displayName || '',
           phone: next.phone || '',
+          clearPhoto: photo === null,
+          setPhoto: typeof photo === 'string' && photo.startsWith('https://'),
           photoURL:
             typeof next.photo === 'string' && next.photo.startsWith('https://') ? next.photo : ''
         });
@@ -466,7 +480,8 @@
           type: entry.type,
           amount: entry.amount,
           note: entry.note || '',
-          at: entry.createdAt?.toMillis?.() || Date.now()
+          // The server sends "at" in milliseconds; a Firestore time arrives as plain seconds.
+          at: Number(entry.at) || (entry.createdAt?._seconds ? entry.createdAt._seconds * 1000 : 0) || Date.now()
         }));
 
         const user = DB.users.find(u => u.id === currentUserId);
@@ -879,9 +894,12 @@
         const storagePath = `drive/${uid}/${fileId}`;
 
         const storageRef = storageApi.ref(storage, storagePath);
+        // Some browsers give Word files no type; the type then comes from the name (the
+        // storage rules and the server accept only the listed types).
+        const contentType = jobAttachmentType(file) || file.type || 'application/octet-stream';
 
         await storageApi.uploadBytes(storageRef, file, {
-          contentType: file.type || 'application/octet-stream',
+          contentType,
           customMetadata: {
             ownerUid: uid,
             fileId
@@ -897,7 +915,7 @@
           fileId,
           name: file.name,
           size: file.size,
-          contentType: file.type || 'application/octet-stream'
+          contentType
         });
 
         if (!result.data?.success) {
@@ -1241,6 +1259,28 @@
       } catch (error) {
         console.error('Loading reports failed:', error);
         return { ok: false, error: error?.message || 'Could not load reports.' };
+      }
+    },
+
+    // Staff: the job a report is about (even if it is old or removed).
+    async getReportedJob(reportId) {
+      try {
+        const data = await callServer('getReportedJob', { reportId });
+        return { ok: true, job: data.job || null };
+      } catch (error) {
+        console.error('Opening the reported job failed:', error);
+        return { ok: false, error: error?.message || 'Could not open the job.' };
+      }
+    },
+
+    // The poster opened a job: its applications are no longer "new" (saved on the server).
+    async markApplicationsSeen(jobId) {
+      try {
+        await callServer('markApplicationsSeen', { jobId });
+        return { ok: true };
+      } catch (error) {
+        console.error('Marking applications as seen failed:', error);
+        return { ok: false, error: error?.message || 'Could not update the applications.' };
       }
     },
 

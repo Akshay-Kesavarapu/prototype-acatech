@@ -186,7 +186,10 @@ exports.setUserDisabled = onCall(async (request) => {
     }
 
     const batch = db.batch();
-    await mirrorToProfile(db, batch, uid, { status: disabled ? "disabled" : "active" });
+    const current = await db.collection("users").doc(uid).get();
+    if (!(current.exists && current.data().status === "deletion_pending")) {
+      await mirrorToProfile(db, batch, uid, { status: disabled ? "disabled" : "active" });
+    }
     await writeAudit(batch, {
       actor,
       action: disabled ? "disableUser" : "enableUser",

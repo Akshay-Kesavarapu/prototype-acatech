@@ -4,7 +4,7 @@ const { onObjectFinalized } = require("firebase-functions/v2/storage");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { initializeApp } = require("firebase-admin/app");
-const { getFirestore, FieldValue } = require("firebase-admin/firestore");
+const { getFirestore, FieldValue, FieldPath } = require("firebase-admin/firestore");
 const { getStorage } = require("firebase-admin/storage");
 const { getAuth } = require("firebase-admin/auth");
 
@@ -1360,8 +1360,25 @@ exports.getMyJobApplications = onCall(async (request) => {
   return {
     success: true,
     sent: sent.docs.map(doc => publicApplication(doc.id, doc.data())),
-    received: received.docs.map(doc => publicApplication(doc.id, doc.data()))
+    received: received.docs.map(doc => ({ ...publicApplication(doc.id, doc.data()), seenByPoster: doc.data().seenByPoster === true }))
   };
+});
+
+// The poster opened a job's applicants: they are no longer "new" (on every device).
+exports.markApplicationsSeen = onCall(async (request) => {
+  const uid = requireVerified(request);
+  await loadActiveProfile(uid);
+  const jobId = cleanId(request.data?.jobId, "job");
+  const db = getFirestore();
+  const job = await db.collection("jobs").doc(jobId).get();
+  if (!job.exists || job.data().posterId !== uid) throw new HttpsError("permission-denied", "This is not your job.");
+  const apps = await db.collection("jobs").doc(jobId).collection("applications").where("seenByPoster", "==", false).limit(500).get();
+  for (let i = 0; i < apps.docs.length; i += 400) {
+    const batch = db.batch();
+    apps.docs.slice(i, i + 400).forEach(doc => batch.update(doc.ref, { seenByPoster: true }));
+    await batch.commit();
+  }
+  return { success: true, marked: apps.docs.length };
 });
 
 // The poster accepts or rejects an application. Decisions are final (owner decision);
@@ -2035,7 +2052,8 @@ const publicNotification = (id, data) => ({
   createdAt: typeof data.createdAt === "number" ? data.createdAt
     : (data.createdAt && typeof data.createdAt.toMillis === "function" ? data.createdAt.toMillis() : 0),
   jobId: data.jobId || null,
-  applicantId: data.applicantId || null
+  applicantId: data.applicantId || null,
+  trainingId: data.trainingId || null
 });
 
 // The bell: the newest 50 notifications (owner decision). Older ones are deleted here, and
@@ -2267,6 +2285,28 @@ exports.getReports = onCall(async (request) => {
 });
 
 // Staff: the whole reported chat, read-only, while its report is open. Each look is audited.
+exports.getReportedJob = onCall(async (request) => {
+  await requireStaff(request);
+  const reportId = cleanId(request.data?.reportId, "report");
+  const db = getFirestore();
+  const reportSnapshot = await db.collection("reports").doc(reportId).get();
+  if (!reportSnapshot.exists) throw new HttpsError("not-found", "This report could not be found.");
+  const report = reportSnapshot.data();
+  const jobSnapshot = await db.collection("jobs").doc(report.jobId).get();
+  if (!jobSnapshot.exists) return { success: true, job: null };
+  const j = jobSnapshot.data();
+  return {
+    success: true,
+    job: {
+      id: jobSnapshot.id, title: j.title || "", description: j.description || "", template: j.template || "",
+      location: j.location || "", pay: j.pay || "", skills: Array.isArray(j.skills) ? j.skills : [],
+      posterId: j.posterId || null, posterName: j.posterName || "", groupId: j.groupId || null,
+      onBehalf: j.onBehalf || null, attachment: j.attachment ? { name: j.attachment.name || "", url: j.attachment.url || "" } : null,
+      createdAt: Number(j.createdAt) || 0, closed: j.closed === true, removed: j.removed === true
+    }
+  };
+});
+
 exports.getReportedChat = onCall(async (request) => {
   const actor = await requireStaff(request);
   const reportId = cleanId(request.data?.reportId, "report");
@@ -3300,15 +3340,20 @@ exports.getStaffOverview = onCall(async (request) => {
   };
 });
 
-// Newest first, 50 at a time; pass "before" (the last entry's time) for the next 50.
+// Newest first, 50 at a time. Include the document ID to break ties between timestamps.
 exports.getAuditLog = onCall(async (request) => {
   await requireStaff(request);
-  const before = Number(request.data?.before);
-  let query = getFirestore().collection("auditLog").orderBy("at", "desc");
-  if (Number.isFinite(before) && before > 0) query = query.startAfter(before);
+  const before = request.data?.before;
+  let query = getFirestore().collection("auditLog").orderBy("at", "desc").orderBy(FieldPath.documentId(), "desc");
+  if (before && Number.isFinite(before.at) && typeof before.id === "string" && before.id) {
+    query = query.startAfter(before.at, before.id);
+  } else if (Number.isFinite(Number(before)) && Number(before) > 0) {
+    query = query.startAfter(Number(before));
+  }
   const snapshot = await query.limit(51).get();
   const entries = snapshot.docs.slice(0, 50).map(doc => publicAuditEntry(doc.id, doc.data()));
-  return { success: true, entries, nextBefore: snapshot.docs.length > 50 ? entries[entries.length - 1].at : null };
+  const last = entries[entries.length - 1];
+  return { success: true, entries, nextBefore: snapshot.docs.length > 50 ? { at: last.at, id: last.id } : null };
 });
 
 exports.adminDeleteAccount = onCall(async (request) => {

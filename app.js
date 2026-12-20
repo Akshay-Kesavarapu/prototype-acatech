@@ -52,13 +52,41 @@ function clearListCache() {
 
 const isFresh = (at, ms) => at && Date.now() - at < ms;
 
+let jobsPageError = '';
+let jobsRefreshing = false;
+// The newest 20 jobs; older pages already loaded with "Load next 20" are kept.
+// Returns true when the list changed.
 async function ensureJobsPage({ force = false } = {}) {
-  if (!force && listCache.jobsPage && isFresh(listCache.jobsPage.at, LIST_CACHE_MS.jobs)) return;
+  const old = listCache.jobsPage;
+  if (!force && old && isFresh(old.at, LIST_CACHE_MS.jobs)) return false;
   const res = await API.getJobsPage();
-  if (!res.ok) return;
+  if (!res.ok) { jobsPageError = res.error || 'Could not load jobs.'; return !old; }
+  jobsPageError = '';
+  const previousJobs = JSON.stringify((STATE.jobs || []).filter(j => res.jobs.some(n => n.id === j.id)));
   rememberJobs(res.jobs);
-  listCache.jobsPage = { ids: res.jobs.map(j => j.id), nextCursor: res.nextCursor, at: Date.now() };
+  const updatedJobs = JSON.stringify((STATE.jobs || []).filter(j => res.jobs.some(n => n.id === j.id)));
+  const ids = res.jobs.map(j => j.id);
+  // Older pages are kept only below the newest page (a job closed or removed in the newest
+  // part is dropped because the server no longer sends it).
+  const oldest = res.jobs.length ? Math.min(...res.jobs.map(j => Number(j.createdAt) || 0)) : Infinity;
+  const byId = new Map((STATE.jobs || []).map(j => [j.id, j]));
+  const keepOlder = old && res.nextCursor ? old.ids.filter(id => !ids.includes(id) && (Number(byId.get(id)?.createdAt) || 0) < oldest) : [];
+  const before = old ? old.ids.join(',') : '';
+  listCache.jobsPage = { ids: [...ids, ...keepOlder], nextCursor: keepOlder.length ? old.nextCursor : res.nextCursor, at: Date.now() };
   saveListCache();
+  return listCache.jobsPage.ids.join(',') !== before || !old || previousJobs !== updatedJobs;
+}
+
+// My sent and received applications, refreshed when older than a minute.
+let applicationsAt = 0;
+async function ensureApplications({ force = false } = {}) {
+  if (!force && isFresh(applicationsAt, LIST_CACHE_MS.jobs)) return false;
+  const applications = await API.getApplications();
+  if (!Array.isArray(applications)) return false;
+  const before = JSON.stringify(STATE.applications || []);
+  STATE.applications = applications;
+  applicationsAt = Date.now();
+  return JSON.stringify(applications) !== before;
 }
 
 // "Load next 20" on the Jobs page.
@@ -75,46 +103,70 @@ async function loadMoreJobs() {
   saveListCache();
 }
 
+let groupsRefreshing = false;
 async function ensureGroups({ force = false } = {}) {
   if (!force && isFresh(listCache.groupsAt, LIST_CACHE_MS.groups) && (STATE.groups || []).length) return;
   const groups = await API.getGroups();
-  if (!Array.isArray(groups)) return;
+  if (!Array.isArray(groups)) return false;
+  const changed = JSON.stringify(STATE.groups || []) !== JSON.stringify(groups);
   STATE.groups = groups;
   listCache.groupsAt = Date.now();
   saveListCache();
+  return changed;
 }
 
 async function ensureMyJobs({ force = false } = {}) {
   if (!force && isFresh(listCache.myJobsAt, LIST_CACHE_MS.jobs)) return;
   const jobs = await API.getMyJobs();
-  if (!Array.isArray(jobs)) return;
+  if (!Array.isArray(jobs)) return null;
+  const before = JSON.stringify((STATE.jobs || []).filter(j => jobs.some(n => n.id === j.id)));
   rememberJobs(jobs);
+  const after = JSON.stringify((STATE.jobs || []).filter(j => jobs.some(n => n.id === j.id)));
   listCache.myJobsAt = Date.now();
   saveListCache();
+  return before !== after;
 }
+
+// What the feed shows, to tell whether a refresh changed anything.
+function groupFeedSignature(gid) {
+  const feed = listCache.groupFeeds[gid];
+  if (!feed) return '';
+  const byId = new Map((STATE.jobs || []).map(j => [j.id, j]));
+  return feed.ids.map(id => `${id}:${byId.get(id)?.updatedAt || 0}:${byId.get(id)?.removed ? 1 : 0}`).join(',');
+}
+const groupFeedErrors = {};
 
 async function ensureGroupFeed(gid, { force = false } = {}) {
   const feed = listCache.groupFeeds[gid];
   if (!force && feed && isFresh(feed.at, LIST_CACHE_MS.jobs)) return false;
+  const before = groupFeedSignature(gid);
   const res = await API.getGroupJobs(gid);
   if (!res.ok) {
     if (res.joinRequired) {
       const group = (STATE.groups || []).find(g => g.id === gid);
       if (group && group.joined !== false) { group.joined = false; saveListCache(); return true; }
+      return false;
     }
+    // Shown in the group with a "Try again" button (only when nothing is loaded yet).
+    if (!feed) { groupFeedErrors[gid] = res.error || 'Could not load posts.'; return true; }
     return false;
   }
+  delete groupFeedErrors[gid];
   rememberJobs(res.jobs);
   const ids = res.jobs.map(j => j.id);
   // Keep older posts already loaded by scrolling up; refresh only the newest part.
-  const keepOlder = feed && feed.ids ? feed.ids.filter(id => !ids.includes(id)) : [];
+  // Only posts older than the newest part are kept (a removed newer post must disappear).
+  const oldestNew = res.jobs.length ? Math.min(...res.jobs.map(j => Number(j.createdAt) || 0)) : Infinity;
+  const knownJobs = new Map((STATE.jobs || []).map(j => [j.id, j]));
+  const keepOlder = feed && feed.ids && res.nextCursor
+    ? feed.ids.filter(id => !ids.includes(id) && (Number(knownJobs.get(id)?.createdAt) || 0) < oldestNew) : [];
   listCache.groupFeeds[gid] = {
     ids: [...ids, ...keepOlder],
     nextCursor: keepOlder.length ? feed.nextCursor : res.nextCursor,
     at: Date.now()
   };
   saveListCache();
-  return true;
+  return groupFeedSignature(gid) !== before;
 }
 
 // Scrolling up in a group: 20 older posts.
@@ -167,7 +219,10 @@ function waitText(ms) {
 // The Repost button above the group's send button: pick one of your own jobs in this group.
 async function openRepostPicker(gid) {
   const user = me();
-  await ensureMyJobs();
+  if ((await ensureMyJobs({ force: true })) === null) {
+    toast('Could not load your jobs. Check your connection and try again.', 'error');
+    return;
+  }
   const mine = (STATE.jobs || [])
     .filter(j => j.posterId === user.id && j.groupId === gid && !j.removed)
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -321,7 +376,7 @@ async function runSyncStateFromApi() {
 
   // Applications I sent and applications to my jobs (server is the only source).
   const applications = await API.getApplications();
-  if (Array.isArray(applications)) STATE.applications = applications;
+  if (Array.isArray(applications)) { STATE.applications = applications; applicationsAt = Date.now(); }
 }
 
 
@@ -457,6 +512,22 @@ function resetToSeed() {
   STATE = JSON.parse(JSON.stringify(SEED));
 }
 
+// After sign-out: forget the previous person's data and screens, so the next account that
+// signs in on this tab starts clean.
+function resetSessionState() {
+  resetToSeed();
+  currentView = 'groups'; staffSubTab = 'overview'; superAdminInApp = false;
+  selectedGroupId = null; selectedJobId = null; selectedPostingId = null; selectedAppId = null;
+  chatContext = null; selectedTrainingId = null; staffSelectedGroupId = null; staffSelectedJobId = null;
+  jobSearch = ''; jobFilter = 'all'; staffJobSearch = ''; trainingsSearch = ''; jobsSegment = 'browse';
+  notifState.items = []; notifState.unread = 0; slideoverOpen = false;
+  Object.keys(composerDrafts).forEach(key => delete composerDrafts[key]);
+  Object.keys(chatDrafts).forEach(key => delete chatDrafts[key]);
+  composerAttachment = null; composerRequestId = null;
+  learningLoadedAt = 0; learningLoadError = ''; trainingLinkRefreshAt.clear();
+  applicationsAt = 0; jobsPageError = '';
+}
+
 function saveState() {
   // Code saving registered users, passwords or sessions in localStorage deleted
 }
@@ -548,6 +619,11 @@ window.addEventListener('resize', () => {
 let superAdminInApp = false;
 
 // spotsTotal 0 means unlimited spots (owner decision); the server uses the same rule.
+// An application to my job that is still waiting and that I have not opened yet.
+function isNewApplication(a, user = me()) {
+  return a.posterId === user?.id && a.seenByPoster === false && a.status === 'Under review';
+}
+
 function isJobFull(job) {
   const total = Number(job.spotsTotal) || 0;
   return total > 0 && (Number(job.spotsFilled) || 0) >= total;
@@ -607,6 +683,17 @@ function toggleTheme() {
   } catch(e) {}
   const btn = document.getElementById('topbar-theme-toggle');
   if (btn) btn.innerHTML = currentTheme === 'dark' ? ICONS.sun : ICONS.moon;
+  ['profile-sa-theme-btn', 'profile-theme-toggle-btn', 'sa-theme-toggle'].forEach(id => {
+    const control = document.getElementById(id);
+    if (!control) return;
+    const icon = currentTheme === 'dark' ? ICONS.sun : ICONS.moon;
+    if (id === 'sa-theme-toggle') {
+      const label = control.querySelector('.me-nav-item-left');
+      if (label) label.innerHTML = `${icon}<span>Toggle Theme (${currentTheme})</span>`;
+    } else {
+      control.innerHTML = `${icon}<span>Switch Theme (${currentTheme === 'dark' ? 'Light mode' : 'Dark mode'})</span>`;
+    }
+  });
 }
 
 // ── ID & Time Helpers ─────────────────────────────────────────────────────────
@@ -653,6 +740,29 @@ function daysRemaining(ts) {
 function fmtFileSize(bytes) {
   if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' kb';
   return (bytes / (1024 * 1024)).toFixed(1) + ' mb';
+}
+
+// Redraws a screen without losing the text box the person is typing in (search boxes):
+// the box with the same id gets the focus and the cursor back.
+function redrawKeepingFocus(redraw) {
+  const el = document.activeElement;
+  const id = el && el.id;
+  const start = el && typeof el.selectionStart === 'number' ? el.selectionStart : null;
+  const end = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : null;
+  redraw();
+  if (!id) return;
+  const again = document.getElementById(id);
+  if (!again || again === el) return;
+  again.focus();
+  if (start !== null) { try { again.setSelectionRange(start, end); } catch { /* not a text box */ } }
+}
+
+// True when every word typed appears somewhere in the given texts (case ignored).
+function matchesSearch(query, texts) {
+  const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = texts.filter(Boolean).join(' \n ').toLowerCase();
+  return words.every(w => hay.includes(w));
 }
 
 function escHtml(str) {
@@ -754,12 +864,21 @@ function showModal(opts = {}) {
   overlay.querySelectorAll('button[data-action]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const act = safeActions.find(a => a.id === btn.dataset.action);
+      if (overlay.dataset.busy === '1') return;          // a save is already running
       if (act && act.fn) {
+        // While the action runs, every button in this window is off, so it cannot be sent twice.
+        const buttons = [...overlay.querySelectorAll('button[data-action]')];
+        const wasDisabled = buttons.map(b => b.disabled);
+        overlay.dataset.busy = '1';
+        buttons.forEach(b => { b.disabled = true; });
+        const release = () => { overlay.dataset.busy = ''; buttons.forEach((b, i) => { b.disabled = wasDisabled[i]; }); };
         try {
           const res = await act.fn();
-          if (res === false) return; // Validation failed, keep modal open
+          if (res === false) { release(); return; } // Validation failed, keep modal open
         } catch (err) {
           console.error('Modal action error:', err);
+          toast('Something went wrong. Please try again.', 'error');
+          release();
           return;
         }
       }
@@ -793,14 +912,26 @@ function updateCoinDisplay(animateSpend = false) {
 }
 
 // ── Wallet Sheet Modal ────────────────────────────────────────────────────────
-function showWalletSheet() {
+// Reloads the balance and history from the server (after coins were granted, for example).
+async function refreshMyWallet() {
+  const user = me();
+  if (!user || isStaff(user)) return false;
+  const wallet = await API.getWallet(user.id);
+  if (!wallet || !wallet.ok) return false;
+  user.coins = wallet.coins;
+  STATE.ledger = wallet.ledger || [];
+  API.setCurrentUser(user);
+  updateCoinDisplay();
+  saveState();
+  return true;
+}
+
+const COINS_COMING_SOON = 'Buying coins is coming soon. Until then, coins come from the welcome bonus, referrals and HireTrainers staff.';
+
+async function showWalletSheet({ refresh = false } = {}) {
   const user = me();
   if (!user || isStaff(user)) return;
-
-  if (user.coins === 0) {
-    showOutOfCoinsModal();
-    return;
-  }
+  if (refresh) await refreshMyWallet();
 
   const userLedger = (STATE.ledger || [])
     .filter(l => l.userId === user.id)
@@ -813,7 +944,7 @@ function showWalletSheet() {
       <div class="ledger-row">
         <div>
           <div style="font-weight:600;font-size:13px">${escHtml(l.note)}</div>
-          <div class="text-xs text-muted">${new Date(l.at).toLocaleDateString()}</div>
+          <div class="text-xs text-muted">${formatISTDate(l.at)}</div>
         </div>
         <div class="ledger-amount ${l.amount > 0 ? 'credit' : 'debit'}">
           ${l.amount > 0 ? '+' : ''}${l.amount}
@@ -828,38 +959,30 @@ function showWalletSheet() {
           <div class="wallet-balance-lbl">Available balance</div>
           <div class="wallet-balance-val">${user.coins} coins</div>
         </div>
-        <button class="btn btn-primary" id="wallet-buy-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2.5vw, 14px);">Buy coins</button>
       </div>
+      <div class="text-xs text-muted" style="margin:-4px 0 12px">${COINS_COMING_SOON}</div>
       <div class="section-title">Recent transactions (last 5)</div>
       <div style="margin-bottom:12px">${ledgerHtml}</div>
       <div style="text-align:right">
-        <a href="#" id="wallet-full-ledger-link" style="font-size:12px;font-weight:600">View full ledger in Profile &rarr;</a>
+        <a href="#" id="wallet-full-ledger-link" style="font-size:12px;font-weight:600">See recent transactions on Me &rarr;</a>
       </div>`,
     actions: [
       { id: 'close', label: 'Close', cls: 'btn-ghost' }
     ]
   });
 
-  document.getElementById('wallet-buy-btn')?.addEventListener('click', () => {
-    document.querySelector('.modal-overlay')?.remove();
-    showBuyCoinsModal();
-  });
-
   document.getElementById('wallet-full-ledger-link')?.addEventListener('click', (e) => {
     e.preventDefault();
     document.querySelector('.modal-overlay')?.remove();
-    currentView = 'profile';
-    saveView();
-    render();
+    navigateTo('#/me');
   });
 }
 
 function showOutOfCoinsModal() {
   showModal({
     title: 'You are out of coins',
-    body: 'Posting a job requires 1 coin. Your current coin balance is 0. Buy a coin pack to continue.',
+    body: `Posting a job needs 1 coin and your balance is 0. ${COINS_COMING_SOON}`,
     actions: [
-      { id: 'buy', label: 'Buy coins', cls: 'btn-primary', fn: showBuyCoinsModal },
       { id: 'close', label: 'Close', cls: 'btn-ghost' }
     ]
   });
@@ -868,7 +991,7 @@ function showOutOfCoinsModal() {
 function showBuyCoinsModal() {
   showModal({
     title: 'Buy coins',
-    body: 'Coin packages are not configured yet.',
+    body: COINS_COMING_SOON,
     actions: [
       { id: 'close', label: 'Close', cls: 'btn-ghost' }
     ]
@@ -887,9 +1010,25 @@ function isEnrolled(trainingId, userId) {
 }
 
 function getTrainingPrivateLink(trainingId, userId) {
-  // STRICT RULE: Session link is read ONLY when user enrollment status is "paid"
-  if (!isEnrolled(trainingId, userId)) return null;
+  const trainer = (STATE.trainings || []).find(t => t.id === trainingId)?.trainerId === userId;
+  if (!isEnrolled(trainingId, userId) && !trainer) return null;
   return (STATE.privateLinks && STATE.privateLinks[trainingId]) || null;
+}
+
+const trainingLinkRefreshAt = new Map();
+async function refreshTrainingDetailLink(training, user, main) {
+  if (!user || (!isEnrolled(training.id, user.id) && training.trainerId !== user.id)) return;
+  const key = `${user.id}:${training.id}`;
+  if (Date.now() - (trainingLinkRefreshAt.get(key) || 0) < 60000) return;
+  trainingLinkRefreshAt.set(key, Date.now());
+  const result = await API.getTrainingLink(training.id);
+  if (me()?.id !== user.id) return;
+  if (!result.ok) return;
+  STATE.privateLinks = STATE.privateLinks || {};
+  const changed = STATE.privateLinks[training.id] !== result.link;
+  STATE.privateLinks[training.id] = result.link;
+  if (changed && main.isConnected && currentView === 'trainings' && selectedTrainingId === training.id &&
+      !document.querySelector('.modal-overlay')) renderTrainingDescriptionView(main, training.id);
 }
 
 function formatISTDate(timestamp) {
@@ -922,7 +1061,7 @@ function getNextUpcomingSession(training) {
   // Find first session ending in future
   const sorted = [...training.sessions].sort((a, b) => a.startAt - b.startAt);
   const next = sorted.find(s => (s.endAt || (s.startAt + 2 * 3600000)) > now);
-  return next || sorted[sorted.length - 1];
+  return next || null;
 }
 
 function isSessionLiveOrUpcoming15m(training) {
@@ -934,6 +1073,10 @@ function isSessionLiveOrUpcoming15m(training) {
     // Active if within 15 minutes before start to end of session
     return now >= (start - 15 * 60000) && now <= end;
   });
+}
+
+function sessionLength(session) {
+  return session && session.endAt > session.startAt ? session.endAt - session.startAt : 2 * 3600000;
 }
 
 function formatSessionCountdown(targetTimestamp, durationMs = 2 * 3600000) {
@@ -999,7 +1142,7 @@ function handleHashRoute() {
   }
 
   if (user && isSuperAdmin(user) && !superAdminInApp) {
-    const validViews = ['overview', 'groups', 'jobs', 'trainings', 'audit', 'users', 'roles', 'coins', 'me', 'profile', 'post_training'];
+    const validViews = ['overview', 'groups', 'jobs', 'trainings', 'reports', 'audit', 'users', 'roles', 'coins', 'me', 'profile', 'post_training'];
     if (route === 'staff' && param && validViews.includes(param)) {
       staffSubTab = param;
     } else if ((route === 'me' && param === 'profile') || route === 'profile') {
@@ -1078,9 +1221,12 @@ function handleHashRoute() {
   render();
 }
 
+// Changing the address fires "hashchange", which draws the screen; only an unchanged address
+// is drawn here. (Drawing in both places loaded every staff screen twice.)
 function navigateTo(hash) {
   if (window.location.hash !== hash) {
     window.location.hash = hash;
+    return;
   }
   handleHashRoute();
 }
@@ -1178,7 +1324,7 @@ function renderUserApp(app) {
   const unreadMsgCount = (STATE.applications || [])
     .filter(a => {
       const job = (STATE.jobs || []).find(j => j.id === a.jobId);
-      return job && job.posterId === user.id && !a.seenByPoster;
+      return job && job.posterId === user.id && isNewApplication(a, user);
     }).length;
 
   const userIsAdmin = isAdmin(user);
@@ -1270,7 +1416,6 @@ function renderUserApp(app) {
     <main class="main-content" id="main-content"></main>
   </div>
 
-  <div class="toast-container" id="toast-container"></div>
   <div id="notifications-slideover-mount"></div>`;
 
   // Attach Top Bar Events
@@ -1392,7 +1537,7 @@ function renderSuperAdminApp(app) {
       </button>
 
       <!-- Desktop-only extra staff sub-items -->
-      <button class="rail-btn ${staffSubTab === 'reports' ? 'active' : ''}" data-staff-view="reports" aria-label="Reports">
+      <button class="rail-btn rail-desktop-only ${staffSubTab === 'reports' ? 'active' : ''}" data-staff-view="reports" aria-label="Reports">
         <span style="font-size:16px;">🚩</span>
         <span class="rail-label">Reports</span>
       </button>
@@ -1426,7 +1571,7 @@ function renderSuperAdminApp(app) {
     <main class="main-content" id="main-content"></main>
   </div>
 
-  <div class="toast-container" id="toast-container"></div>`;
+`;
 
   // Attach Top Bar Events
   document.getElementById('topbar-theme-toggle')?.addEventListener('click', toggleTheme);
@@ -1580,12 +1725,16 @@ function drawNotificationList(mount) {
 
   body.querySelectorAll('.notif-item').forEach(el => {
     el.addEventListener('click', () => openNotification(el.dataset.nid));
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openNotification(el.dataset.nid); }
+    });
   });
 }
 
 async function toggleNotificationsSlideover() {
   const mount = document.getElementById('notifications-slideover-mount');
   if (!mount) { slideoverOpen = false; return; }
+  if (slideoverOpen && !mount.querySelector('.slideover')) slideoverOpen = false;
 
   // Closing plays the panel's closing animation, then removes it.
   if (slideoverOpen) {
@@ -1634,9 +1783,10 @@ async function toggleNotificationsSlideover() {
   document.getElementById('notif-back-btn')?.addEventListener('click', () => toggleNotificationsSlideover());
   document.addEventListener('keydown', closeNotificationsOnEscape);
   document.getElementById('notif-mark-all')?.addEventListener('click', async (e) => {
-    e.currentTarget.disabled = true;
+    const btn = e.currentTarget;
+    btn.disabled = true;
     const res = await API.markNotificationsRead('all');
-    if (!res.ok) { toast(res.error, 'error'); e.currentTarget.disabled = false; return; }
+    if (!res.ok) { toast(res.error, 'error'); btn.disabled = false; return; }
     notifState.items.forEach(n => { n.read = true; });
     notifState.unread = 0;
     updateBellBadge();
@@ -1679,18 +1829,26 @@ async function openNotification(nid) {
     if (Array.isArray(applications)) STATE.applications = applications;
   }
 
-  const myJob = n.jobId && (STATE.jobs || []).some(j => j.id === n.jobId && j.posterId === user.id);
+  // Whether I applied to this job (otherwise a job notice is about my own post).
+  const iApplied = n.jobId && (STATE.applications || []).some(a => a.jobId === n.jobId && a.applicantId === user.id);
+  const myJob = n.jobId && !iApplied;
   if (n.type === 'coins_granted') {
-    if (!isStaff(user)) showWalletSheet();
+    if (!isStaff(user)) showWalletSheet({ refresh: true });
     return;
   }
+  if (n.type === 'training_rejected') {
+    showMyTrainingRequests();
+    return;
+  }
+  // The outcome is in the notice itself; the reporter may never have applied to that job.
+  if (n.type === 'report_resolved') return;
   if (n.type === 'chat_message' && n.jobId && n.applicantId) {
     chatContext = { jobId: n.jobId, applicationId: `${n.jobId}_${n.applicantId}` };
     currentView = 'chat';
   } else if (n.type === 'application' || n.type === 'application_withdrawn' || n.type === 'job_quiet_warning' || (n.type === 'job_removed' && myJob)) {
     currentView = 'postings';
     selectedPostingId = n.type === 'job_removed' ? null : n.jobId;
-  } else if (n.jobId) {
+  } else if (n.jobId && iApplied) {
     currentView = 'applications';
     selectedAppId = `${n.jobId}_${user.id}`;
   } else if (n.trainingId) {
@@ -1814,6 +1972,14 @@ async function joinGroupNow(gid) {
 }
 
 function renderGroupsView(main) {
+  // The list is refreshed when it is older than its cache time (new groups, latest posts).
+  if (!isFresh(listCache.groupsAt, LIST_CACHE_MS.groups) && !groupsRefreshing) {
+    groupsRefreshing = true;
+    ensureGroups({ force: true }).then(loaded => {
+      groupsRefreshing = false;
+      if (loaded && currentView === 'groups' && main.isConnected) redrawKeepingFocus(() => renderGroupsView(main));
+    });
+  }
   const groups = STATE.groups || [];
   const user = me();
   const staffView = isStaff(user);
@@ -1903,15 +2069,18 @@ function renderGroupsView(main) {
 // Redraws an open group without losing what the person was typing.
 // scrollMode: 'bottom' (newest post) or { prevHeight, prevTop } to stay in place after
 // older posts were added above.
+// Text typed in a group's message box, kept per group so no redraw can lose it.
+const composerDrafts = {};
+
+// scrollMode 'stay': a background refresh keeps the reader's place (or the bottom, if they
+// were at the bottom).
 function redrawGroupFeed(pane, gid, scrollMode = 'bottom') {
   if (!pane.isConnected || selectedGroupId !== gid) return;
-  const title = document.getElementById('composer-title')?.value || '';
-  const template = document.getElementById('composer-template')?.value || '';
-  renderNormalGroupFeed(pane, gid, scrollMode);
-  const t = document.getElementById('composer-title');
-  const m = document.getElementById('composer-template');
-  if (t) t.value = title;
-  if (m) { m.value = template; fitTextBox(m); }
+  if (scrollMode === 'stay') {
+    const el = document.getElementById('group-feed-container');
+    scrollMode = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80 ? 'bottom' : { top: el.scrollTop };
+  }
+  redrawKeepingFocus(() => renderNormalGroupFeed(pane, gid, scrollMode));
 }
 
 async function loadOlderInGroup(pane, gid) {
@@ -1964,8 +2133,8 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
   // Posts come from the server a page at a time: today's (at least 25), then 20 older ones
   // each time the person scrolls to the top. Refreshed after 1 minute.
   const feed = listCache.groupFeeds[gid];
-  if (!feed || !isFresh(feed.at, LIST_CACHE_MS.jobs)) {
-    ensureGroupFeed(gid).then(changed => { if (changed) redrawGroupFeed(pane, gid); });
+  if ((!feed || !isFresh(feed.at, LIST_CACHE_MS.jobs)) && !groupFeedErrors[gid]) {
+    ensureGroupFeed(gid).then(changed => { if (changed) redrawGroupFeed(pane, gid, feed ? 'stay' : 'bottom'); });
   }
   const byId = new Map((STATE.jobs || []).map(j => [j.id, j]));
   // WhatsApp order: oldest at the top, newest at the bottom.
@@ -1986,8 +2155,10 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     const isMine = (j.posterId === user.id);
     const spotsFilled = j.spotsFilled || 0;
     const spotsTotal = j.spotsTotal || 1;
-    const canApply = !isMine && !isStaff(user) && hasAvailableSlot(j) && !j.onBehalf;
+    const myApplication = (STATE.applications || []).find(a => a.jobId === j.id && a.applicantId === user.id);
+    const canApply = !isMine && !isStaff(user) && hasAvailableSlot(j) && !j.onBehalf && !myApplication;
     const appsCount = Number(j.applicantCount) || 0;
+    const closedText = j.closed ? 'Applications closed' : !hasAvailableSlot(j) ? 'Currently filled — may reopen' : '';
 
     let contentHtml = '';
     if (j.postType === 'template') {
@@ -2018,8 +2189,10 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
             <span class="text-xs text-muted">${spotsText(j)}</span>
           ` : canApply ? `
             <a href="#" class="bubble-footer-link apply-link" data-jid="${j.id}">${ICONS.paperclip} Attach resume to apply</a>
+          ` : myApplication ? `
+            <span class="text-xs text-muted">You applied</span>
           ` : `
-            <span class="text-xs text-muted">${j.closed ? 'Applications closed' : 'Currently filled — may reopen'}</span>
+            <span class="text-xs text-muted">${closedText}</span>
           `}
           <span class="bubble-footer-meta">${j.onBehalf ? '' : `${appsCount} applied · `}${timeAgoShort(at)}</span>
         </div>
@@ -2049,7 +2222,8 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       <div style="text-align:center;padding:8px 0 4px">
         <button class="btn btn-ghost btn-sm" id="group-load-older-btn">Load older posts</button>
       </div>` : ''}
-    ${!feed ? '<div class="text-sm text-muted" style="text-align:center;padding:40px 0">Loading posts…</div>'
+    ${!feed && groupFeedErrors[gid] ? `<div class="text-sm text-muted" style="text-align:center;padding:40px 0">${escHtml(groupFeedErrors[gid])}<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" id="group-feed-retry">Try again</button></div></div>`
+      : !feed ? '<div class="text-sm text-muted" style="text-align:center;padding:40px 0">Loading posts…</div>'
       : jobs.length === 0 ? '<div class="text-sm text-muted" style="text-align:center;padding:40px 0">No posts in this group yet. Post the first trainer role below!</div>' : bubbleRows}
   </div>
 
@@ -2060,7 +2234,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     <div class="composer-inner">
       <div class="composer-row">
         <div class="composer-title-wrap">
-          <input class="input" type="text" id="composer-title" placeholder="Job title (e.g. React Native Trainer)">
+          <input class="input" type="text" id="composer-title" maxlength="120" placeholder="Job title (e.g. React Native Trainer)" value="${escHtml(composerDrafts[gid]?.title || '')}">
           <span class="composer-required" aria-hidden="true" title="Required">*</span>
         </div>
         <button class="btn-round btn-round-ghost" id="composer-repost-btn" aria-label="Repost one of your jobs" title="Repost one of your jobs">${ICONS.repost}</button>
@@ -2069,7 +2243,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       <div class="composer-row">
         <button class="composer-attach-btn" id="composer-attach-btn" type="button" aria-label="Attach a file" title="Attach a file (PDF, image, XLSX, DOC; up to 5 MB)">${ICONS.paperclip}</button>
         <input type="file" id="composer-attach-input" accept="${JOB_ATTACH_ACCEPT}" hidden>
-        <textarea class="input auto-grow" id="composer-template" rows="1" placeholder="Type your job requirements"></textarea>
+        <textarea class="input auto-grow" id="composer-template" rows="1" maxlength="5000" placeholder="Type your job requirements">${escHtml(composerDrafts[gid]?.template || '')}</textarea>
         <button class="btn-round" id="composer-send-btn" aria-label="Send job posting">${ICONS.send}</button>
       </div>
       <div class="composer-footer">
@@ -2084,6 +2258,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     // Open at the newest post; after loading older posts, stay where the reader was.
     feedEl.scrollTop = scrollMode === 'bottom'
       ? feedEl.scrollHeight
+      : typeof scrollMode.top === 'number' ? scrollMode.top
       : feedEl.scrollHeight - scrollMode.prevHeight + scrollMode.prevTop;
 
     // Scrolling to the top loads older posts (the button does the same).
@@ -2094,6 +2269,21 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     });
   }
   document.getElementById('group-load-older-btn')?.addEventListener('click', () => loadOlderInGroup(pane, gid));
+  document.getElementById('group-feed-retry')?.addEventListener('click', () => {
+    delete groupFeedErrors[gid];
+    redrawGroupFeed(pane, gid);
+    ensureGroupFeed(gid, { force: true }).then(() => redrawGroupFeed(pane, gid));
+  });
+  ['composer-title', 'composer-template'].forEach(id => {
+    document.getElementById(id)?.addEventListener('input', () => {
+      composerDrafts[gid] = {
+        title: document.getElementById('composer-title')?.value || '',
+        template: document.getElementById('composer-template')?.value || ''
+      };
+    });
+  });
+  const draftBox = document.getElementById('composer-template');
+  if (draftBox && draftBox.value) fitTextBox(draftBox);
   document.getElementById('group-leave-btn')?.addEventListener('click', () => {
     showModal({
       title: 'Leave group',
@@ -2187,6 +2377,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       const posted = await createJobPost(finalData);
       if (posted) {
         composerRequestId = null; composerAttachment = null; drawComposerAttachment(gid);
+        delete composerDrafts[gid];
         ['composer-title', 'composer-template'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
       }
       if (sendBtn.isConnected) sendBtn.disabled = false;
@@ -2305,6 +2496,7 @@ function onBehalfContactHtml(job) {
 // message box or the form). onConfirm(finalJobData) posts and returns the job when it worked;
 // then every open box closes.
 function showPostPreview(jobData, onConfirm) {
+  if (document.getElementById('pv-ob-check')) return;   // a preview is already open
   const group = (STATE.groups || []).find(g => g.id === jobData.groupId);
   const staff = isStaff();
   const body = jobData.postType === 'template'
@@ -2486,15 +2678,15 @@ function openJobFormModal(defaultGroupId = null) {
         </div>
         <div>
           <label class="auth-label">Job title *</label>
-          <input class="input" id="fm-title" placeholder="e.g. Flutter Specialist Trainer">
+          <input class="input" id="fm-title" maxlength="120" placeholder="e.g. Flutter Specialist Trainer">
         </div>
         <div>
           <label class="auth-label">Location</label>
-          <input class="input" id="fm-location" placeholder="e.g. Remote or Mumbai">
+          <input class="input" id="fm-location" maxlength="150" placeholder="e.g. Remote or Mumbai">
         </div>
         <div>
           <label class="auth-label">Skills (comma-separated)</label>
-          <input class="input" id="fm-skills" placeholder="e.g. Flutter, Dart, Firebase">
+          <input class="input" id="fm-skills" maxlength="600" placeholder="e.g. Flutter, Dart, Firebase">
         </div>
         <div>
           <label class="auth-label">Total spots</label>
@@ -2502,7 +2694,7 @@ function openJobFormModal(defaultGroupId = null) {
         </div>
         <div>
           <label class="auth-label">Pay / Rate (optional)</label>
-          <input class="input" id="fm-pay" placeholder="e.g. ₹1,000/hour">
+          <input class="input" id="fm-pay" maxlength="150" placeholder="e.g. ₹1,000/hour">
         </div>
         <div>
           <label class="auth-label">Attachment (optional)</label>
@@ -2527,6 +2719,8 @@ function openJobFormModal(defaultGroupId = null) {
           const location = document.getElementById('fm-location')?.value.trim() || '';
           const skillsRaw = document.getElementById('fm-skills')?.value || '';
           const skills = skillsRaw.split(',').map(s => s.trim()).filter(Boolean);
+          if (skills.length > 30) { toast('Add at most 30 skills.', 'error'); return false; }
+          if (skills.some(sk => sk.length > 40)) { toast('Each skill can be at most 40 characters.', 'error'); return false; }
           const spotsRaw = (document.getElementById('fm-spots')?.value || '').trim();
           const spotsTotal = /^\d{1,2}$/.test(spotsRaw) ? parseInt(spotsRaw, 10) : NaN;
 
@@ -2718,6 +2912,7 @@ function applyToJob(jid, options = {}) {
             }
 
             job.lastActivity = Date.now();
+            if (existingIndex < 0) job.applicantCount = (Number(job.applicantCount) || 0) + 1;
 
             saveState();
 
@@ -2840,12 +3035,35 @@ function applyToJob(jid, options = {}) {
 // ═══════════════════════════════════════════════════════════════════════════════
 let jobFilter = 'all'; // all | technical | non-technical
 let jobSearch = '';
+// While searching, older pages are loaded too (up to this many jobs), so a search is not
+// limited to the 20 newest.
+const JOB_SEARCH_MAX = 200;
+let jobSearchLoading = false;
+
+async function loadJobsForSearch(main) {
+  if (jobSearchLoading) return;
+  jobSearchLoading = true;
+  try {
+    while (jobSearch.trim() && listCache.jobsPage?.nextCursor && listCache.jobsPage.ids.length < JOB_SEARCH_MAX) {
+      const before = listCache.jobsPage.ids.length;
+      await loadMoreJobs();
+      if (!listCache.jobsPage || listCache.jobsPage.ids.length === before) break;   // error or nothing new
+    }
+  } finally {
+    jobSearchLoading = false;
+  }
+  if (currentView === 'jobs' && document.getElementById('job-search-input')) redrawKeepingFocus(() => renderJobsView(main));
+}
 
 function renderJobsView(main) {
   // Only the pages loaded so far (20 per page). Search and filters apply to these.
   const page = listCache.jobsPage;
-  if (!page) {
-    ensureJobsPage().then(() => { if (currentView === 'jobs' && listCache.jobsPage) renderJobsView(main); });
+  if ((!page || !isFresh(page.at, LIST_CACHE_MS.jobs)) && !jobsRefreshing && !(jobsPageError && !page)) {
+    jobsRefreshing = true;
+    ensureJobsPage({ force: true }).then(changed => {
+      jobsRefreshing = false;
+      if (changed && currentView === 'jobs' && main.isConnected) redrawKeepingFocus(() => renderJobsView(main));
+    });
   }
   const pageIds = page ? page.ids : [];
   const byId = new Map((STATE.jobs || []).map(j => [j.id, j]));
@@ -2855,15 +3073,19 @@ function renderJobsView(main) {
     const group = (STATE.groups || []).find(g => g.id === j.groupId);
     if (jobFilter === 'technical' && group?.type !== 'technical') return false;
     if (jobFilter === 'non-technical' && group?.type !== 'non-technical') return false;
-    if (jobSearch) {
-      const q = jobSearch.toLowerCase();
-      const matchTitle = j.title.toLowerCase().includes(q);
-      const matchSkill = (j.skills || []).some(s => s.toLowerCase().includes(q));
-      const matchLoc   = (j.location || '').toLowerCase().includes(q);
-      if (!matchTitle && !matchSkill && !matchLoc) return false;
-    }
+    if (jobSearch.trim() && !matchesSearch(jobSearch, [
+      j.title, j.description, j.template, j.location, j.pay, posterNameOf(j), j.onBehalf?.name,
+      group?.name, ...(j.skills || [])
+    ])) return false;
     return true;
   }).sort((a, b) => b.createdAt - a.createdAt);
+  const searching = Boolean(jobSearch.trim());
+  if (searching && page && page.nextCursor && page.ids.length < JOB_SEARCH_MAX && !jobSearchLoading) {
+    loadJobsForSearch(main);
+  }
+  const searchNote = !searching || !page ? ''
+    : jobSearchLoading ? 'Searching older jobs too…'
+    : page.nextCursor ? `Searched the newest ${page.ids.length} jobs.` : '';
 
   // No auto-selection: show list first on mobile and empty placeholder on desktop
 
@@ -2900,9 +3122,11 @@ function renderJobsView(main) {
       </div>
     </div>
     <div class="list-pane-body">
-      ${!page ? '<div class="text-sm text-muted" style="padding:24px;text-align:center">Loading jobs…</div>'
-        : filtered.length === 0 ? '<div class="text-sm text-muted" style="padding:24px;text-align:center">No jobs found matching criteria.</div>' : listRows}
-      ${page && page.nextCursor ? `
+      ${searchNote ? `<div class="text-xs text-muted" style="padding:8px 16px">${searchNote}</div>` : ''}
+      ${!page && jobsPageError ? `<div class="text-sm text-muted" style="padding:24px;text-align:center">${escHtml(jobsPageError)}<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" id="jobs-retry-btn">Try again</button></div></div>`
+        : !page ? '<div class="text-sm text-muted" style="padding:24px;text-align:center">Loading jobs…</div>'
+        : filtered.length === 0 ? `<div class="text-sm text-muted" style="padding:24px;text-align:center">${searching ? 'No jobs match your search.' : 'No jobs found matching criteria.'}</div>` : listRows}
+      ${page && page.nextCursor && !(searching && jobSearchLoading) ? `
         <div style="padding:14px;text-align:center">
           <button class="btn btn-ghost btn-sm" id="jobs-load-more-btn">Load next 20 jobs</button>
         </div>` : ''}
@@ -2912,7 +3136,7 @@ function renderJobsView(main) {
 
   document.getElementById('job-search-input')?.addEventListener('input', (e) => {
     jobSearch = e.target.value;
-    renderJobsView(main);
+    redrawKeepingFocus(() => renderJobsView(main));
   });
 
   main.querySelectorAll('.chip[data-filter]').forEach(chip => {
@@ -2924,6 +3148,10 @@ function renderJobsView(main) {
 
   document.getElementById('jobs-post-btn')?.addEventListener('click', () => {
     openJobFormModal();
+  });
+  document.getElementById('jobs-retry-btn')?.addEventListener('click', () => {
+    jobsPageError = '';
+    renderJobsView(main);
   });
 
   document.getElementById('jobs-load-more-btn')?.addEventListener('click', async (e) => {
@@ -3024,7 +3252,7 @@ function renderJobDetail(pane, jid) {
       ` : isMine ? `
         <span class="badge badge-accent">Your posting</span>
       ` : existingApp ? `
-        <span class="badge badge-green">Applied (${existingApp.status})</span>
+        <span class="badge ${existingApp.status === 'Accepted' || existingApp.status === 'Under review' ? 'badge-green' : 'badge-neutral'}">Applied (${existingApp.status})</span>
         <button class="btn btn-ghost" id="job-report-btn" style="min-height:clamp(38px, 5.5vw, 44px); padding:clamp(6px, 1.5vw, 8px) clamp(14px, 3vw, 20px); font-size:clamp(12px, 2vw, 13px); color:var(--bad);">🚩 Report</button>
       ` : isStaff(user) ? `
         <span class="badge badge-neutral">Staff accounts do not apply</span>
@@ -3073,7 +3301,7 @@ function renderMyPostingsView(main) {
     const group = (STATE.groups || []).find(g => g.id === j.groupId);
     const isTech = group?.type === 'technical';
     const apps = (STATE.applications || []).filter(a => a.jobId === j.id);
-    const unreadCount = apps.filter(a => !a.seenByPoster).length;
+    const unreadCount = apps.filter(a => isNewApplication(a)).length;
     const isFilled = isJobFull(j);
 
     return `
@@ -3086,7 +3314,9 @@ function renderMyPostingsView(main) {
       <div class="list-row-right">
         ${unreadCount > 0
           ? `<span class="badge badge-accent">${unreadCount} new</span>`
-          : isFilled
+          : j.closed
+            ? `<span class="badge badge-neutral">Closed</span>`
+            : isFilled
             ? `<span class="badge badge-neutral">Filled</span>`
             : `<span class="badge badge-green">Open</span>`}
       </div>
@@ -3135,9 +3365,12 @@ function renderPostingDetail(pane, pid) {
   const isLowActivity = remainingDays <= WARN_DAYS;
   const isFull = isJobFull(job);
 
-  // Mark unseen as seen
-  apps.forEach(a => { a.seenByPoster = true; });
-  saveState();
+  // Opening the job marks its new applications as seen, here and on the server.
+  if (apps.some(a => isNewApplication(a))) {
+    apps.forEach(a => { a.seenByPoster = true; });
+    saveState();
+    API.markApplicationsSeen(pid);
+  }
 
   const applicantRows = apps.map(a => {
     // Name and resume name come with the application (the poster cannot read other
@@ -3149,7 +3382,7 @@ function renderPostingDetail(pane, pid) {
 
     return `
     <div class="applicant-row ${(isRejected || isWithdrawn) ? 'dimmed' : ''}">
-      <div class="avatar avatar-primary">${handle.slice(0, 2).toUpperCase()}</div>
+      <div class="avatar avatar-primary">${escHtml(handle.slice(0, 2).toUpperCase())}</div>
       <div class="applicant-info">
         <div class="applicant-handle">${escHtml(handle)}</div>
         ${a.resumeName && !isWithdrawn ? `
@@ -3291,7 +3524,7 @@ function renderPostingDetail(pane, pid) {
   document.getElementById('delete-job-btn')?.addEventListener('click', () => {
     showModal({
       title: 'Remove job',
-      body: 'Are you sure you want to remove this posting? All applicants will be notified.',
+      body: 'Are you sure you want to remove this posting? Applicants who are waiting or accepted will be told.',
       actions: [
         {
           id: 'remove',
@@ -3307,7 +3540,7 @@ function renderPostingDetail(pane, pid) {
             saveState();
             toast('Job removed. Its chats are now read-only and will be deleted in 5 days.', 'primary');
             selectedPostingId = null;
-            renderMyPostingsView(document.getElementById('main-content'));
+            render();
           }
         },
         { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
@@ -3427,7 +3660,8 @@ function renderApplicationDetail(pane, aid) {
       <button class="btn btn-primary btn-sm" id="open-app-chat-btn">
         ${ICONS.message} Message
       </button>
-      ${isRejected ? '<div class="text-xs text-muted" style="margin-top:6px">Note: This application was rejected; chat is read-only.</div>' : ''}
+      ${isRejected ? '<div class="text-xs text-muted" style="margin-top:6px">Note: This application was rejected; chat is read-only.</div>'
+        : app.status === 'Withdrawn' ? '<div class="text-xs text-muted" style="margin-top:6px">Note: You withdrew this application; chat is read-only.</div>' : ''}
     </div>
   </div>`;
 
@@ -3462,7 +3696,7 @@ function renderApplicationDetail(pane, aid) {
             finalizeHiddenFiles();
             saveState();
             toast(wasAccepted ? 'Application withdrawn. The poster was notified and a slot reopened.' : 'Application withdrawn. The poster was notified.', 'primary');
-            renderMyApplicationsView(document.getElementById('main-content'));
+            render();
           }
         },
         { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
@@ -3486,11 +3720,16 @@ function renderApplicationDetail(pane, aid) {
 // Live chat state for the one chat that is open. Messages come from the server only.
 let chatLive = { key: null, stop: null, poll: null, fallbackTimer: null, messages: [], chat: null, gotLive: false };
 
+// Text typed in each chat, kept so a redraw cannot lose it.
+const chatDrafts = {};
+let chatSending = false;
+
 function stopChatLive() {
   if (chatLive.stop) { try { chatLive.stop(); } catch (e) { /* already stopped */ } }
   if (chatLive.poll) clearInterval(chatLive.poll);
   if (chatLive.fallbackTimer) clearTimeout(chatLive.fallbackTimer);
-  chatLive = { key: null, stop: null, poll: null, fallbackTimer: null, messages: [], chat: null, gotLive: false };
+  if (chatLive.statePoll) clearInterval(chatLive.statePoll);
+  chatLive = { key: null, stop: null, poll: null, statePoll: null, fallbackTimer: null, messages: [], chat: null, gotLive: false };
 }
 
 // Same rule as the server (chatState in functions-groups/index.js), for showing the screen.
@@ -3564,6 +3803,8 @@ function startChatLive(key, jobId, applicantId, onChange) {
   };
 
   chatLive.fallbackTimer = setTimeout(() => { if (!chatLive.gotLive) startPolling(); }, 5000);
+  poll();
+  chatLive.statePoll = setInterval(() => { if (!chatLive.poll) poll(); }, 30000);
 
   API.watchJobMessages(jobId, applicantId,
     messages => {
@@ -3611,7 +3852,7 @@ function renderChatView(main) {
 
   // Block and mute state for the ⋮ menu (loaded once per sign-in).
   if (myPeopleList.uid !== user.id) loadMyPeopleList().then(() => {
-    if (currentView === 'chat' && document.getElementById('chat-menu')) renderChatView(main);
+    if (currentView === 'chat' && document.getElementById('chat-menu')) redrawKeepingFocus(() => renderChatView(main));
   });
 
   const key = `${jobId}_${app.applicantId}`;
@@ -3623,13 +3864,14 @@ function renderChatView(main) {
       const container = document.getElementById('chat-messages-container');
       if (!container || !container.isConnected) { stopChatLive(); return; }
       const shownOpen = Boolean(document.getElementById('chat-input'));
-      if (chatLive.chat && chatLive.chat.open === false && shownOpen) renderChatView(main);
+      const serverOpen = chatLive.chat ? chatLive.chat.open !== false : shownOpen;
+      if (serverOpen !== shownOpen) renderChatView(main);
       else drawChatMessages(user.id, emptyText);
     });
   }
 
   const local = localChatState(job, app);
-  const state = chatLive.chat && chatLive.chat.open === false ? chatLive.chat : local;
+  const state = chatLive.chat || local;
   const isReadOnly = !state.open;
   const chatNotice = readOnlyChatNotice(state.reason, (chatLive.chat && chatLive.chat.deleteAfter) || app.chatDeleteAfter);
   const emptyText = state.reason === 'deleted' ? 'No messages are retained for this chat.' : 'No messages yet. Send a message to start!';
@@ -3665,7 +3907,7 @@ function renderChatView(main) {
     ` : `
       <div class="chat-composer">
         <div class="chat-composer-row">
-          <textarea class="input auto-grow" id="chat-input" rows="1" maxlength="${POST_MAX_CHARS}" placeholder="Type a message…"></textarea>
+          <textarea class="input auto-grow" id="chat-input" rows="1" maxlength="${POST_MAX_CHARS}" placeholder="Type a message…">${escHtml(chatDrafts[`${jobId}_${app.applicantId}`] || '')}</textarea>
           <button class="btn-round" id="chat-send-btn" aria-label="Send message">${ICONS.send}</button>
         </div>
         <div class="chat-counter" id="chat-char-counter">0 / ${POST_MAX_CHARS}</div>
@@ -3683,7 +3925,9 @@ function renderChatView(main) {
     e.stopPropagation();
     if (menu) menu.hidden = !menu.hidden;
   });
-  document.addEventListener('click', () => { if (menu) menu.hidden = true; }, { once: true });
+  if (window.__chatMenuCloser) document.removeEventListener('click', window.__chatMenuCloser);
+  window.__chatMenuCloser = () => { if (menu && menu.isConnected) menu.hidden = true; };
+  document.addEventListener('click', window.__chatMenuCloser);
   const reopenChat = () => { chatLive.chat = null; stopChatLive(); renderChatView(main); };
   document.getElementById('chat-menu-mute')?.addEventListener('click', async () => {
     const muting = !isMutedPerson(otherUserId);
@@ -3726,7 +3970,9 @@ function renderChatView(main) {
 
   const chatInp = document.getElementById('chat-input');
   const counter = document.getElementById('chat-char-counter');
+  if (chatInp && chatInp.value) { fitTextBox(chatInp); }
   chatInp?.addEventListener('input', () => {
+    chatDrafts[`${jobId}_${app.applicantId}`] = chatInp.value;
     const len = chatInp.value.length;
     if (counter) {
       counter.textContent = `${len} / ${POST_MAX_CHARS}`;
@@ -3736,7 +3982,9 @@ function renderChatView(main) {
 
   const sendBtn = document.getElementById('chat-send-btn');
   const doSendMsg = async () => {
-    const txt = chatInp?.value.trim();
+    if (chatSending) return;
+    const submittedDraft = chatInp?.value || '';
+    const txt = submittedDraft.trim();
     if (!txt) return;
     if (txt.length > POST_MAX_CHARS) {
       toast(`Message exceeds maximum limit of ${POST_MAX_CHARS} characters`, 'error');
@@ -3744,7 +3992,9 @@ function renderChatView(main) {
     }
 
     if (sendBtn) sendBtn.disabled = true;
+    chatSending = true;
     const res = await API.sendJobMessage(jobId, app.applicantId, txt);
+    chatSending = false;
     if (sendBtn) sendBtn.disabled = false;
 
     if (!res.ok) {
@@ -3758,9 +4008,12 @@ function renderChatView(main) {
     }
 
     // Messages are free and do not count as job activity (owner decision).
-    chatInp.value = '';
+    if (chatInp.value === submittedDraft) {
+      chatInp.value = '';
+      delete chatDrafts[`${jobId}_${app.applicantId}`];
+    }
     fitTextBox(chatInp);
-    if (counter) counter.textContent = `0 / ${POST_MAX_CHARS}`;
+    if (counter) counter.textContent = `${chatInp.value.length} / ${POST_MAX_CHARS}`;
     mergeChatMessages([res.message]);
     drawChatMessages(user.id, emptyText);
     const box = document.getElementById('chat-messages-container');
@@ -4011,9 +4264,7 @@ function renderAdminStaffView(main) {
     btn.addEventListener('click', () => {
       const sub = btn.dataset.adminSub;
       if (['users', 'roles', 'coins'].includes(sub)) {
-        toast('Permission denied', 'error');
-        staffSubTab = sub;
-        renderAdminStaffSubContent();
+        toast('Only a super-admin can use this.', 'error');
         return;
       }
       staffSubTab = sub;
@@ -4068,7 +4319,7 @@ const AUDIT_ACTION_LABEL = {
   updateGroupInfo: 'Edited group info', approveTrainingRequest: 'Approved a training',
   rejectTrainingRequest: 'Rejected a training', createTraining: 'Published a training',
   setTrainingLink: 'Set a session link', resolveReport: 'Closed a report', viewReportedChat: 'Read a reported chat',
-  createStaffAccount: 'Created a staff account', setUserDisabled: 'Disabled / enabled an account'
+  createStaffAccount: 'Created a staff account', setUserDisabled: 'Disabled / enabled an account', disableUser: 'Disabled an account', enableUser: 'Re-enabled an account'
 };
 function auditDetailText(detail) {
   return Object.entries(detail || {})
@@ -4134,12 +4385,17 @@ function renderStaffGroupsView(mount) {
 
     // Screen unchanged; behind it, the group's posts now come from the server feed.
     const staffFeed = listCache.groupFeeds[group.id];
-    if (!staffFeed || !isFresh(staffFeed.at, LIST_CACHE_MS.jobs)) {
+    if ((!staffFeed || !isFresh(staffFeed.at, LIST_CACHE_MS.jobs)) && !groupFeedErrors[group.id]) {
       ensureGroupFeed(group.id).then(changed => {
         if (changed && mount.isConnected && staffSelectedGroupId === group.id) renderStaffGroupsView(mount);
       });
     }
-    const groupJobs = (STATE.jobs || []).filter(j => j.groupId === group.id && !j.removed);
+    // The posts the server sent for this group, newest first, plus older pages on request.
+    const feedIds = staffFeed ? staffFeed.ids : [];
+    const jobsById = new Map((STATE.jobs || []).map(j => [j.id, j]));
+    const groupJobs = feedIds.map(id => jobsById.get(id)).filter(j => j && !j.removed)
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const feedError = !staffFeed && groupFeedErrors[group.id];
 
     const postBubbles = groupJobs.map(j => {
       const posterHandle = posterNameOf(j);
@@ -4187,14 +4443,29 @@ function renderStaffGroupsView(mount) {
         </button>
         <span class="list-pane-title">${escHtml(group.name)}</span>
         <span class="chip">${escHtml(group.type)}</span>
-        <span class="text-xs text-muted">${groupJobs.length} postings · Read-only moderation view</span>
+        <span class="text-xs text-muted">${Number(group.postCount) || 0} posts · Read-only moderation view</span>
       </div>
     </div>
 
     <!-- Read-only feed (NO composer at bottom) -->
     <div class="group-feed" style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);padding:20px;max-width:700px">
-      ${groupJobs.length === 0 ? '<div class="text-sm text-muted" style="text-align:center;padding:30px 0">No postings in this group.</div>' : postBubbles}
+      ${feedError ? `<div class="text-sm text-muted" style="text-align:center;padding:30px 0">${escHtml(feedError)}<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" id="staff-group-retry">Try again</button></div></div>`
+        : !staffFeed ? '<div class="text-sm text-muted" style="text-align:center;padding:30px 0">Loading posts…</div>'
+        : groupJobs.length === 0 ? '<div class="text-sm text-muted" style="text-align:center;padding:30px 0">No postings in this group.</div>' : postBubbles}
+      ${staffFeed && staffFeed.nextCursor ? '<div style="text-align:center;padding:10px 0"><button class="btn btn-ghost btn-sm" id="staff-group-older-btn">Load older posts</button></div>' : ''}
     </div>`;
+
+    document.getElementById('staff-group-older-btn')?.addEventListener('click', async (e) => {
+      e.currentTarget.disabled = true;
+      e.currentTarget.textContent = 'Loading…';
+      await loadOlderGroupPosts(group.id);
+      if (mount.isConnected) renderStaffGroupsView(mount);
+    });
+    document.getElementById('staff-group-retry')?.addEventListener('click', () => {
+      delete groupFeedErrors[group.id];
+      renderStaffGroupsView(mount);
+      ensureGroupFeed(group.id, { force: true }).then(() => { if (mount.isConnected) renderStaffGroupsView(mount); });
+    });
 
     document.getElementById('staff-group-back-btn')?.addEventListener('click', () => {
       staffSelectedGroupId = null;
@@ -4225,7 +4496,7 @@ function renderStaffGroupsView(mount) {
       <thead><tr><th>Name</th><th>Type</th><th>Postings</th><th style="text-align:right"></th></tr></thead>
       <tbody>
         ${groups.map(g => {
-          const count = (STATE.jobs || []).filter(j => j.groupId === g.id && !j.removed).length;
+          const count = Number(g.postCount) || 0;
           return `
           <tr class="staff-group-row-item" data-gid="${g.id}" style="cursor:pointer">
             <td style="font-weight:700;color:var(--text)">${escHtml(g.name)}</td>
@@ -4321,8 +4592,37 @@ function renderStaffGroupsView(mount) {
 // "Remove job" with a required reason.
 let staffSelectedJobId = null;
 
+// Staff Jobs: the open jobs list (refreshed like the Jobs page), "Load next 20", and older
+// pages loaded while searching, so staff can find any job to moderate.
+let staffJobsLoading = false;
+async function staffLoadJobsForSearch(mount) {
+  if (staffJobsLoading) return;
+  staffJobsLoading = true;
+  try {
+    while (staffJobSearch.trim() && listCache.jobsPage?.nextCursor && listCache.jobsPage.ids.length < JOB_SEARCH_MAX) {
+      const before = listCache.jobsPage.ids.length;
+      await loadMoreJobs();
+      if (!listCache.jobsPage || listCache.jobsPage.ids.length === before) break;
+    }
+  } finally { staffJobsLoading = false; }
+  if (mount.isConnected) redrawKeepingFocus(() => renderStaffJobsView(mount));
+}
+
 function renderStaffJobsView(mount) {
-  const jobs = (STATE.jobs || []).filter(j => !j.removed).sort((a, b) => b.createdAt - a.createdAt);
+  const page = listCache.jobsPage;
+  if ((!page || !isFresh(page.at, LIST_CACHE_MS.jobs)) && !jobsRefreshing && !(jobsPageError && !page)) {
+    jobsRefreshing = true;
+    ensureJobsPage({ force: true }).then(changed => {
+      jobsRefreshing = false;
+      if (changed && mount.isConnected) redrawKeepingFocus(() => renderStaffJobsView(mount));
+    });
+  }
+  if (staffJobSearch.trim() && page && page.nextCursor && page.ids.length < JOB_SEARCH_MAX && !staffJobsLoading) {
+    staffLoadJobsForSearch(mount);
+  }
+  const jobsById = new Map((STATE.jobs || []).map(j => [j.id, j]));
+  const jobs = (page ? page.ids : []).map(id => jobsById.get(id)).filter(j => j && !j.removed && !j.closed)
+    .sort((a, b) => b.createdAt - a.createdAt);
 
   const filtered = jobs.filter(j => {
     const group = (STATE.groups || []).find(g => g.id === j.groupId);
@@ -4333,12 +4633,9 @@ function renderStaffJobsView(mount) {
     if (staffJobModeFilter === 'remote' && !isRemote) return false;
     if (staffJobModeFilter === 'offline' && isRemote) return false;
 
-    if (staffJobSearch) {
-      const q = staffJobSearch.toLowerCase();
-      const matchTitle = j.title.toLowerCase().includes(q);
-      const matchLoc   = (j.location || '').toLowerCase().includes(q);
-      if (!matchTitle && !matchLoc) return false;
-    }
+    if (staffJobSearch.trim() && !matchesSearch(staffJobSearch, [
+      j.title, j.template, j.location, j.pay, posterNameOf(j), j.onBehalf?.name, group?.name, ...(j.skills || [])
+    ])) return false;
     return true;
   });
 
@@ -4349,8 +4646,9 @@ function renderStaffJobsView(mount) {
   if (selectedJob) {
     const group = (STATE.groups || []).find(g => g.id === selectedJob.groupId);
     const poster = getUser(selectedJob.posterId);
-    const apps = (STATE.applications || []).filter(a => a.jobId === selectedJob.id);
-    const acceptedCount = apps.filter(a => a.status === 'Accepted').length;
+    // Counts are kept on the job by the server (staff never load other people's applications).
+    const appliedCount = Number(selectedJob.applicantCount) || 0;
+    const acceptedCount = Number(selectedJob.spotsFilled) || 0;
 
     detailHtml = `
     <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);padding:24px;flex:1">
@@ -4362,7 +4660,7 @@ function renderStaffJobsView(mount) {
       <div style="background:var(--surface2);border-radius:12px;padding:14px;margin-bottom:20px">
         <div class="section-title">Applicant stats (Private)</div>
         <div style="font-size:15px;font-weight:700;color:var(--text)">
-          ${apps.length} applied, ${acceptedCount} accepted
+          ${appliedCount} applied, ${acceptedCount} accepted${selectedJob.closed ? ' · closed' : ''}
         </div>
         <div class="text-xs text-muted" style="margin-top:4px">
           Staff cannot see applicant names, resumes or chats (strictly private between poster and applicant).
@@ -4401,7 +4699,7 @@ function renderStaffJobsView(mount) {
   <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px">
     <div class="search-wrap" style="flex:1;min-width:200px">
       ${ICONS.search}
-      <input class="input" type="text" id="staff-job-search" placeholder="Search by title or location…" value="${escHtml(staffJobSearch)}">
+      <input class="input" type="text" id="staff-job-search" placeholder="Search by title, skill, poster, group…" value="${escHtml(staffJobSearch)}">
     </div>
     <select class="input" id="staff-job-group-filter" style="width:auto">
       <option value="all" ${staffJobGroupFilter === 'all' ? 'selected' : ''}>All Groups</option>
@@ -4423,7 +4721,9 @@ function renderStaffJobsView(mount) {
           <tr><th>Title</th><th>Group</th><th>Mode</th><th>Posted</th></tr>
         </thead>
         <tbody>
-          ${filtered.length === 0 ? '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px">No jobs found</td></tr>' : ''}
+          ${!page && jobsPageError ? `<tr><td colspan="4" style="text-align:center;padding:20px">${escHtml(jobsPageError)} <button class="btn btn-ghost btn-sm" id="staff-jobs-retry">Try again</button></td></tr>`
+            : !page ? '<tr><td colspan="4" style="text-align:center;padding:20px">Loading jobs…</td></tr>'
+            : filtered.length === 0 ? '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px">No jobs found</td></tr>' : ''}
           ${filtered.map(j => `
           <tr class="staff-job-tr ${j.id === staffSelectedJobId ? 'selected' : ''}" data-jid="${j.id}" style="cursor:pointer">
             <td style="font-weight:600;color:var(--text)">${escHtml(j.title)}</td>
@@ -4433,6 +4733,8 @@ function renderStaffJobsView(mount) {
           </tr>`).join('')}
         </tbody>
       </table>
+      ${staffJobsLoading ? '<div class="text-xs text-muted" style="padding:10px;text-align:center">Searching older jobs too…</div>'
+        : page && page.nextCursor ? '<div style="padding:10px;text-align:center"><button class="btn btn-ghost btn-sm" id="staff-jobs-more-btn">Load next 20 jobs</button></div>' : ''}
     </div>
 
     <!-- Detail Pane showing ONLY counts "N applied, M accepted" -->
@@ -4446,7 +4748,7 @@ function renderStaffJobsView(mount) {
 
   document.getElementById('staff-job-search')?.addEventListener('input', (e) => {
     staffJobSearch = e.target.value;
-    renderStaffJobsView(mount);
+    redrawKeepingFocus(() => renderStaffJobsView(mount));
   });
 
   document.getElementById('staff-job-group-filter')?.addEventListener('change', (e) => {
@@ -4456,6 +4758,17 @@ function renderStaffJobsView(mount) {
 
   document.getElementById('staff-job-mode-filter')?.addEventListener('change', (e) => {
     staffJobModeFilter = e.target.value;
+    renderStaffJobsView(mount);
+  });
+
+  document.getElementById('staff-jobs-more-btn')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    e.currentTarget.textContent = 'Loading…';
+    await loadMoreJobs();
+    if (mount.isConnected) renderStaffJobsView(mount);
+  });
+  document.getElementById('staff-jobs-retry')?.addEventListener('click', () => {
+    jobsPageError = '';
     renderStaffJobsView(mount);
   });
 
@@ -4566,7 +4879,7 @@ async function renderStaffReportsView(mount) {
               ${r.details ? `<div style="font-size:12.5px; color:var(--text); background:var(--surface2); padding:8px 12px; border-radius:8px; white-space:pre-wrap;">${escHtml(r.details)}</div>` : ''}
               ${r.status !== 'open' ? `<div style="font-size:12px; color:var(--muted);">Staff note: ${escHtml(r.note || '—')}${r.resolvedAt ? ` · ${new Date(r.resolvedAt).toLocaleString('en-IN')}` : ''}</div>` : `
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                ${r.targetType === 'chat' ? `<button class="btn btn-sm btn-ghost report-view-chat" data-rid="${escHtml(r.id)}">Read the chat</button>` : `<button class="btn btn-sm btn-ghost report-view-job" data-jid="${escHtml(r.jobId)}">Open the job</button>`}
+                ${r.targetType === 'chat' ? `<button class="btn btn-sm btn-ghost report-view-chat" data-rid="${escHtml(r.id)}">Read the chat</button>` : `<button class="btn btn-sm btn-ghost report-view-job" data-rid="${escHtml(r.id)}">Open the job</button>`}
                 <button class="btn btn-sm btn-primary report-resolve" data-rid="${escHtml(r.id)}">Close report</button>
               </div>`}
             </div>`).join('')}
@@ -4575,9 +4888,27 @@ async function renderStaffReportsView(mount) {
 
     mount.querySelectorAll('[data-rf]').forEach(btn => btn.addEventListener('click', () => { currentFilter = btn.dataset.rf; draw(); }));
     mount.querySelectorAll('.report-view-chat').forEach(btn => btn.addEventListener('click', () => showReportedChat(btn.dataset.rid)));
-    mount.querySelectorAll('.report-view-job').forEach(btn => btn.addEventListener('click', () => {
-      selectedJobId = btn.dataset.jid;
-      navigateTo(`#/jobs/${btn.dataset.jid}`);
+    mount.querySelectorAll('.report-view-job').forEach(btn => btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      const res = await API.getReportedJob(btn.dataset.rid);
+      btn.disabled = false;
+      if (!res.ok) { toast(res.error, 'error'); return; }
+      const j = res.job;
+      if (!j) { toast('This job no longer exists.', 'info'); return; }
+      const group = (STATE.groups || []).find(g => g.id === j.groupId);
+      const text = j.template || j.description;
+      showModal({
+        title: `Reported job: ${escHtml(j.title)}`,
+        body: `
+          <div class="text-xs text-muted" style="margin-bottom:8px">${escHtml(group?.name || 'No group')} · Posted ${j.createdAt ? timeAgo(j.createdAt) : ''} by ${escHtml(j.posterName || 'unknown')}${j.removed ? ' · <strong>removed</strong>' : j.closed ? ' · closed' : ''}</div>
+          ${text ? `<div class="bubble-template-text" style="margin-bottom:10px">${readMoreHtml(text)}</div>` : ''}
+          ${j.skills.length ? `<div class="bubble-skills" style="margin-bottom:8px">${j.skills.map(sk => `<span class="chip skill">${escHtml(sk)}</span>`).join('')}</div>` : ''}
+          ${j.location ? `<div class="text-sm">Location: ${escHtml(j.location)}</div>` : ''}
+          ${j.pay ? `<div class="text-sm">Pay: ${escHtml(j.pay)}</div>` : ''}
+          ${j.onBehalf ? `<div class="text-sm">Posted on behalf of ${escHtml(j.onBehalf.name || 'someone')}${j.onBehalf.phone ? ' · ' + escHtml(j.onBehalf.phone) : ''}</div>` : ''}
+          ${j.attachment && j.attachment.url ? `<div class="text-sm" style="margin-top:6px"><a href="${escHtml(j.attachment.url)}" target="_blank" rel="noopener">Open attachment: ${escHtml(j.attachment.name)}</a></div>` : ''}`,
+        actions: [{ id: 'close', label: 'Close', cls: 'btn-ghost' }]
+      });
     }));
     mount.querySelectorAll('.report-resolve').forEach(btn => btn.addEventListener('click', () => {
       const report = reports.find(r => r.id === btn.dataset.rid);
@@ -4639,6 +4970,10 @@ async function renderStaffReportsView(mount) {
             const result = await API.resolveReport(report.id, choices);
             if (!result.ok) { toast(result.error, 'error'); return false; }
             Object.assign(report, result.report);
+            if (!isChat && action === 'remove') {
+              const removedJob = (STATE.jobs || []).find(j => j.id === report.jobId);
+              if (removedJob) { removedJob.removed = true; saveListCache(); }
+            }
             toast('Report closed', 'success');
             draw();
           }
@@ -4664,11 +4999,25 @@ async function renderStaffAuditView(mount) {
     ${nextBefore ? '<div style="text-align:center;padding:14px"><button class="btn btn-ghost btn-sm" id="audit-more-btn">Load older entries</button></div>' : ''}`;
     document.getElementById('audit-more-btn')?.addEventListener('click', load);
   };
+  let loading = false;
   async function load() {
+    if (loading) return;
+    loading = true;
+    const btn = document.getElementById('audit-more-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Loading…'; }
     const res = await API.getAuditLog(nextBefore);
+    loading = false;
     if (!mount.isConnected) return;
-    if (!res.ok) { toast(res.error, 'error'); return; }
-    entries.push(...res.entries);
+    if (!res.ok) {
+      toast(res.error, 'error');
+      if (!entries.length) {
+        mount.innerHTML = `<div class="list-pane-title" style="margin-bottom:14px">Audit Log</div><div class="text-sm text-muted">${escHtml(res.error)} <button class="btn btn-ghost btn-sm" id="audit-retry-btn">Try again</button></div>`;
+        document.getElementById('audit-retry-btn')?.addEventListener('click', load);
+      } else draw();
+      return;
+    }
+    const known = new Set(entries.map(e => e.id));
+    entries.push(...res.entries.filter(e => !known.has(e.id)));
     nextBefore = res.nextBefore;
     draw();
   }
@@ -5161,7 +5510,7 @@ function renderProfileView(main) {
         <div class="profile-card">
           <div class="profile-avatar-row">
             <div class="profile-avatar-large">
-              ${user.photo ? `<img src="${user.photo}" alt="Avatar">` : initials}
+              ${user.photo ? `<img src="${escHtml(user.photo)}" alt="Avatar">` : initials}
             </div>
             <div>
               <div style="font-size:18px; font-weight:800; color:var(--text);">${escHtml(user.displayName)}</div>
@@ -5255,7 +5604,7 @@ function renderProfileView(main) {
           <div class="profile-card">
             <div class="profile-avatar-row">
               <div class="profile-avatar-large">
-                ${user.photo ? `<img src="${user.photo}" alt="Avatar">` : initials}
+                ${user.photo ? `<img src="${escHtml(user.photo)}" alt="Avatar">` : initials}
               </div>
               <div style="flex:1; min-width:0;">
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -5392,12 +5741,17 @@ function renderProfileView(main) {
         hasErr = true;
       }
 
-      if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      if ((!isStaff(user) || user.phone || cleanPhone) && !/^[6-9]\d{9}$/.test(cleanPhone)) {
         if (phoneErr) {
           phoneErr.textContent = 'Please enter a valid 10-digit Indian mobile number (starts with 6-9).';
           phoneErr.style.display = 'block';
         }
         hasErr = true;
+      }
+
+      if (cleanPhoto && !/^https:\/\//i.test(cleanPhoto)) {
+        toast('Use an HTTPS image URL for your profile photo.', 'error');
+        return;
       }
 
       if (hasErr) return;
@@ -5410,7 +5764,7 @@ function renderProfileView(main) {
 
       const res = await API.updateProfile(user.id, {
         displayName: cleanName,
-        phone: cleanPhone,
+        phone: cleanPhone || undefined,
         photo: cleanPhoto || null
       });
 
@@ -5452,7 +5806,7 @@ function renderProfileView(main) {
     });
 
     document.getElementById('profile-verify-kyc-btn')?.addEventListener('click', () => {
-      showKycEnrollSheet('t1');
+      showKycEnrollSheet();
     });
 
     document.getElementById('profile-buy-coins-btn')?.addEventListener('click', showBuyCoinsModal);
@@ -5516,7 +5870,7 @@ function renderKycView(main) {
   <div style="flex:1;padding:24px;max-width:500px;overflow-y:auto">
     <div class="list-pane-title" style="margin-bottom:12px">Identity Verification</div>
     <div class="auth-info" style="margin-bottom:20px">
-      Posting jobs and applying with a resume require identity verification. Complete this mock KYC step to continue your saved action.
+      Identity verification is optional for posting jobs and applying with a resume.
     </div>
 
     <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);padding:20px;display:flex;flex-direction:column;gap:14px">
@@ -5584,7 +5938,7 @@ function renderJobsContainerView(main) {
   const unreadMsgCount = (STATE.applications || [])
     .filter(a => {
       const job = (STATE.jobs || []).find(j => j.id === a.jobId);
-      return job && job.posterId === user.id && !a.seenByPoster;
+      return job && job.posterId === user.id && isNewApplication(a, user);
     }).length;
   const appliedCount = (STATE.applications || [])
     .filter(a => a.applicantId === user.id).length;
@@ -5609,6 +5963,11 @@ function renderJobsContainerView(main) {
   `;
 
   const mount = document.getElementById('jobs-segment-mount');
+  if (jobsSegment !== 'browse') {
+    Promise.all([ensureApplications(), jobsSegment === 'posted' ? ensureMyJobs() : false]).then(([a, j]) => {
+      if ((a || j) && currentView === 'jobs' && main.isConnected) redrawKeepingFocus(() => render());
+    });
+  }
   if (jobsSegment === 'browse') renderJobsView(mount);
   else if (jobsSegment === 'applied') renderMyApplicationsView(mount);
   else if (jobsSegment === 'posted') renderMyPostingsView(mount);
@@ -5864,8 +6223,8 @@ function showLearnerPreviewModal(training) {
         Viewing training as a regular learner (staff controls hidden)
       </div>
       <div style="font-size:16px; font-weight:800; color:var(--text); margin-bottom:4px;">${escHtml(training.title)}</div>
-      <div style="font-size:13px; font-weight:600; color:var(--primary); margin-bottom:4px;">${escHtml(training.trainer?.name || 'Instructor')} · ${escHtml(training.trainer?.role || 'Lead Trainer')}</div>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">${escHtml(training.trainer?.company || 'Industry Expert')} · ${escHtml(training.trainer?.years || '')} Yrs Exp</div>
+      <div style="font-size:13px; font-weight:600; color:var(--primary); margin-bottom:4px;">${escHtml(training.trainer?.name || 'Instructor')}${training.trainer?.role ? ` · ${escHtml(training.trainer.role)}` : ''}</div>
+      ${training.trainer?.company || training.trainer?.years ? `<div style="font-size:12px; color:var(--muted); margin-bottom:10px;">${[training.trainer?.company, training.trainer?.years ? `${training.trainer.years} years experience` : ''].filter(Boolean).map(escHtml).join(' · ')}</div>` : ''}
       <div style="font-size:12px; color:var(--text); line-height:1.5; margin-bottom:12px;">${escHtml(training.trainer?.bio || training.summary || '')}</div>
       <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:14px;">
         ${skills.map(s => `<span class="training-skill-chip">${escHtml(s)}</span>`).join('')}
@@ -5944,7 +6303,7 @@ function renderTrainingCardHTML(t, user) {
   const seatsLeft = isCapped ? Math.max(0, t.seats - (t.enrolledCount || 0)) : null;
   const isSoldOut = isCapped && seatsLeft <= 0;
   const nextSession = getNextUpcomingSession(t);
-  const dateStr = nextSession ? formatISTDate(nextSession.startAt) : 'Schedule TBA';
+  const dateStr = nextSession ? formatISTDate(nextSession.startAt) : (t.sessions?.length ? 'Course ended' : 'Schedule TBA');
 
   const initials = ((t.trainer?.name || 'HT').split(' ').map(n => n[0]).join('').slice(0, 2)).toUpperCase();
   const skills = t.trainer?.skills || [];
@@ -5983,10 +6342,10 @@ function renderTrainingCardHTML(t, user) {
       <div class="training-trainer-name">${escHtml(t.trainer?.name || 'Instructor')}</div>
 
       <!-- 3. Trainer Role -->
-      <div class="training-trainer-role">${escHtml(t.trainer?.role || 'Lead Trainer')}</div>
+      ${t.trainer?.role ? `<div class="training-trainer-role">${escHtml(t.trainer.role)}</div>` : ''}
 
       <!-- 4. Company and Experience -->
-      <div class="training-trainer-company">${escHtml(t.trainer?.company || 'Industry Expert')} · ${escHtml(t.trainer?.years || '')} Yrs Exp</div>
+      ${t.trainer?.company || t.trainer?.years ? `<div class="training-trainer-company">${[t.trainer?.company, t.trainer?.years ? `${t.trainer.years} years experience` : ''].filter(Boolean).map(escHtml).join(' · ')}</div>` : ''}
 
       <!-- 5. Bio (clamped 3 lines) -->
       <div class="training-card-bio">${escHtml(t.trainer?.bio || t.summary || '')}</div>
@@ -6053,12 +6412,14 @@ function renderTrainingDescriptionView(main, tid) {
   updateImmersiveMode();
 
   const enrolled = isEnrolled(training.id, user.id);
+  const isTrainer = training.trainerId === user.id;
+  refreshTrainingDetailLink(training, user, main);
   const isCapped = Boolean(training.seats);
   const seatsLeft = isCapped ? Math.max(0, training.seats - (training.enrolledCount || 0)) : null;
   const isSoldOut = isCapped && seatsLeft <= 0;
   const nextSession = getNextUpcomingSession(training);
   const initials = ((training.trainer?.name || 'HT').split(' ').map(n => n[0]).join('').slice(0, 2)).toUpperCase();
-  const nextDateStr = nextSession ? `${formatISTDate(nextSession.startAt)} at ${nextSession.startStr || formatISTTime(nextSession.startAt)} IST` : 'TBA';
+  const nextDateStr = nextSession ? `${formatISTDate(nextSession.startAt)} at ${nextSession.startStr || formatISTTime(nextSession.startAt)} IST` : (training.sessions?.length ? 'Course ended' : 'TBA');
   const priceDisplay = training.priceInr === 0 ? '<span class="training-price-free">Free</span>' : '₹' + training.priceInr.toLocaleString('en-IN');
   const userIsStaff = isAdmin(user) || isSuperAdmin(user);
   const isLiveOrUpcoming = isSessionLiveOrUpcoming15m(training);
@@ -6068,7 +6429,7 @@ function renderTrainingDescriptionView(main, tid) {
 
   // Sticky Bar HTML
   let stickyBarHTML = '';
-  if (!enrolled) {
+  if (!enrolled && !isTrainer) {
     if (!isStaff(user)) {
       stickyBarHTML = `
         <div class="training-sticky-bar">
@@ -6090,8 +6451,9 @@ function renderTrainingDescriptionView(main, tid) {
       stickyBarHTML = `
         <div class="training-sticky-bar">
           <div style="display:flex; align-items:center; gap:8px;">
-            <span class="chip-status-live">Live</span>
-            <span style="font-size:13px; font-weight:700; color:var(--text);">Session in progress</span>
+            ${(training.sessions || []).some(x => Date.now() >= x.startAt && Date.now() <= x.endAt)
+              ? '<span class="chip-status-live">Live</span><span style="font-size:13px; font-weight:700; color:var(--text);">Session in progress</span>'
+              : '<span class="chip-status-upcoming">Soon</span><span style="font-size:13px; font-weight:700; color:var(--text);">Session starts in a few minutes</span>'}
           </div>
           <a href="${escHtml(realLink)}" target="_blank" rel="noopener noreferrer" class="btn btn-green" style="text-decoration:none; display:inline-flex; align-items:center; gap:6px; padding:clamp(8px, 1.8vw, 10px) clamp(14px, 3.5vw, 20px); font-size:clamp(12px, 2vw, 13px); min-height:clamp(34px, 5vw, 40px);">
             ${ICONS.externalLink}
@@ -6202,7 +6564,18 @@ function renderTrainingDescriptionView(main, tid) {
       <div class="training-sec-block">
         <h2 class="training-sec-title">Session Schedule</h2>
         <div class="session-timeline">
-          ${(training.sessions || []).map((s, idx) => `
+          ${(training.sessions || []).length > 1 ? `
+            <div class="session-timeline-card">
+              <div class="session-card-header">
+                <span class="session-num-pill">${training.sessions.length} sessions</span>
+                <span class="session-title-text">Every day</span>
+              </div>
+              <div class="session-time-text">
+                ${ICONS.presentation}
+                <span>${formatISTDate(training.sessions[0].startAt)} to ${formatISTDate(training.sessions[training.sessions.length - 1].startAt)} · ${escHtml(training.startTime || '')} – ${escHtml(training.endTime || '')} IST</span>
+              </div>
+            </div>` : ''}
+          ${((training.sessions || []).length > 1 ? [] : (training.sessions || [])).map((s, idx) => `
             <div class="session-timeline-card">
               <div class="session-card-header">
                 <span class="session-num-pill">Session ${idx + 1}</span>
@@ -6242,7 +6615,7 @@ function renderTrainingDescriptionView(main, tid) {
           <div style="flex:1;">
             <div style="font-size:18px; font-weight:800; color:var(--text); margin-bottom:2px;">${escHtml(training.trainer?.name || '')}</div>
             ${training.trainer?.role ? `<div style="font-size:13px; font-weight:600; color:var(--primary); margin-bottom:4px;">${escHtml(training.trainer.role)}${training.trainer?.company ? ` at ${escHtml(training.trainer.company)}` : ''}</div>` : ''}
-            <div style="font-size:12px; color:var(--muted); margin-bottom:12px;">${escHtml(training.trainer?.years || '')} Years Professional Experience</div>
+            ${training.trainer?.years ? `<div style="font-size:12px; color:var(--muted); margin-bottom:12px;">${escHtml(training.trainer.years)} Years Professional Experience</div>` : ''}
             <p style="font-size:13px; color:var(--text); line-height:1.5; margin-bottom:12px;">${escHtml(training.trainer?.bio || '')}</p>
 
             <div style="display:flex; flex-wrap:wrap; gap:5px; margin-bottom:14px;">
@@ -6273,14 +6646,14 @@ function renderTrainingDescriptionView(main, tid) {
       </div>` : ''}
 
       <!-- h. SESSION LINK CARD (THE GATED PART) -->
-      ${!enrolled ? `
+      ${!enrolled && !isTrainer ? `
         <!-- LOCKED: Real link is NOT in DOM -->
         <div class="session-link-card locked" id="locked-session-card">
           <div class="locked-lock-icon">${ICONS.lock}</div>
           <div style="font-size:17px; font-weight:800; color:var(--text); margin-bottom:6px;">Live Session Link</div>
           <div class="blurred-link-placeholder">https://meet.google.com/••••-••••-••••</div>
           <div style="font-size:13px; color:var(--muted); margin-bottom:16px;">
-            Enroll to unlock your Google Meet session link and join all live seminar sessions.
+            Enroll to unlock your session link and join the live sessions.
           </div>
           ${!isStaff(user) ? `
             <button type="button" class="btn btn-green" id="locked-card-enroll-btn" style="display:inline-flex; align-items:center; gap:6px; padding:clamp(8px, 1.8vw, 10px) clamp(14px, 3.5vw, 22px); font-size:clamp(12px, 2.2vw, 14px); min-height:clamp(36px, 5.5vw, 42px);">
@@ -6288,8 +6661,13 @@ function renderTrainingDescriptionView(main, tid) {
               <span>Enroll to unlock your session link</span>
             </button>
           ` : `
-            <div style="font-size:12px; color:var(--muted);">Super-admin preview mode</div>
+            <div style="font-size:12px; color:var(--muted);">Staff preview</div>
           `}
+        </div>
+      ` : !realLink ? `
+        <div class="session-link-card">
+          <div style="font-weight:700;">${isTrainer ? 'You are the trainer' : 'You are enrolled'}</div>
+          <div class="text-sm text-muted">The session link has not been added yet. Check back later.</div>
         </div>
       ` : `
         <!-- UNLOCKED: Read only from privateLinks for paid enrollment -->
@@ -6302,7 +6680,7 @@ function renderTrainingDescriptionView(main, tid) {
             <span class="badge-enrolled">${ICONS.check} Unlocked</span>
           </div>
           <div style="font-size:13px; color:var(--muted); line-height:1.5; margin-bottom:12px;">
-            Here is your live Google Meet link. Please join on time for all scheduled sessions. Recordings are shared within 24 hours.
+            Here is your session link. Please join on time for all scheduled sessions.
           </div>
           <div class="unlocked-link-row">
             <div class="unlocked-link-box">${escHtml(realLink)}</div>
@@ -6342,7 +6720,7 @@ function renderTrainingDescriptionView(main, tid) {
               ${ICONS.chevronDown}
             </button>
             <div class="faq-answer" style="display:none;">
-              All sessions are recorded in full HD and made available to enrolled learners within 24 hours of the live stream ending.
+              Recording availability depends on the trainer. Contact the trainer for details.
             </div>
           </div>
 
@@ -6466,9 +6844,9 @@ function showKycEnrollSheet(trainingId) {
       <div style="width:48px; height:48px; border-radius:50%; background:rgba(22, 163, 74, 0.12); color:#16A34A; display:flex; align-items:center; justify-content:center; margin-bottom:14px;">
         ${ICONS.shield}
       </div>
-      <div style="font-size:18px; font-weight:800; color:var(--text); margin-bottom:6px;">Verify your identity to enroll</div>
+      <div style="font-size:18px; font-weight:800; color:var(--text); margin-bottom:6px;">${trainingId ? 'Verify your identity to enroll' : 'Verify your identity'}</div>
       <div style="font-size:13px; color:var(--muted); line-height:1.5; margin-bottom:20px;">
-        To maintain a trusted community of professional trainers and verified learners, we verify your identity before enrolling in live online seminars.
+        ${trainingId ? 'Verify your identity to continue enrollment.' : 'Identity verification is optional and adds a verified badge to your profile.'}
       </div>
       <div id="kyc-action-area">
         <button class="btn btn-green w-full" id="kyc-sheet-verify-btn" style="min-height:clamp(40px, 6vw, 46px); font-size:clamp(13px, 2.2vw, 14px);">
@@ -6504,6 +6882,11 @@ function showKycEnrollSheet(trainingId) {
     if (user) {
       if (window.API) {
         const kycRes = await API.verifyKyc(user.id, { docType: 'Aadhaar' });
+        if (!kycRes.ok) {
+          modal.remove();
+          toast(kycRes.error || 'Could not complete verification.', 'error');
+          return;
+        }
         if (kycRes.ok) {
           user.verified = true;
           user.kycVerified = true;
@@ -6520,7 +6903,7 @@ function showKycEnrollSheet(trainingId) {
         <div style="padding:16px 0; text-align:center; color:#16A34A;">
           <div style="font-size:28px; margin-bottom:6px;">✓</div>
           <div style="font-size:15px; font-weight:800;">Identity Verified!</div>
-          <div style="font-size:12px; color:var(--muted); margin-top:4px;">Proceeding to enrolment...</div>
+          <div style="font-size:12px; color:var(--muted); margin-top:4px;">${trainingId ? 'Proceeding to enrolment...' : 'Your profile has been updated.'}</div>
         </div>
       `;
     }
@@ -6528,6 +6911,7 @@ function showKycEnrollSheet(trainingId) {
     await fakeDelay(600);
     modal.remove();
     toast('KYC verified successfully!', 'success');
+    if (!trainingId) { render(); return; }
 
     // Continue straight to payment, remembering which training the user was on
     const training = (STATE.trainings || []).find(t => t.id === trainingId);
@@ -6618,9 +7002,12 @@ function showPaymentEnrollSheet(training) {
   document.getElementById('sim-pay-fail-btn')?.addEventListener('click', () => runPaymentSimulation('fail'));
 }
 
+let enrolmentInFlight = false;
 async function completeEnrolmentSuccess(training) {
   const user = me();
-  if (!user || !training) return;
+  if (!user || !training || enrolmentInFlight) return;
+  enrolmentInFlight = true;
+  try {
   const res = await API.enrollTraining(training.id);
   if (!res.ok) { toast(res.error || 'Could not join the training.', 'error'); return; }
   if (!STATE.enrollments) STATE.enrollments = {};
@@ -6632,6 +7019,9 @@ async function completeEnrolmentSuccess(training) {
   toast('You joined the training. It is in My Learning.', 'success');
   if (currentView === 'trainings' && selectedTrainingId === training.id) render();
   else navigateTo(`#/trainings/${training.id}`);
+  } finally {
+    enrolmentInFlight = false;
+  }
 }
 
 // The video ID of a YouTube link (youtube.com/watch?v=, youtu.be/, /embed/, /shorts/), else ''.
@@ -6649,11 +7039,26 @@ function youTubeId(url) {
 }
 
 // My Learning (server): which trainings I joined, and their session links.
-async function loadMyLearning() {
+let learningLoad = null;
+let learningLoadedAt = 0;
+let learningLoadError = '';
+function loadMyLearning() {
+  if (!learningLoad) {
+    learningLoad = fetchMyLearning().finally(() => { learningLoad = null; });
+  }
+  return learningLoad;
+}
+async function fetchMyLearning() {
   const user = me();
   if (!user || isStaff(user) || !window.API) return;
   const result = await API.getMyLearning();
-  if (!result || !Array.isArray(result.items)) return;
+  if (me()?.id !== user.id) return;
+  learningLoadedAt = Date.now();
+  if (!result || !Array.isArray(result.items)) {
+    learningLoadError = 'Could not load My Learning. Please try again.';
+    return false;
+  }
+  learningLoadError = '';
   const items = result.items;
   STATE.learningHistory = result.completed || [];
   STATE.enrollments = STATE.enrollments || {};
@@ -6667,6 +7072,7 @@ async function loadMyLearning() {
     const r = await API.getTrainingLink(t.id);
     if (r.ok) STATE.privateLinks[t.id] = r.link;
   }));
+  return true;
 }
 
 // ── Training requests (owner decisions) ───────────────────────────────────────
@@ -6717,7 +7123,7 @@ function showTrainingRequestForm() {
   showModal({
     title: 'Request to run a training',
     body: `
-      <div class="text-sm text-muted" style="margin-bottom:10px;">Staff review every request. Your name, email and mobile number are sent from your account${user?.phone ? '' : ' (add your mobile number in your profile first)'}.</div>
+      <div class="text-sm text-muted" style="margin-bottom:10px;">Staff review every request. Your account details are included with your request.</div>
       ${trainingFieldsHtml()}`,
     actions: [
       {
@@ -6759,8 +7165,16 @@ function trainingRequestSummaryHtml(r, { forStaff = false } = {}) {
     </div>`;
 }
 
+let requestPanelLoading = false;
+async function loadTrainingRequestPanel(fetch) {
+  if (requestPanelLoading || [...document.querySelectorAll('.modal-title')].some(el =>
+    el.textContent === 'My training requests' || el.textContent.startsWith('Training requests ('))) return null;
+  requestPanelLoading = true;
+  try { return await fetch(); } finally { requestPanelLoading = false; }
+}
 async function showMyTrainingRequests() {
-  const res = await API.getMyTrainingRequests();
+  const res = await loadTrainingRequestPanel(() => API.getMyTrainingRequests());
+  if (!res) return;
   if (!res.ok) { toast(res.error, 'error'); return; }
   showModal({
     title: 'My training requests',
@@ -6773,7 +7187,8 @@ async function showMyTrainingRequests() {
 
 // Staff: review requests. Approve publishes the training; reject needs a reason.
 async function showStaffTrainingRequests() {
-  const res = await API.getTrainingRequests();
+  const res = await loadTrainingRequestPanel(() => API.getTrainingRequests());
+  if (!res) return;
   if (!res.ok) { toast(res.error, 'error'); return; }
   const waiting = res.requests.filter(r => r.status === 'pending');
   const done = res.requests.filter(r => r.status !== 'pending').slice(0, 20);
@@ -6823,9 +7238,14 @@ async function showStaffTrainingRequests() {
 }
 
 // Staff: add or change a training's private session link.
-function showTrainingLinkEditor(tid) {
+async function showTrainingLinkEditor(tid) {
   const training = (STATE.trainings || []).find(t => t.id === tid);
   if (!training) return;
+  // Staff see the link that is saved now (it is not loaded with the trainings list).
+  const current = await API.getTrainingLink(tid);
+  if (!current.ok && !current.missing) { toast(current.error, 'error'); return; }
+  STATE.privateLinks = STATE.privateLinks || {};
+  STATE.privateLinks[tid] = current.ok ? current.link : '';
   showModal({
     title: `Session link: ${escHtml(training.title)}`,
     body: `<div class="text-sm text-muted" style="margin-bottom:8px;">Only people who joined, the trainer and staff can see it.</div>
@@ -6846,6 +7266,21 @@ function showTrainingLinkEditor(tid) {
 
 function renderMyLearningView(main) {
   const user = me();
+  if ((!learningLoadedAt || Date.now() - learningLoadedAt > 60000) && !learningLoad) {
+    loadMyLearning().then(() => {
+      if (main.isConnected && currentView === 'learning' && me()?.id === user.id) renderMyLearningView(main);
+    });
+  }
+  if (learningLoadError) {
+    main.innerHTML = `<div class="mylearning-container"><h1>My Learning</h1>
+      <p class="text-sm text-muted">${escHtml(learningLoadError)}</p>
+      <button class="btn btn-ghost" id="learning-retry">Try again</button></div>`;
+    document.getElementById('learning-retry')?.addEventListener('click', () => {
+      learningLoadedAt = 0;
+      renderMyLearningView(main);
+    });
+    return;
+  }
 
   // Paid trainings for current user
   const paidTrainings = (STATE.trainings || []).filter(t => isEnrolled(t.id, user.id));
@@ -6894,7 +7329,7 @@ function renderMyLearningView(main) {
         ${displayed.length === 0 && history.length === 0 ? `
           <div style="text-align:center; padding:60px 20px; background:var(--surface); border:1px solid var(--border); border-radius:16px;">
             <div style="font-size:36px; margin-bottom:12px;">📚</div>
-            <div style="font-size:16px; font-weight:700; color:var(--text); margin-bottom:6px;">You have not enrolled in anything yet</div>
+            <div style="font-size:16px; font-weight:700; color:var(--text); margin-bottom:6px;">${paidTrainings.length || (STATE.learningHistory || []).length ? `No ${learningFilter} courses` : 'You have not enrolled in anything yet'}</div>
             <div style="font-size:13px; color:var(--muted); max-width:320px; margin:0 auto 18px;">
               Explore live seminars by expert trainers and take your cloud & AI engineering skills to the next level.
             </div>
@@ -6967,7 +7402,7 @@ function renderMyLearningCardHTML(t, user) {
   }
 
   // Countdown & Progress
-  const countdownText = isLive ? 'Live now' : nextSession ? formatSessionCountdown(nextSession.startAt) : 'Course ended';
+  const countdownText = isLive ? 'Live now' : nextSession ? formatSessionCountdown(nextSession.startAt, sessionLength(nextSession)) : 'Course ended';
   const sessions = t.sessions || [];
   const completedCount = sessions.filter(s => (s.endAt || s.startAt + 2 * 3600000) < now).length;
   const totalCount = sessions.length;
@@ -6984,7 +7419,7 @@ function renderMyLearningCardHTML(t, user) {
   const copySvg16 = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="width:16px; height:16px; flex-shrink:0;"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
 
   return `
-    <div class="learning-card" data-id="${t.id}">
+    <div class="learning-card" data-id="${t.id}" data-join-open="${Boolean(isLiveOrUpcoming15m)}">
       <div class="learning-card-top">
         <div class="learning-thumb-wrap">
           ${hasPhoto ? `
@@ -7159,7 +7594,8 @@ async function loadMyPeopleList(force = false) {
   if (!user) return [];
   if (!force && myPeopleList.uid === user.id) return myPeopleList.people;
   const res = await API.getMyBlockList();
-  if (res.ok) myPeopleList = { uid: user.id, people: res.people };
+  // A failed load is remembered too (failed: true), so screens do not ask again in a loop.
+  myPeopleList = res.ok ? { uid: user.id, people: res.people } : { uid: user.id, people: myPeopleList.people || [], failed: true, error: res.error };
   return myPeopleList.people;
 }
 function personEntry(userId) {
@@ -7179,6 +7615,17 @@ function setPersonFlag(userId, flag, on, name) {
 // Me -> Blocked and muted people.
 async function showBlockListModal() {
   const people = await loadMyPeopleList(true);
+  if (myPeopleList.failed) {
+    showModal({
+      title: 'Blocked and muted people',
+      body: `<div class="text-sm text-muted">${escHtml(myPeopleList.error || 'Could not load the list.')}</div>`,
+      actions: [
+        { id: 'retry', label: 'Try again', cls: 'btn-primary', fn: () => { showBlockListModal(); } },
+        { id: 'close', label: 'Close', cls: 'btn-ghost' }
+      ]
+    });
+    return;
+  }
   const rows = people.map(p => `
     <div class="repost-pick-row">
       <div style="flex:1;min-width:0;">
@@ -7289,7 +7736,7 @@ function renderMeView(main) {
       <!-- User Hero Card -->
       <div class="me-user-hero">
         <div class="me-avatar-circle" id="me-hero-avatar-btn" style="cursor:pointer;" title="Edit Profile & Avatar">
-          ${user.photo ? `<img src="${user.photo}" alt="Avatar">` : `<span>${initials}</span>`}
+          ${user.photo ? `<img src="${escHtml(user.photo)}" alt="Avatar">` : `<span>${initials}</span>`}
         </div>
         <div style="flex:1;">
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -7415,7 +7862,7 @@ function renderMeView(main) {
   bindReferCardEvents(user);
 
   document.getElementById('me-kyc-start-btn')?.addEventListener('click', () => {
-    showKycEnrollSheet('t1');
+    showKycEnrollSheet();
   });
   document.getElementById('me-nav-blocked')?.addEventListener('click', showBlockListModal);
   document.getElementById('me-nav-profile')?.addEventListener('click', () => {
@@ -7466,21 +7913,28 @@ function renderSuperAdminMeView(mount) {
         <button class="me-nav-item" data-sa-tab="users">
           <div class="me-nav-item-left">
             ${ICONS.user}
-            <span>Users & KYC</span>
+            <span>Users</span>
           </div>
           <span>&rarr;</span>
         </button>
         <button class="me-nav-item" data-sa-tab="roles">
           <div class="me-nav-item-left">
             ${ICONS.shield}
-            <span>Roles & Permissions</span>
+            <span>Staff accounts</span>
           </div>
           <span>&rarr;</span>
         </button>
         <button class="me-nav-item" data-sa-tab="coins">
           <div class="me-nav-item-left">
             ${ICONS.coin}
-            <span>Coins Ledger & Credit</span>
+            <span>Grant coins</span>
+          </div>
+          <span>&rarr;</span>
+        </button>
+        <button class="me-nav-item" data-sa-tab="reports">
+          <div class="me-nav-item-left">
+            <span style="font-size:15px;">🚩</span>
+            <span>Reports</span>
           </div>
           <span>&rarr;</span>
         </button>
@@ -7606,9 +8060,53 @@ function renderPostTrainingView(main) {
   });
 }
 
+// Refresh the visible lists periodically. Avoid replacing a form while it is being edited.
+let visibleRefreshBusy = false;
+let pendingVisibleRefresh = false;
+setInterval(async () => {
+  const user = me();
+  const editing = () => Boolean(document.querySelector('.modal-overlay, .enroll-sheet-overlay') ||
+    ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName));
+  if (!user || visibleRefreshBusy || slideoverOpen || editing()) return;
+  const view = currentView;
+  const staffView = view === 'staff' ? staffSubTab : view;
+  if (!['groups', 'jobs', 'postings', 'applications', 'learning', 'chat'].includes(staffView)) return;
+  visibleRefreshBusy = true;
+  try {
+    let changes = [];
+    if (staffView === 'groups') {
+      changes.push(await ensureGroups());
+      const gid = view === 'staff' ? staffSelectedGroupId : selectedGroupId;
+      if (gid) changes.push(await ensureGroupFeed(gid, { force: true }));
+    } else if (staffView === 'jobs') {
+      changes.push(await ensureJobsPage({ force: true }));
+      changes.push(await ensureApplications({ force: true }));
+      if (jobsSegment === 'posted') changes.push(await ensureMyJobs({ force: true }));
+    } else if (['postings', 'applications', 'chat'].includes(staffView)) {
+      changes.push(await ensureApplications({ force: true }));
+      if (staffView === 'postings') changes.push(await ensureMyJobs({ force: true }));
+    } else if (staffView === 'learning') {
+      const before = JSON.stringify([STATE.enrollments, STATE.privateLinks, STATE.learningHistory]);
+      await loadMyLearning();
+      changes.push(before !== JSON.stringify([STATE.enrollments, STATE.privateLinks, STATE.learningHistory]));
+    }
+    if (me()?.id !== user.id || currentView !== view) return;
+    pendingVisibleRefresh ||= changes.some(Boolean);
+    if (pendingVisibleRefresh && !editing() && !slideoverOpen && view !== 'chat') {
+      pendingVisibleRefresh = false;
+      render();
+    }
+  } catch (error) {
+    console.warn('Visible list refresh failed:', error);
+  } finally {
+    visibleRefreshBusy = false;
+  }
+}, 60000);
+
 // ── 11. LIVE COUNTDOWN TICKER ────────────────────────────────────────────────
 setInterval(() => {
   if (currentView === 'learning') {
+    let needsRedraw = false;
     document.querySelectorAll('.learning-card').forEach(card => {
       const tid = card.dataset.id;
       const training = (STATE.trainings || []).find(t => t.id === tid);
@@ -7616,10 +8114,14 @@ setInterval(() => {
         const next = getNextUpcomingSession(training);
         const cdEl = card.querySelector('.learning-countdown-text');
         if (cdEl && next) {
-          cdEl.textContent = formatSessionCountdown(next.startAt);
+          cdEl.textContent = formatSessionCountdown(next.startAt, sessionLength(next));
+          // The Join button opens 15 minutes before a session: redraw when that changes.
+          const joinOpen = Date.now() >= next.startAt - 15 * 60000 && Date.now() <= next.endAt;
+          if (card.dataset.joinOpen && card.dataset.joinOpen !== String(joinOpen)) needsRedraw = true;
         }
       }
     });
+    if (needsRedraw) render();
   }
 }, 60000);
 

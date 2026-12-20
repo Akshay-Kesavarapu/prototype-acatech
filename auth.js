@@ -141,6 +141,7 @@ async function syncAccountWithServer(details = {}) {
   });
 
   const saved = result.data?.profile || null;
+  if (saved) saved.role = result.data?.role || 'user';
   if (saved?.termsVersion === TERMS_VERSION) termsAcceptedVersion = '';
   return saved;
 }
@@ -154,7 +155,8 @@ function applySavedProfile(user, saved) {
   if (saved.displayName && saved.displayName !== user.displayName) {
     user.displayName = saved.displayName; changed = true;
   }
-  if (saved.photoURL && saved.photoURL !== user.photo) { user.photo = saved.photoURL; changed = true; }
+  if (saved.photoRemoved && user.photo) { user.photo = null; changed = true; }
+  else if (saved.photoURL && saved.photoURL !== user.photo) { user.photo = saved.photoURL; changed = true; }
   if (changed) saveState();
   return changed;
 }
@@ -193,6 +195,34 @@ function askToKeepAccount(deleteAfter) {
   });
 }
 
+// A user account must have a mobile number and have agreed to the current Terms (owner
+// decision). One that has not (for example after reloading on sign-up page 2) finishes page 2.
+function accountIncomplete(saved) {
+  return Boolean(saved) && !['admin', 'super-admin'].includes(saved.role) &&
+    (!saved.phone || saved.termsVersion !== TERMS_VERSION);
+}
+
+async function startAccountCompletion(saved) {
+  const { auth } = await getFirebaseAuthModules();
+  const fbUser = auth.currentUser;
+  if (!fbUser) return;
+  firebaseGoogleUser = fbUser;      // page 2's "finish" path works for any sign-in method
+  googleSignupProfile = {
+    name: saved.displayName || fbUser.displayName || '',
+    email: fbUser.email || '',
+    photo: saved.photoURL || fbUser.photoURL || ''
+  };
+  signupMethod = 'google';
+  completingAccount = { phone: saved.phone || '' };
+  currentUserId = null;
+  if (window.API && typeof API.setCurrentUser === 'function') API.setCurrentUser(null);
+  authScreen = 'signup2';
+  authRestoring = false;
+  render();
+}
+
+// Returns false when the person did not get into the app (chose to sign out, or must finish
+// page 2 first); callers then stop.
 async function connectApiSession(user) {
   if (window.API && typeof API.setCurrentUser === 'function') {
     API.setCurrentUser(user || null);
@@ -204,9 +234,16 @@ async function connectApiSession(user) {
       // Owner decision: an account waiting to be deleted asks to keep it or sign out.
       if (saved && saved.status === 'deletion_pending') {
         const kept = await askToKeepAccount(saved.deleteAfter);
-        if (!kept) return;
+        if (!kept) return false;
         saved.status = 'active';
       }
+      if (accountIncomplete(saved)) {
+        await startAccountCompletion(saved);
+        return false;
+      }
+      // The app may hold a newer copy of this person than "user"; update both.
+      const live = (STATE.users || []).find(u => u.id === user.id);
+      if (live && live !== user) applySavedProfile(live, saved);
       const changed = applySavedProfile(user, saved);
       console.info('Firestore account synchronized:', user.id);
       if (changed) {
@@ -246,6 +283,24 @@ async function connectApiSession(user) {
     } catch (error) {
       console.error('Wallet/API state sync failed:', error);
     }
+    await uploadPendingSignupResume();
+    if (typeof render === 'function' && currentUserId === user.id) render();
+  }
+  return true;
+}
+
+// The resume chosen on sign-up page 2 is uploaded once the account can use its Drive
+// (a verified email): at once for Google, after "Continue" for email sign-ups.
+async function uploadPendingSignupResume() {
+  if (!pendingSignupResume) return;
+  const file = pendingSignupResume;
+  pendingSignupResume = null;
+  const res = await API.uploadDriveFile(file);
+  if (res.ok) {
+    STATE.driveFiles = [...(STATE.driveFiles || []).filter(f => f.id !== res.file.id), res.file];
+    toast(`Your resume ${file.name} was saved to your Drive.`, 'success');
+  } else {
+    toast(`Your resume could not be saved (${res.error}). You can add it from Drive.`, 'error');
   }
 }
 
@@ -318,14 +373,7 @@ async function syncFirebaseRole(firebaseUser, profile) {
     API.setCurrentUser(profile);
   }
 
-  if (typeof syncStateFromApi === 'function') {
-    try {
-      await syncStateFromApi();
-    } catch (error) {
-      console.warn('Could not refresh application data:', error);
-    }
-  }
-
+  // The data itself is loaded once, by connectApiSession (it used to load twice).
   saveState();
   return profile;
 }
@@ -337,13 +385,19 @@ async function syncFirebaseRole(firebaseUser, profile) {
 const TERMS_VERSION = '2026-12-20';
 // Set when the sign-up tick box is ticked; sent with the next account save, then cleared.
 let termsAcceptedVersion = '';
-let authScreen = 'signin'; // 'signin' | 'signup' (page 1) | 'signup2' (page 2) | 'verify_email' | 'forgot'
+const signupLinkParams = new URLSearchParams((window.location.hash.split('?')[1] || ''));
+const signupLinkCode = (signupLinkParams.get('ref') || '').trim().toUpperCase().slice(0, 11);
+let authScreen = window.location.hash.startsWith('#/auth/signup') ? 'signup' : 'signin';
 let signupMethod = 'email'; // 'email' | 'google'  (which door the person came through)
 let signupDraft = { name: '', email: '', pass: '' }; // page-1 answers, kept in memory only
 let googleSignupProfile = null;
 let prefillSignInEmail = '';
 let pendingVerificationEmail = '';
 let signupResumeFile = null;
+// The File itself, kept until the account may upload to its Drive (see uploadPendingSignupResume).
+let pendingSignupResume = null;
+// Set while a signed-in account finishes page 2 (mobile number, Terms); { phone }.
+let completingAccount = null;
 let verifyResendTimer = null;
 let verifyResendSeconds = 0;
 let authFlowBusy = false; // true while a sign-in / registration is mid-way
@@ -353,6 +407,7 @@ function resetSignupState() {
   signupDraft = { name: '', email: '', pass: '' };
   googleSignupProfile = null;
   signupResumeFile = null;
+  completingAccount = null;
 }
 
 /* Keep the user signed in after a page reload. Skipped while a registration or
@@ -382,13 +437,12 @@ function resetSignupState() {
         const previousRole = user.role;
         await syncFirebaseRole(firebaseUser, user);
 
+        currentUserId = user.id;
+        saveSelf();
+        if (!(await connectApiSession(user))) return;
         authRestoring = false;
-        if (currentUserId !== user.id || previousRole !== user.role) {
-          currentUserId = user.id;
-          saveSelf();
-          render();
-        }
-        await connectApiSession(user);
+        // Draw the page in the address bar (a reload on #/users stays on Users).
+        if (typeof handleHashRoute === 'function') handleHashRoute(); else render();
       } catch (error) {
         console.error('Could not restore Firebase user:', error);
         finishAuthRestore();
@@ -628,7 +682,7 @@ function signUpStep2HTML() {
       <form id="s2-form" onsubmit="return false;" novalidate>
         <div class="auth-field">
           <label class="auth-label" for="s2-phone">Mobile number <span class="field-required">*</span></label>
-          <input class="input signup-input" type="tel" id="s2-phone" placeholder="+91 98765 43210" autocomplete="tel" inputmode="tel" required>
+          <input class="input signup-input" type="tel" id="s2-phone" placeholder="+91 98765 43210" autocomplete="tel" inputmode="tel" required value="${escHtml(completingAccount?.phone || '')}">
           <div class="reassurance-row">
             ${ICONS.shield}
             <span>Only you see your phone number. Other users never do.</span>
@@ -665,13 +719,13 @@ function signUpStep2HTML() {
             </div>
           </div>
           <div style="font-size:11px; color:var(--muted); margin-top:6px; display:flex; align-items:center; gap:4px;">
-            ${ICONS.check} Saved to your Drive after sign-up
+            ${ICONS.check} Saved to your Drive once your email is verified
           </div>
         </div>
 
-        <div class="auth-field">
+        <div class="auth-field" ${completingAccount ? 'hidden' : ''}>
           <label class="auth-label" for="s2-refcode">Referral code <span class="optional-tag">Optional</span></label>
-          <input class="input signup-input" type="text" id="s2-refcode" placeholder="e.g. PRIYA42" maxlength="11" autocomplete="off" style="text-transform:uppercase;">
+          <input class="input signup-input" type="text" id="s2-refcode" value="${escHtml(signupLinkCode)}" placeholder="e.g. PRIYA42" maxlength="11" autocomplete="off" style="text-transform:uppercase;">
           <div id="s2-refcode-msg" style="display:none; font-size:12px; margin-top:4px;"></div>
           <div style="font-size:11px; color:var(--muted); margin-top:4px;">A code can only be added now, while signing up.</div>
         </div>
@@ -721,7 +775,7 @@ function verifyEmailHTML() {
       </div>
 
       <div class="inbox-cooldown-text">
-        Browsing is free. You can explore opportunities right away while your email is being verified.
+        Open the link in the email, then tap Continue. Check your spam folder if you cannot find it.
       </div>
     </div>
   </div>`;
@@ -836,7 +890,7 @@ function setupResumeDropzone(prefix) {
       toast('Please upload a PDF, DOC, or DOCX document', 'error');
       return;
     }
-    signupResumeFile = { name: file.name, size: file.size, type: file.type };
+    signupResumeFile = file;
     if (nameEl) nameEl.textContent = file.name;
     if (sizeEl) sizeEl.textContent = formatFileSize(file.size);
     if (emptyWrap) emptyWrap.style.display = 'none';
@@ -1046,12 +1100,12 @@ async function doSignIn() {
     await syncFirebaseRole(result.user, user);
 
     currentUserId = user.id;
-    await connectApiSession(user);
+    if (!(await connectApiSession(user))) return;
     currentView = 'groups';
     saveSelf();
     saveView();
 
-    if (isSuperAdmin(user)) staffSubTab = 'overview';
+    if (isSuperAdmin(user)) { staffSubTab = 'overview'; superAdminInApp = false; }
 
     render();
   } catch (error) {
@@ -1085,7 +1139,8 @@ async function handleGoogleDoor() {
     if (!isNew) {
       try {
         const saved = await syncAccountWithServer({});
-        needsPage2 = !saved?.phone;
+        needsPage2 = accountIncomplete(saved);
+        if (needsPage2) completingAccount = { phone: saved?.phone || '' };
       } catch (error) {
         console.error('Could not read the saved profile:', error);
         const existing = findFirebaseProfile(firebaseGoogleUser);
@@ -1097,7 +1152,7 @@ async function handleGoogleDoor() {
       const { user } = ensureFirebaseProfile(firebaseGoogleUser);
       await syncFirebaseRole(firebaseGoogleUser, user);
       currentUserId = user.id;
-          await connectApiSession(user);
+      if (!(await connectApiSession(user))) return;
       currentView = 'groups';
       saveSelf();
       saveView();
@@ -1188,16 +1243,9 @@ async function finishRegistration(firebaseUser, { name, phone }) {
     }
   }
 
+  // Uploaded by connectApiSession once the account may use its Drive.
   if (signupResumeFile) {
-    if (!STATE.driveFiles) STATE.driveFiles = [];
-    STATE.driveFiles.push({
-      id: uid(),
-      ownerId: user.id,
-      name: signupResumeFile.name,
-      size: signupResumeFile.size,
-      createdAt: Date.now(),
-      hidden: false
-    });
+    pendingSignupResume = signupResumeFile;
     signupResumeFile = null;
   }
 
@@ -1237,7 +1285,7 @@ async function doSignUpFinish() {
       const user = await finishRegistration(firebaseGoogleUser, { name, phone });
 
       currentUserId = user.id;
-          await connectApiSession(user);
+      if (!(await connectApiSession(user))) return;
       currentView = 'groups';
       saveSelf();
       saveView();
@@ -1359,7 +1407,7 @@ async function doInboxContinue() {
     const { user } = ensureFirebaseProfile(auth.currentUser);
     await syncFirebaseRole(auth.currentUser, user); // fetches a fresh token that says "verified"
     currentUserId = user.id;
-    await connectApiSession(user);
+    if (!(await connectApiSession(user))) return;
     saveSelf();
   } catch (error) {
     console.error('Unable to refresh authentication session:', error);
@@ -1396,7 +1444,8 @@ async function doSignOut() {
   if (typeof stopChatLive === 'function') stopChatLive();
   if (typeof stopNotificationWatch === 'function') stopNotificationWatch();
   firebaseGoogleUser = null;
-  selectedTrainingId = null;
+  pendingSignupResume = null;
+  if (typeof resetSessionState === 'function') resetSessionState();
   resetSignupState();
   saveSelf();
 

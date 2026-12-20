@@ -86,6 +86,14 @@ exports.syncMyAccount = onCall(async (request) => {
   const saved = await db.runTransaction(async (transaction) => {
     // Read everything before writing.
     const current = await transaction.get(ref);
+    if (input.clearPhoto === true) {
+      profile.photoURL = "";
+      profile.photoRemoved = true;
+    } else if (input.setPhoto === true && profile.photoURL) {
+      profile.photoRemoved = false;
+    } else if (current.exists && current.data().photoRemoved) {
+      delete profile.photoURL;
+    }
     previousName = current.exists ? String(current.data().displayName || "") : "";
     const legacySnapshots = current.exists
       ? []
@@ -144,6 +152,7 @@ exports.syncMyAccount = onCall(async (request) => {
       displayName: saved.displayName || "",
       phone: saved.phone || "",
       photoURL: saved.photoURL || "",
+      photoRemoved: saved.photoRemoved === true,
       status: saved.status || "active",
       termsVersion: saved.termsVersion || "",
       // Set while the account waits to be deleted (owner decision: 7 days).
