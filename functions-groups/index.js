@@ -646,7 +646,16 @@ exports.spendCoins = onCall(async (request) => {
 exports.grantCoins = onCall(async (request) => {
   const actor = await requireStaff(request, ["super-admin"]);
 
-  const targetUid = cleanString(request.data?.targetUid, 128);
+  // The Grant coins screen finds the person by email (owner decision, 20 Dec 2026).
+  let targetUid = cleanString(request.data?.targetUid, 128);
+  const targetEmail = cleanString(request.data?.targetEmail, 200).toLowerCase();
+  if (!targetUid && targetEmail) {
+    try {
+      targetUid = (await getAuth().getUserByEmail(targetEmail)).uid;
+    } catch (error) {
+      throw new HttpsError("not-found", "No account uses this email.");
+    }
+  }
   const amount = Number(request.data?.amount);
   const reason = cleanString(request.data?.reason, 200);
   const requestId = cleanString(request.data?.requestId, 64);
@@ -3226,3 +3235,79 @@ exports.dailyCleanup = onSchedule(
     return summary;
   }
 );
+
+
+// ── Staff screens (owner decisions, 20 Dec 2026) ─────────────────────────────
+// Overview and Audit log read the server, not the browser. A super-admin can delete a
+// user's account at once (the same deletion as "Delete account", without the 7-day wait).
+
+const countOf = async query => Number((await query.count().get()).data().count) || 0;
+
+const publicAuditEntry = (id, e) => ({
+  id,
+  at: Number(e.at) || 0,
+  actorEmail: e.actorEmail || (e.actorUid === "system" ? "System" : ""),
+  actorRole: e.actorRole || "",
+  action: e.action || "",
+  targetType: e.targetType || "",
+  targetId: e.targetId || "",
+  detail: e.detail && typeof e.detail === "object" ? e.detail : {}
+});
+
+exports.getStaffOverview = onCall(async (request) => {
+  await requireStaff(request);
+  const db = getFirestore();
+  const [users, openJobs, removedJobs, groups, openReports, waitingRequests, trainings, recent] = await Promise.all([
+    countOf(db.collection("users").where("role", "==", "user")),
+    countOf(db.collection("jobs").where("removed", "==", false).where("closed", "==", false)),
+    countOf(db.collection("jobs").where("removed", "==", true)),
+    countOf(db.collection("groups")),
+    countOf(db.collection("reports").where("status", "==", "open")),
+    countOf(db.collection("trainingRequests").where("status", "==", "pending")),
+    countOf(db.collection("trainings").where("status", "==", "published")),
+    db.collection("auditLog").orderBy("at", "desc").limit(5).get()
+  ]);
+  return {
+    success: true,
+    counts: { users, openJobs, removedJobs, groups, openReports, waitingRequests, trainings },
+    recentAudit: recent.docs.map(doc => publicAuditEntry(doc.id, doc.data()))
+  };
+});
+
+// Newest first, 50 at a time; pass "before" (the last entry's time) for the next 50.
+exports.getAuditLog = onCall(async (request) => {
+  await requireStaff(request);
+  const before = Number(request.data?.before);
+  let query = getFirestore().collection("auditLog").orderBy("at", "desc");
+  if (Number.isFinite(before) && before > 0) query = query.startAfter(before);
+  const snapshot = await query.limit(51).get();
+  const entries = snapshot.docs.slice(0, 50).map(doc => publicAuditEntry(doc.id, doc.data()));
+  return { success: true, entries, nextBefore: snapshot.docs.length > 50 ? entries[entries.length - 1].at : null };
+});
+
+exports.adminDeleteAccount = onCall(async (request) => {
+  const actor = await requireStaff(request, ["super-admin"]);
+  const uid = cleanString(request.data?.uid, 128);
+  const reason = cleanString(request.data?.reason, 300);
+  if (cleanString(request.data?.confirm, 10) !== "DELETE") {
+    throw new HttpsError("invalid-argument", "Type DELETE to confirm.");
+  }
+  if (reason.length < 3) throw new HttpsError("invalid-argument", "Give a reason (at least 3 characters).");
+  if (!uid || uid === actor.uid) throw new HttpsError("invalid-argument", "Choose another account.");
+
+  const db = getFirestore();
+  const snapshot = await db.collection("users").doc(uid).get();
+  let role = snapshot.exists ? snapshot.data().role : null;
+  if (!role) {
+    try { role = (await getAuth().getUser(uid)).customClaims?.role || "user"; } catch (error) {
+      throw new HttpsError("not-found", "This account no longer exists.");
+    }
+  }
+  if (STAFF_ROLES.includes(role)) {
+    throw new HttpsError("failed-precondition", "Staff accounts cannot be deleted here. Disable them on the Roles page.");
+  }
+
+  const counts = await deleteAccountData(db, uid, snapshot.exists ? snapshot.data() : {}, Date.now());
+  await writeAudit(null, { actor, action: "adminDeleteAccount", targetType: "user", targetId: uid, detail: { reason, ...counts } });
+  return { success: true, ...counts };
+});

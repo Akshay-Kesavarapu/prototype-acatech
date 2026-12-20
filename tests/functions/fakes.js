@@ -155,6 +155,8 @@ class Query {
   orderBy(field, dir = "asc") { return this.copy({ order: { field, dir } }); }
   limit(n) { return this.copy({ max: n }); }
   startAfter(value) { return this.copy({ after: value }); }
+  // Like Firestore's count() aggregation.
+  count() { return { get: async () => { const snap = await this.get(); return { data: () => ({ count: snap.docs.length }) }; } }; }
   async get() {
     let rows = this.group ? this.world.listGroup(this.group) : this.world.list(this.collectionPath);
     const test = { "==": (a, b) => a === b, ">": (a, b) => a > b, ">=": (a, b) => a >= b, "<": (a, b) => a < b };

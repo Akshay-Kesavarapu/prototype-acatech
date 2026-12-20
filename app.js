@@ -4207,45 +4207,60 @@ function renderAdminStaffSubContent() {
 // Both Admin and Super-Admin share these exact implementations.
 // ═══════════════════════════════════════════════════════════════════════════════
 
-// 1. Staff Overview: counts (users, jobs, groups, removed jobs) and last 5 audit lines
-function renderStaffOverviewView(mount) {
-  const users = STATE.users || [];
-  const jobs = STATE.jobs || [];
-  const groups = STATE.groups || [];
-  const activeJobs = jobs.filter(j => !j.removed && !j.closed).length;
-  const removedJobs = jobs.filter(j => j.removed).length;
-  const last5Audit = (STATE.auditLog || []).slice(0, 5);
+// One audit entry as text, for the Overview and Audit log screens.
+const AUDIT_ACTION_LABEL = {
+  grantCoins: 'Granted coins', removeJob: 'Removed a job', adminDeleteAccount: 'Deleted an account',
+  deleteAccount: 'Account deleted', dailyCleanup: 'Daily clean-up', createGroup: 'Created a group',
+  updateGroupInfo: 'Edited group info', approveTrainingRequest: 'Approved a training',
+  rejectTrainingRequest: 'Rejected a training', createTraining: 'Published a training',
+  setTrainingLink: 'Set a session link', resolveReport: 'Closed a report', viewReportedChat: 'Read a reported chat',
+  createStaffAccount: 'Created a staff account', setUserDisabled: 'Disabled / enabled an account'
+};
+function auditDetailText(detail) {
+  return Object.entries(detail || {})
+    .filter(([, v]) => v !== '' && v !== null && v !== undefined)
+    .map(([k, v]) => `${k}: ${v}`).join(' · ');
+}
+function auditRowHtml(e) {
+  const when = e.at ? new Date(e.at) : null;
+  return `
+    <tr>
+      <td style="color:var(--muted);font-size:12px;white-space:nowrap">${when ? `${when.toLocaleDateString()} ${when.toLocaleTimeString()}` : ''}</td>
+      <td style="color:var(--primary);font-weight:700">${escHtml(e.actorEmail || e.actorRole || '—')}</td>
+      <td>${escHtml(AUDIT_ACTION_LABEL[e.action] || e.action)}${e.targetType ? `<div class="text-xs text-muted">${escHtml(e.targetType)} ${escHtml(e.targetId || '')}</div>` : ''}</td>
+      <td style="color:var(--muted);font-size:12px">${escHtml(auditDetailText(e.detail))}</td>
+    </tr>`;
+}
+const AUDIT_TABLE_HEAD = '<thead><tr><th>Time</th><th>Who</th><th>Action</th><th>Details</th></tr></thead>';
 
+// 1. Staff Overview: counts and the last 5 audit lines, from the server.
+async function renderStaffOverviewView(mount) {
+  mount.innerHTML = '<div class="list-pane-title" style="margin-bottom:16px">Overview</div><div class="text-sm text-muted">Loading…</div>';
+  const res = await API.getStaffOverview();
+  if (!mount.isConnected) return;
+  if (!res.ok) { mount.innerHTML = `<div class="list-pane-title" style="margin-bottom:16px">Overview</div><div class="auth-error">${escHtml(res.error)}</div>`; return; }
+  const c = res.counts;
   const stat = (label, val) => `
   <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);padding:20px;box-shadow:var(--shadow)">
-    <div style="font-size:28px;font-weight:800;color:var(--primary)">${val}</div>
+    <div style="font-size:28px;font-weight:800;color:var(--primary)">${Number(val) || 0}</div>
     <div style="font-size:13px;color:var(--muted);margin-top:4px">${label}</div>
   </div>`;
-
   mount.innerHTML = `
   <div class="list-pane-title" style="margin-bottom:16px">Overview</div>
   <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px;margin-bottom:28px">
-    ${stat('Total users', users.length)}
-    ${stat('Active jobs', activeJobs)}
-    ${stat('Total groups', groups.length)}
-    ${stat('Removed jobs', removedJobs)}
+    ${stat('Users', c.users)}
+    ${stat('Open jobs', c.openJobs)}
+    ${stat('Groups', c.groups)}
+    ${stat('Open reports', c.openReports)}
+    ${stat('Training requests waiting', c.waitingRequests)}
+    ${stat('Trainings listed', c.trainings)}
+    ${stat('Removed jobs (deleted after 5 days)', c.removedJobs)}
   </div>
-
   <div class="section-title">Last 5 audit lines</div>
   <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);overflow-x:auto">
-    <table class="admin-table">
-      <thead><tr><th>Time</th><th>Who</th><th>Action</th><th>Detail</th></tr></thead>
-      <tbody>
-        ${last5Audit.length === 0 ? '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px">No audit entries yet</td></tr>' : ''}
-        ${last5Audit.map(e => `
-        <tr>
-          <td style="color:var(--muted);font-size:12px;white-space:nowrap">${new Date(e.time).toLocaleTimeString()} · ${new Date(e.time).toLocaleDateString()}</td>
-          <td style="color:var(--primary);font-weight:700">${escHtml(e.who)}</td>
-          <td><code style="font-size:11px;background:var(--surface2);padding:2px 6px;border-radius:4px">${escHtml(e.action)}</code></td>
-          <td style="color:var(--muted);font-size:12px">${escHtml(e.detail)}</td>
-        </tr>`).join('')}
-      </tbody>
-    </table>
+    <table class="admin-table">${AUDIT_TABLE_HEAD}<tbody>
+      ${res.recentAudit.length ? res.recentAudit.map(auditRowHtml).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px">No audit entries yet</td></tr>'}
+    </tbody></table>
   </div>`;
 }
 
@@ -4783,95 +4798,113 @@ async function renderStaffReportsView(mount) {
 
   draw();
 }
-function renderStaffAuditView(mount) {
-  const log = (STATE.auditLog || []).slice(0, 100);
-
-  mount.innerHTML = `
-  <div class="list-pane-title" style="margin-bottom:14px">Audit Log</div>
-  <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);overflow-x:auto">
-    <table class="admin-table">
-      <thead><tr><th>Time</th><th>Who</th><th>Action</th><th>Details</th></tr></thead>
-      <tbody>
-        ${log.length === 0 ? '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:24px">No audit entries yet</td></tr>' : ''}
-        ${log.map(e => `
-        <tr>
-          <td style="color:var(--muted);font-size:12px;white-space:nowrap">${new Date(e.time).toLocaleString()}</td>
-          <td style="color:var(--primary);font-weight:700">${escHtml(e.who)}</td>
-          <td><code style="font-size:11px;background:var(--surface2);padding:2px 6px;border-radius:4px">${escHtml(e.action)}</code></td>
-          <td style="color:var(--muted);font-size:12px">${escHtml(e.detail)}</td>
-        </tr>`).join('')}
-      </tbody>
-    </table>
-  </div>`;
+async function renderStaffAuditView(mount) {
+  const entries = [];
+  let nextBefore = null;
+  const draw = () => {
+    mount.innerHTML = `
+    <div class="list-pane-title" style="margin-bottom:14px">Audit Log</div>
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);overflow-x:auto">
+      <table class="admin-table">${AUDIT_TABLE_HEAD}<tbody>
+        ${entries.length ? entries.map(auditRowHtml).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:24px">No audit entries yet</td></tr>'}
+      </tbody></table>
+    </div>
+    ${nextBefore ? '<div style="text-align:center;padding:14px"><button class="btn btn-ghost btn-sm" id="audit-more-btn">Load older entries</button></div>' : ''}`;
+    document.getElementById('audit-more-btn')?.addEventListener('click', load);
+  };
+  async function load() {
+    const res = await API.getAuditLog(nextBefore);
+    if (!mount.isConnected) return;
+    if (!res.ok) { toast(res.error, 'error'); return; }
+    entries.push(...res.entries);
+    nextBefore = res.nextBefore;
+    draw();
+  }
+  mount.innerHTML = '<div class="list-pane-title" style="margin-bottom:14px">Audit Log</div><div class="text-sm text-muted">Loading…</div>';
+  await load();
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // SUPER-ADMIN EXCLUSIVE VIEWS (USERS, ROLES, COINS, PROFILE)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-// 5. Super-Admin Users: list of handles with role and status; "Delete user" with confirmation.
-// Rule: A user who holds a role cannot be deleted until the role is removed.
-function renderSuperAdminUsersView(mount) {
-  const users = STATE.users || [];
+// 5. Super-Admin Users (owner decision, 20 Dec 2026): every user account from the server.
+// "Delete account" deletes it at once (same deletion as Delete account, without the 7-day wait).
+// Staff accounts are managed on the Roles page (disable), never deleted here.
+async function renderSuperAdminUsersView(mount) {
+  let accounts = [];
+  let search = '';
+  const draw = () => {
+    const q = search.trim().toLowerCase();
+    const rows = accounts.filter(a => (a.role || 'user') === 'user')
+      .filter(a => !q || (a.email || '').toLowerCase().includes(q) || (a.displayName || '').toLowerCase().includes(q));
+    const body = document.getElementById('users-table-body');
+    if (!body) return;
+    body.innerHTML = rows.length ? rows.map(a => `
+      <tr>
+        <td style="font-weight:700">${escHtml(a.displayName || '—')}</td>
+        <td>${escHtml(a.email || '')}</td>
+        <td class="text-xs text-muted">${a.creationTime ? new Date(a.creationTime).toLocaleDateString() : ''}</td>
+        <td><span class="badge ${a.disabled ? 'badge-neutral' : 'badge-green'}">${a.disabled ? 'Disabled' : 'Active'}</span></td>
+        <td style="text-align:right">
+          <button class="btn btn-sm btn-danger staff-del-user-btn" data-uid="${escHtml(a.uid)}">Delete account</button>
+        </td>
+      </tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px">No users found</td></tr>';
+    body.querySelectorAll('.staff-del-user-btn').forEach(btn => btn.addEventListener('click', () => {
+      const target = accounts.find(a => a.uid === btn.dataset.uid);
+      if (target) confirmAdminDelete(target);
+    }));
+  };
+  const confirmAdminDelete = (target) => {
+    showModal({
+      title: 'Delete account',
+      body: `
+        <p>Delete <strong>${escHtml(target.displayName || target.email)}</strong> (${escHtml(target.email)}) now? This cannot be undone.</p>
+        <ul class="delete-acct-info" style="font-size:13px;color:var(--muted);padding-left:18px;margin:0 0 12px">
+          <li style="list-style:disc">Their jobs are removed and applicants are told.</li>
+          <li style="list-style:disc">Their applications are withdrawn; posters are told.</li>
+          <li style="list-style:disc">Their files, coins, notifications and sign-in are deleted.</li>
+        </ul>
+        <label class="auth-label" for="admin-del-reason">Reason (kept in the audit log) *</label>
+        <input class="input" id="admin-del-reason" maxlength="300" style="width:100%;box-sizing:border-box;margin-bottom:10px">
+        <label class="auth-label" for="admin-del-confirm">Type DELETE to confirm</label>
+        <input class="input" id="admin-del-confirm" autocomplete="off" style="width:100%;box-sizing:border-box;">`,
+      actions: [
+        { id: 'del', label: 'Delete account', cls: 'btn-danger', fn: async () => {
+          const reason = (document.getElementById('admin-del-reason')?.value || '').trim();
+          if (reason.length < 3) { toast('Give a reason.', 'error'); return false; }
+          if ((document.getElementById('admin-del-confirm')?.value || '').trim() !== 'DELETE') { toast('Type DELETE in capital letters.', 'error'); return false; }
+          const res = await API.adminDeleteAccount(target.uid, reason);
+          if (!res.ok) { toast(res.error, 'error'); return false; }
+          accounts = accounts.filter(a => a.uid !== target.uid);
+          toast('Account deleted', 'success');
+          draw();
+        } },
+        { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
+      ]
+    });
+  };
 
   mount.innerHTML = `
-  <div class="list-pane-title" style="margin-bottom:14px">Users Management</div>
+  <div class="list-pane-title" style="margin-bottom:8px">Users</div>
+  <p class="text-xs text-muted" style="margin-bottom:12px">Every user account. Staff accounts are on the Roles page.</p>
+  <input class="input" id="users-search" placeholder="Search by name or email" style="max-width:360px;margin-bottom:12px">
   <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);overflow-x:auto">
     <table class="admin-table">
-      <thead><tr><th>Handle</th><th>Role</th><th>Status</th><th style="text-align:right">Action</th></tr></thead>
-      <tbody>
-        ${users.map(u => {
-          const roleLabel = u.role === 'super-admin' || u.role === 'superadmin' ? 'super-admin' : u.role === 'admin' ? 'admin' : 'user';
-          const roleClass = u.role === 'super-admin' || u.role === 'superadmin' ? 'superadmin' : u.role === 'admin' ? 'admin' : '';
-          return `
-          <tr>
-            <td style="font-weight:700">${escHtml(u.handle)}</td>
-            <td><span class="role-pill ${roleClass}">${roleLabel}</span></td>
-            <td><span class="badge ${u.verified ? 'badge-green' : 'badge-neutral'}">${u.verified ? 'Verified' : 'Unverified'}</span></td>
-            <td style="text-align:right">
-              <button class="btn btn-sm btn-danger staff-del-user-btn" data-uid="${u.id}" style="font-size:clamp(11px, 1.8vw, 12px); padding:clamp(3px, 0.8vw, 5px) clamp(8px, 1.8vw, 10px);">Delete user</button>
-            </td>
-          </tr>`;
-        }).join('')}
-      </tbody>
+      <thead><tr><th>Name</th><th>Email</th><th>Joined</th><th>Status</th><th style="text-align:right">Action</th></tr></thead>
+      <tbody id="users-table-body"><tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px">Loading…</td></tr></tbody>
     </table>
   </div>`;
-
-  mount.querySelectorAll('.staff-del-user-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const targetUser = getUser(btn.dataset.uid);
-      if (!targetUser) return;
-
-      // Rule: A user who holds a role cannot be deleted until the role is removed.
-      if (targetUser.role === 'admin' || targetUser.role === 'superadmin' || targetUser.role === 'super-admin') {
-        toast('Cannot delete a user who holds a role. Remove the role first.', 'error');
-        return;
-      }
-
-      showModal({
-        title: 'Delete user',
-        body: `Are you sure you want to delete ${escHtml(targetUser.handle)}? This action cannot be undone.`,
-        actions: [
-          {
-            id: 'del',
-            label: 'Delete user',
-            cls: 'btn-danger',
-            fn: () => {
-              STATE.users = (STATE.users || []).filter(u => u.id !== targetUser.id);
-              STATE.jobs  = (STATE.jobs || []).filter(j => j.posterId !== targetUser.id);
-              STATE.applications = (STATE.applications || []).filter(a => a.applicantId !== targetUser.id);
-              STATE.driveFiles   = (STATE.driveFiles || []).filter(f => f.ownerId !== targetUser.id);
-              audit('delete_user', `Deleted user ${targetUser.handle}`);
-              saveState();
-              toast('User deleted', 'success');
-              renderSuperAdminUsersView(mount);
-            }
-          },
-          { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
-        ]
-      });
-    });
-  });
+  document.getElementById('users-search')?.addEventListener('input', e => { search = e.target.value; draw(); });
+  const res = await API.listAccounts();
+  if (!mount.isConnected) return;
+  if (!res.ok) {
+    const body = document.getElementById('users-table-body');
+    if (body) body.innerHTML = `<tr><td colspan="5" style="color:var(--bad);padding:20px">${escHtml(res.error)}</td></tr>`;
+    return;
+  }
+  accounts = res.users;
+  draw();
 }
 
 
@@ -5173,15 +5206,17 @@ async function renderSuperAdminRolesView(mount) {
 // 7. Super-Admin Coins: grant coins to a user by handle with an amount (1-10000) and a reason.
 // This is the ONLY place coins appear for the super-admin.
 function renderSuperAdminCoinsView(mount) {
+  // Owner decision (20 Dec 2026): coins are granted on the server, found by the person's email.
+  let requestId = null;   // the same grant keeps its ID until it succeeds, so a retry never pays twice
   mount.innerHTML = `
   <div class="list-pane-title" style="margin-bottom:8px">Grant Coins</div>
-  <div class="text-xs text-muted" style="margin-bottom:16px">Grant coins to a user by handle with an amount (1–10000) and a reason.</div>
+  <div class="text-xs text-muted" style="margin-bottom:16px">Grant coins to a user by their email, with an amount (1–10000) and a reason. The user is told in the bell.</div>
 
   <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);padding:20px;max-width:460px;margin-bottom:24px">
     <div style="display:flex;flex-direction:column;gap:12px">
       <div>
-        <label class="auth-label">User handle</label>
-        <input class="input" id="grant-by-handle-inp" placeholder="e.g. user-0873">
+        <label class="auth-label">User email</label>
+        <input class="input" id="grant-by-email-inp" type="email" placeholder="e.g. priya@example.com">
       </div>
       <div>
         <label class="auth-label">Amount (1 - 10000)</label>
@@ -5189,50 +5224,31 @@ function renderSuperAdminCoinsView(mount) {
       </div>
       <div>
         <label class="auth-label">Reason *</label>
-        <input class="input" id="grant-by-reason-inp" placeholder="e.g. Community promotion award">
+        <input class="input" id="grant-by-reason-inp" maxlength="200" placeholder="e.g. Community promotion award">
       </div>
-      <button class="btn btn-primary" id="do-grant-by-handle-btn">Grant coins</button>
+      <button class="btn btn-primary" id="do-grant-by-email-btn">Grant coins</button>
     </div>
   </div>`;
 
-  document.getElementById('do-grant-by-handle-btn')?.addEventListener('click', () => {
-    const handle = document.getElementById('grant-by-handle-inp')?.value.trim();
+  ['grant-by-email-inp', 'grant-by-amount-inp', 'grant-by-reason-inp'].forEach(id =>
+    document.getElementById(id)?.addEventListener('input', () => { requestId = null; }));
+
+  document.getElementById('do-grant-by-email-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const email = document.getElementById('grant-by-email-inp')?.value.trim();
     const amount = parseInt(document.getElementById('grant-by-amount-inp')?.value, 10);
     const reason = document.getElementById('grant-by-reason-inp')?.value.trim();
-
-    if (!handle) { toast('User handle is required', 'error'); return; }
+    if (!email) { toast('User email is required', 'error'); return; }
     if (isNaN(amount) || amount < 1 || amount > 10000) { toast('Amount must be between 1 and 10000', 'error'); return; }
     if (!reason) { toast('Reason is required', 'error'); return; }
-
-    const targetUser = getUserByHandle(handle);
-    if (!targetUser) { toast(`User "${handle}" not found`, 'error'); return; }
-
-    targetUser.coins += amount;
-    if (!STATE.ledger) STATE.ledger = [];
-    STATE.ledger.push({
-      id: uid(),
-      userId: targetUser.id,
-      type: 'grant',
-      amount,
-      note: reason,
-      at: Date.now()
-    });
-
-    if (!STATE.notifications) STATE.notifications = [];
-    STATE.notifications.push({
-      id: uid(),
-      userId: targetUser.id,
-      text: `${amount} coins were granted to your account by staff. Reason: ${reason}`,
-      read: false,
-      createdAt: Date.now()
-    });
-
-    audit('grant_coins', `Granted ${amount} coins to ${targetUser.handle} — ${reason}`);
-    saveState();
-    toast(`Granted ${amount} coins to ${targetUser.handle}`, 'success');
-
-    // Clear form
-    document.getElementById('grant-by-handle-inp').value = '';
+    if (!requestId) requestId = newRequestId();
+    btn.disabled = true;
+    const res = await API.grantCoinsByEmail(email, amount, reason, requestId);
+    btn.disabled = false;
+    if (!res.ok) { toast(res.error, 'error'); return; }
+    requestId = null;
+    toast(`Granted ${amount} coins to ${email}. Their balance is now ${res.coins}.`, 'success');
+    document.getElementById('grant-by-email-inp').value = '';
     document.getElementById('grant-by-reason-inp').value = '';
   });
 }

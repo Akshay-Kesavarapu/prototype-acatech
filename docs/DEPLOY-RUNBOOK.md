@@ -389,3 +389,17 @@ Website version `?v=20261220_3` (push the prototype to GitHub Pages).
 Owner decision: posts show the poster's real (display) name instead of the made-up "user-1234" handle, which was random per browser (other people's posts showed "user-unknown"). Posts with no saved name show "HireTrainers user". Removed posts keep the old name.
 
 Notes: posts made before this fix have no stored name and keep showing "HireTrainers user" (test data only; delete them or post again). When someone changes their name, their live posts get the new name the next time the app saves their profile (sign-in or profile save).
+
+## Fix 18: staff screens on the server (20 Dec 2026)
+New functions in the `groups` codebase: `getStaffOverview`, `getAuditLog`, `adminDeleteAccount`. Changed: `grantCoins` (finds the person by email). The Users page uses the existing `listAuthUsers` (`default` codebase).
+
+```powershell
+firebase deploy --only "functions:groups:getStaffOverview,functions:groups:getAuditLog,functions:groups:adminDeleteAccount,functions:groups:grantCoins"
+```
+No rule or index changes. Website version `?v=20261220_4` (push the prototype to GitHub Pages).
+
+What changed (these screens used browser-only data before; nothing reached the server):
+- **Grant coins** (super-admin): enter the user's email, amount and reason. The server adds the coins, writes the coin history and the audit log, and tells the user in the bell. The same grant is never paid twice on a retry.
+- **Users** (super-admin): the real list of user accounts (staff accounts stay on the Roles page), with search. **Delete account** needs a reason and typing DELETE, and deletes at once: jobs removed (applicants told), applications withdrawn (posters told), files, coins, notifications and sign-in deleted. Staff accounts cannot be deleted here.
+- **Overview** (staff): counts from the server: users, open jobs, groups, open reports, training requests waiting, trainings listed, removed jobs; plus the last 5 audit lines.
+- **Audit log** (staff): the server's audit log, newest first, 50 at a time with "Load older entries".

@@ -1030,6 +1030,55 @@
       }
     },
 
+    // ── Staff screens (owner decisions, 20 Dec 2026): all read and write the server ──
+    async grantCoinsByEmail(email, amount, reason, requestId) {
+      try {
+        const data = await callServer('grantCoins', {
+          targetEmail: String(email || '').trim(), amount: Number(amount), reason: String(reason || '').trim(), requestId
+        });
+        return { ok: !!data.success, coins: Number(data.coins || 0), duplicate: Boolean(data.duplicate) };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not grant coins.' };
+      }
+    },
+
+    async getStaffOverview() {
+      try {
+        const data = await callServer('getStaffOverview');
+        return { ok: true, counts: data.counts || {}, recentAudit: data.recentAudit || [] };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not load the overview.' };
+      }
+    },
+
+    async getAuditLog(before) {
+      try {
+        const data = await callServer('getAuditLog', before ? { before } : {});
+        return { ok: true, entries: data.entries || [], nextBefore: data.nextBefore || null };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not load the audit log.' };
+      }
+    },
+
+    // Every account (super-admin only), from Firebase sign-in records.
+    async listAccounts() {
+      try {
+        const data = await callServer('listAuthUsers');
+        return { ok: true, users: data.users || [] };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not load accounts.' };
+      }
+    },
+
+    async adminDeleteAccount(uid, reason) {
+      try {
+        await callServer('adminDeleteAccount', { uid, reason, confirm: 'DELETE' });
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not delete the account.' };
+      }
+    },
+
     // ─────────────────────────────────────────────
     // Private Resume Drive (Firebase Storage)
     // ─────────────────────────────────────────────
