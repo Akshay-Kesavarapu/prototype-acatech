@@ -332,155 +332,6 @@
       }
     },
 
-    async getEnrollment(trainingId, userId) {
-      await delay(80);
-
-      const uidToCheck = userId || currentUserId;
-
-      if (!uidToCheck) return null;
-
-      const key = `${trainingId}_${uidToCheck}`;
-
-      return DB.enrollments[key] ? clone(DB.enrollments[key]) : null;
-    },
-
-    async duplicateTraining(trainingId) {
-      await delay(150);
-
-      const user = DB.users.find(u => u.id === currentUserId);
-
-      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return {
-          ok: false,
-          error: 'Not allowed: Staff privileges required.'
-        };
-      }
-
-      const source = DB.trainings.find(t => t.id === trainingId);
-
-      if (!source) return { ok: false, error: 'Training not found' };
-
-      const newTraining = clone(source);
-      newTraining.id = uid();
-      newTraining.title = 'Copy of ' + source.title;
-      newTraining.status = 'draft';
-      newTraining.enrolledCount = 0;
-      newTraining.createdAt = Date.now();
-
-      const idx = DB.trainings.findIndex(t => t.id === trainingId);
-
-      DB.trainings.splice(idx + 1, 0, newTraining);
-
-      DB.auditLog.unshift({
-        id: uid(),
-        time: Date.now(),
-        who: user.email,
-        action: 'duplicate_training',
-        detail: `Duplicated training: "${source.title}" -> "${newTraining.title}"`
-      });
-
-      return { ok: true, training: clone(newTraining) };
-    },
-
-    async toggleHideTraining(trainingId) {
-      await delay(150);
-
-      const user = DB.users.find(u => u.id === currentUserId);
-
-      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return {
-          ok: false,
-          error: 'Not allowed: Staff privileges required.'
-        };
-      }
-
-      const training = DB.trainings.find(t => t.id === trainingId);
-
-      if (!training) return { ok: false, error: 'Training not found' };
-
-      const willHide = training.status !== 'hidden';
-
-      training.status = willHide ? 'hidden' : 'published';
-
-      DB.auditLog.unshift({
-        id: uid(),
-        time: Date.now(),
-        who: user.email,
-        action: willHide ? 'hide_training' : 'unhide_training',
-        detail: `${willHide ? 'Hid' : 'Unhid'} training: "${training.title}"`
-      });
-
-      return {
-        ok: true,
-        status: training.status,
-        training: clone(training)
-      };
-    },
-
-    async deleteTraining(trainingId) {
-      await delay(180);
-
-      const user = DB.users.find(u => u.id === currentUserId);
-
-      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return {
-          ok: false,
-          error: 'Not allowed: Staff privileges required.'
-        };
-      }
-
-      const idx = DB.trainings.findIndex(t => t.id === trainingId);
-
-      if (idx === -1) return { ok: false, error: 'Training not found' };
-
-      const training = DB.trainings[idx];
-      const enrolledCount = training.enrolledCount || 0;
-
-      DB.trainings.splice(idx, 1);
-      delete DB.privateLinks[trainingId];
-
-      DB.auditLog.unshift({
-        id: uid(),
-        time: Date.now(),
-        who: user.email,
-        action: 'delete_training',
-        detail: `Deleted training: "${training.title}" (had ${enrolledCount} enrolled learners)`
-      });
-
-      return { ok: true };
-    },
-
-    async getEnrolledCount(trainingId) {
-      await delay(100);
-
-      const user = DB.users.find(u => u.id === currentUserId);
-
-      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return {
-          ok: false,
-          error: 'Not allowed: Staff privileges required.'
-        };
-      }
-
-      const training = DB.trainings.find(t => t.id === trainingId);
-
-      if (!training) return { ok: false, error: 'Training not found' };
-
-      DB.auditLog.unshift({
-        id: uid(),
-        time: Date.now(),
-        who: user.email,
-        action: 'view_enrolled_count',
-        detail: `Viewed enrolled count (${training.enrolledCount || 0}) for training: "${training.title}"`
-      });
-
-      return {
-        ok: true,
-        count: training.enrolledCount || 0,
-        title: training.title
-      };
-    },
-
     // ─────────────────────────────────────────────
     // Profile Management (name and phone are saved to users/{uid} on the server)
     // ─────────────────────────────────────────────
@@ -566,55 +417,6 @@
       });
 
       return { ok: true, user: clone(user) };
-    },
-
-    async deleteAccount(userId) {
-      await delay(200);
-
-      const targetId = userId || currentUserId;
-
-      if (!targetId) return { ok: false, error: 'Authentication required' };
-
-      const idx = DB.users.findIndex(u => u.id === targetId);
-
-      if (idx === -1) return { ok: false, error: 'User not found' };
-
-      const user = DB.users[idx];
-
-      DB.users.splice(idx, 1);
-      DB.jobs = DB.jobs.filter(j => j.posterId !== targetId);
-      DB.applications = DB.applications.filter(a => a.applicantId !== targetId);
-      DB.ledger = DB.ledger.filter(l => l.userId !== targetId);
-
-      DB.auditLog.unshift({
-        id: uid(),
-        time: Date.now(),
-        who: user.email,
-        action: 'delete_account',
-        detail: `Permanently deleted account: ${user.email} (${user.displayName})`
-      });
-
-      if (currentUserId === targetId) {
-        currentUserId = null;
-      }
-
-      return { ok: true };
-    },
-
-    async logAudit(action, detail) {
-      await delay(50);
-
-      const user = DB.users.find(u => u.id === currentUserId);
-
-      DB.auditLog.unshift({
-        id: uid(),
-        time: Date.now(),
-        who: user ? user.email : 'system',
-        action,
-        detail
-      });
-
-      return { ok: true };
     },
 
     // ─────────────────────────────────────────────
@@ -743,11 +545,6 @@
     // ─────────────────────────────────────────────
 
     // First page of the Jobs list (20 newest open jobs). Kept for older callers.
-    async getJobs() {
-      const page = await this.getJobsPage();
-      if (page.ok) DB.jobs = clone(page.jobs);
-      return clone(DB.jobs);
-    },
 
     // Jobs page, 20 at a time. Pass the previous answer's nextCursor for the next 20.
     async getJobsPage(cursor) {
@@ -805,14 +602,6 @@
         console.error('Loading my postings failed:', error);
         return null;
       }
-    },
-
-    async getJob(id) {
-      const jobs = await this.getJobs();
-
-      const job = jobs.find(item => item.id === id);
-
-      return job ? clone(job) : null;
     },
 
     async postJob(jobData) {
@@ -1431,73 +1220,6 @@
     // ─────────────────────────────────────────────
     // Staff & Superadmin Features (currently local-only)
     // ─────────────────────────────────────────────
-
-    async getAuditLog() {
-      await delay(100);
-
-      const user = DB.users.find(u => u.id === currentUserId);
-
-      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return {
-          ok: false,
-          error: 'Access denied: staff privileges required.'
-        };
-      }
-
-      return {
-        ok: true,
-        log: clone(DB.auditLog)
-      };
-    },
-
-    async getUsers() {
-      await delay(100);
-
-      const user = DB.users.find(u => u.id === currentUserId);
-
-      if (!user || (user.role !== 'admin' && user.role !== 'super-admin')) {
-        return {
-          ok: false,
-          error: 'Access denied.'
-        };
-      }
-
-      return {
-        ok: true,
-        users: clone(DB.users)
-      };
-    },
-
-    async updateUserRole(targetUserId, newRole) {
-      await delay(150);
-
-      const user = DB.users.find(u => u.id === currentUserId);
-
-      if (!user || user.role !== 'super-admin') {
-        return {
-          ok: false,
-          error: 'Only Super-Admin can modify user roles.'
-        };
-      }
-
-      const target = DB.users.find(u => u.id === targetUserId);
-
-      if (!target) {
-        return { ok: false, error: 'Target user not found.' };
-      }
-
-      target.role = newRole;
-
-      DB.auditLog.unshift({
-        id: uid(),
-        time: Date.now(),
-        who: user.email,
-        action: 'role_change',
-        detail: `Changed role of ${target.email} to ${newRole}`
-      });
-
-      return { ok: true, user: clone(target) };
-    },
 
     // ─────────────────────────────────────────────
     // Referral (server; owner decisions 20 Dec 2026)

@@ -420,3 +420,14 @@ Owner decisions:
 - Me → Refer & Earn shows the code, Copy code / Copy link, and counts only: friends joined, rewarded (x/20), coins earned. No names.
 
 Note: the old browser-only referral code is replaced; any codes made before this fix existed only in a browser.
+
+## Fix 20: remove browser-only leftovers (20 Dec 2026)
+Website only; no server deploy. Website version `?v=20261220_6` (push the prototype to GitHub Pages).
+
+Removed (none of it reached the server, and the screens now use the server instead):
+- Fake API methods: `getUsers`, `updateUserRole`, `getJobs`, `getJob`, `getEnrollment`, `getEnrolledCount`, `duplicateTraining`, `toggleHideTraining`, `deleteTraining`, `deleteAccount`, `logAudit`, and an old browser-only `getAuditLog`.
+- **Bug fixed:** that old `getAuditLog` had the same name as the new server one and, being later in the file, replaced it, so the Audit log page would still have shown browser data. Now only the server version exists.
+- The browser's own audit log and its notices list, the KYC "waiting actions" queue (KYC no longer blocks anything), the 48-hour expiry timer, and the local job-removal notices.
+- The old training form and "paste a template" screens (replaced by the request form and the staff publish form in Fix 11).
+
+Kept on purpose: the KYC screen (owner: leave it for now).
