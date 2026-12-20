@@ -14,7 +14,7 @@ const goodJob = { title: "Python trainer", groupId: "", skills: ["python"], spot
 
 test("every user function refuses signed-out callers", async () => {
   for (const name of ["ensureMyWallet", "getMyWallet", "createJob", "getPublicJobs",
-    "saveDriveFileMetadata", "createJobApplication", "spendCoins"]) {
+    "saveDriveFileMetadata", "createJobApplication"]) {
     await expectCode(fns[name](anonymous({})), "unauthenticated");
   }
 });
@@ -22,7 +22,7 @@ test("every user function refuses signed-out callers", async () => {
 test("every user function refuses an unverified email", async () => {
   addUser("u1", { verified: false });
   for (const name of ["ensureMyWallet", "getMyWallet", "createJob", "getPublicJobs",
-    "saveDriveFileMetadata", "createJobApplication", "spendCoins"]) {
+    "saveDriveFileMetadata", "createJobApplication"]) {
     await expectCode(fns[name](asUser("u1", { verified: false, data: {} })),
       "failed-precondition", "EMAIL_NOT_VERIFIED");
   }

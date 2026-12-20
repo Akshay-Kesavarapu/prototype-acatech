@@ -277,7 +277,7 @@ New functions in the `groups` codebase: `requestAccountDeletion`, `cancelAccount
 `lib/guards.js` changed (a locked account is refused with "This account is set to be deleted"). Almost every `groups` function uses it, so redeploy all of them. They are listed by name because `enforceDriveQuota` still cannot be deployed (missing IAM permissions); it is left out on purpose. The `default` codebase does not need redeploying (its functions are staff-only, and staff accounts cannot be deleted). In `accounts`, only `syncMyAccount` changed.
 
 ```powershell
-firebase deploy --only "functions:groups:createGroup,functions:groups:updateGroupInfo,functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:ensureMyWallet,functions:groups:getMyWallet,functions:groups:spendCoins,functions:groups:grantCoins,functions:groups:createJob,functions:groups:getPublicJobs,functions:groups:getGroupJobs,functions:groups:getGroups,functions:groups:getMyJobs,functions:groups:sendGroupMessage,functions:groups:getGroupMessages,functions:groups:saveDriveFileMetadata,functions:groups:createJobApplication,functions:groups:getMyJobApplications,functions:groups:decideApplication,functions:groups:withdrawApplication,functions:groups:closeJob,functions:groups:repostJob,functions:groups:removeJob,functions:groups:getResumeLink,functions:groups:sendJobMessage,functions:groups:getJobMessages,functions:groups:deleteDriveFile,functions:groups:getDriveUsage,functions:groups:getMyNotifications,functions:groups:markNotificationsRead,functions:groups:setBlocked,functions:groups:setMuted,functions:groups:getMyBlockList,functions:groups:submitReport,functions:groups:getReports,functions:groups:getReportedChat,functions:groups:resolveReport,functions:groups:submitTrainingRequest,functions:groups:getMyTrainingRequests,functions:groups:getTrainingRequests,functions:groups:decideTrainingRequest,functions:groups:createTraining,functions:groups:getTrainings,functions:groups:joinTraining,functions:groups:getMyLearning,functions:groups:getTrainingLink,functions:groups:setTrainingLink,functions:groups:requestAccountDeletion,functions:groups:cancelAccountDeletion,functions:groups:dailyCleanup"
+firebase deploy --only "functions:groups:createGroup,functions:groups:updateGroupInfo,functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:ensureMyWallet,functions:groups:getMyWallet,functions:groups:grantCoins,functions:groups:createJob,functions:groups:getPublicJobs,functions:groups:getGroupJobs,functions:groups:getGroups,functions:groups:getMyJobs,functions:groups:sendGroupMessage,functions:groups:getGroupMessages,functions:groups:saveDriveFileMetadata,functions:groups:createJobApplication,functions:groups:getMyJobApplications,functions:groups:decideApplication,functions:groups:withdrawApplication,functions:groups:closeJob,functions:groups:repostJob,functions:groups:removeJob,functions:groups:getResumeLink,functions:groups:sendJobMessage,functions:groups:getJobMessages,functions:groups:deleteDriveFile,functions:groups:getDriveUsage,functions:groups:getMyNotifications,functions:groups:markNotificationsRead,functions:groups:setBlocked,functions:groups:setMuted,functions:groups:getMyBlockList,functions:groups:submitReport,functions:groups:getReports,functions:groups:getReportedChat,functions:groups:resolveReport,functions:groups:submitTrainingRequest,functions:groups:getMyTrainingRequests,functions:groups:getTrainingRequests,functions:groups:decideTrainingRequest,functions:groups:createTraining,functions:groups:getTrainings,functions:groups:joinTraining,functions:groups:getMyLearning,functions:groups:getTrainingLink,functions:groups:setTrainingLink,functions:groups:requestAccountDeletion,functions:groups:cancelAccountDeletion,functions:groups:dailyCleanup"
 ```
 ```powershell
 firebase deploy --only "functions:accounts:syncMyAccount"
@@ -306,7 +306,7 @@ What changed:
 
 Deploy all callable functions (the wrapper changed in every codebase). This list already includes everything from Fix 13. `enforceDriveQuota` is left out on purpose (still blocked; it is a Storage trigger, App Check does not apply to it).
 ```powershell
-firebase deploy --only "functions:groups:createGroup,functions:groups:updateGroupInfo,functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:ensureMyWallet,functions:groups:getMyWallet,functions:groups:spendCoins,functions:groups:grantCoins,functions:groups:createJob,functions:groups:getPublicJobs,functions:groups:getGroupJobs,functions:groups:getGroups,functions:groups:getMyJobs,functions:groups:sendGroupMessage,functions:groups:getGroupMessages,functions:groups:saveDriveFileMetadata,functions:groups:createJobApplication,functions:groups:getMyJobApplications,functions:groups:decideApplication,functions:groups:withdrawApplication,functions:groups:closeJob,functions:groups:repostJob,functions:groups:removeJob,functions:groups:getResumeLink,functions:groups:sendJobMessage,functions:groups:getJobMessages,functions:groups:deleteDriveFile,functions:groups:getDriveUsage,functions:groups:getMyNotifications,functions:groups:markNotificationsRead,functions:groups:setBlocked,functions:groups:setMuted,functions:groups:getMyBlockList,functions:groups:submitReport,functions:groups:getReports,functions:groups:getReportedChat,functions:groups:resolveReport,functions:groups:submitTrainingRequest,functions:groups:getMyTrainingRequests,functions:groups:getTrainingRequests,functions:groups:decideTrainingRequest,functions:groups:createTraining,functions:groups:getTrainings,functions:groups:joinTraining,functions:groups:getMyLearning,functions:groups:getTrainingLink,functions:groups:setTrainingLink,functions:groups:requestAccountDeletion,functions:groups:cancelAccountDeletion,functions:groups:dailyCleanup"
+firebase deploy --only "functions:groups:createGroup,functions:groups:updateGroupInfo,functions:groups:joinGroup,functions:groups:leaveGroup,functions:groups:ensureMyWallet,functions:groups:getMyWallet,functions:groups:grantCoins,functions:groups:createJob,functions:groups:getPublicJobs,functions:groups:getGroupJobs,functions:groups:getGroups,functions:groups:getMyJobs,functions:groups:sendGroupMessage,functions:groups:getGroupMessages,functions:groups:saveDriveFileMetadata,functions:groups:createJobApplication,functions:groups:getMyJobApplications,functions:groups:decideApplication,functions:groups:withdrawApplication,functions:groups:closeJob,functions:groups:repostJob,functions:groups:removeJob,functions:groups:getResumeLink,functions:groups:sendJobMessage,functions:groups:getJobMessages,functions:groups:deleteDriveFile,functions:groups:getDriveUsage,functions:groups:getMyNotifications,functions:groups:markNotificationsRead,functions:groups:setBlocked,functions:groups:setMuted,functions:groups:getMyBlockList,functions:groups:submitReport,functions:groups:getReports,functions:groups:getReportedChat,functions:groups:resolveReport,functions:groups:submitTrainingRequest,functions:groups:getMyTrainingRequests,functions:groups:getTrainingRequests,functions:groups:decideTrainingRequest,functions:groups:createTraining,functions:groups:getTrainings,functions:groups:joinTraining,functions:groups:getMyLearning,functions:groups:getTrainingLink,functions:groups:setTrainingLink,functions:groups:requestAccountDeletion,functions:groups:cancelAccountDeletion,functions:groups:dailyCleanup"
 ```
 ```powershell
 firebase deploy --only "functions:accounts:syncMyAccount"
@@ -431,3 +431,53 @@ Removed (none of it reached the server, and the screens now use the server inste
 - The old training form and "paste a template" screens (replaced by the request form and the staff publish form in Fix 11).
 
 Kept on purpose: the KYC screen (owner: leave it for now).
+
+## Fix 21: small backend fixes, and spendCoins removed from the code (20 Dec 2026)
+Website: `api.js` changed. It goes out with Fix 22 as `?v=20261220_8` (push both together to GitHub Pages).
+
+What changed:
+- **Daily clean-up can no longer get stuck.** Before, it looked only at the oldest 200 to 600 items. If those all had to be skipped (reported jobs or chats, trainings with payments, jobs warned but not yet due), nothing behind them was ever cleaned. Now it reads page after page (up to 10 pages of 200) until it has done 200 items.
+- **Unused job attachments:** the clean-up now lists the storage folder 500 files at a time (up to 2,000 a day) and remembers where it stopped in `system/cleanup`, so the next day carries on from there. Before, the first 1,000 files (all in use) could hide every unused one.
+- **Deleting an account** now lowers group member counts and training seat counts in one safe step, so a join at the same moment is not lost.
+- **Training requests:** the "at most N waiting" check and saving the request now happen together, so two clicks at the same moment cannot get past the limit.
+- **Reports:** reporting the same thing again after staff closed the first report no longer wipes staff's outcome and note. The closed report is kept under its own ID.
+- **Referral:** an account that is waiting to be deleted (or is staff) cannot use a code and is not paid.
+- **spendCoins removed from the code.** Nothing called it (checked on this branch and on `main`). It is **still live** in Firebase until you delete it: see `docs/DELETE-CHECKLIST.md`.
+- Not changed yet: job attachment uploads still have no per-person limit. See "Still open" below.
+
+Deploy (from `C:\develop\frontend(acatech)\prototype-acatech-foundation-rules-and-guards`):
+
+```powershell
+firebase deploy --only "functions:groups:dailyCleanup,functions:groups:adminDeleteAccount,functions:groups:submitTrainingRequest,functions:groups:submitReport,functions:groups:applyReferralCode,functions:groups:ensureMyWallet"
+```
+
+No index or rules change. Do **not** deploy the whole `groups` codebase until `spendCoins` is deleted live; if you ever do, answer **No** when it asks to delete `spendCoins`.
+
+Check after deploy: Firebase console > Firestore > `system` > `cleanup` appears after the next daily clean-up (it holds `orphanCheckedAt`).
+
+Still open: a signed-in, verified user can upload many 5 MB job attachments in one day (they are deleted after a day if never posted). A real limit needs either Storage rules that read Firestore (one extra permission in Google Cloud) or uploads through a function. Waiting for the owner's choice.
+
+## Fix 22: Terms, Privacy Policy and the sign-up tick box (20 Dec 2026)
+Website version `?v=20261220_8` (push the prototype to GitHub Pages). New files: `terms.html`, `privacy.html`, `legal.css`.
+
+What changed:
+- **Terms and Conditions** (`terms.html`) and **Privacy Policy** (`privacy.html`): one page each for everyone. Based on the old hiretrainers.in terms (liability, accuracy, Tamil Nadu law), rewritten for the new app (coins, job posts, chats, reports, trainings, 7-day account delete). The old "no direct contact" and "we pay trainers" rules were dropped (owner decision). The Privacy Policy lists what the app really stores and when it is deleted.
+- **Sign-up page 2** (email and Google) has a required tick box: "I am 18 or older and I agree to the Terms and Conditions and the Privacy Policy". Sign-up stops with a message if it is not ticked.
+- **The server records consent:** `syncMyAccount` saves `termsVersion` and `termsAcceptedAt` (the server's time) on `users/{uid}`. It accepts only the current version.
+- No "Download my data" (owner decision).
+
+Before launch (not done, needs you):
+- Fill in the highlighted placeholders in both pages: company name and postal address, Grievance Officer name and email.
+- Have a lawyer check both pages.
+- Accounts made before this fix have no consent record. They are test accounts; if any real ones exist at launch, they will need to agree once (not built).
+- If the pages change, change the version date in four places together: `terms.html`, `privacy.html`, `TERMS_VERSION` in `auth.js` and in `functions-accounts/index.js` (a test checks they match).
+
+Deploy:
+
+```powershell
+firebase deploy --only "functions:accounts:syncMyAccount"
+```
+
+Order: deploy the function first, then push the website. (The old function ignores the new field, so nothing breaks in between; the consent is just not saved until the function is deployed.)
+
+Check after deploy: sign up a test account, then in Firebase console > Firestore > `users` > that account, see `termsVersion: "2026-12-20"` and `termsAcceptedAt`.

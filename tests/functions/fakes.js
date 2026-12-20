@@ -283,10 +283,15 @@ const fakes = {
   "firebase-admin/storage": {
     getStorage: () => ({
       bucket: () => ({
-        async getFiles({ prefix = "" } = {}) {
-          return [Object.keys(world.files)
-            .filter(name => name.startsWith(prefix))
-            .map(name => ({ name, metadata: world.files[name] }))];
+        // Like Cloud Storage: names in order; with maxResults, one page and the next page token.
+        async getFiles({ prefix = "", maxResults, pageToken } = {}) {
+          const all = Object.keys(world.files).filter(name => name.startsWith(prefix)).sort()
+            .map(name => ({ name, metadata: world.files[name] }));
+          if (!maxResults) return [all];
+          const start = pageToken ? all.findIndex(file => file.name > pageToken) : 0;
+          const rows = start < 0 ? [] : all.slice(start, start + maxResults);
+          const more = start >= 0 && start + maxResults < all.length;
+          return [rows, more ? { prefix, maxResults, pageToken: rows[rows.length - 1].name } : null];
         },
         file: filePath => ({
           async delete() {

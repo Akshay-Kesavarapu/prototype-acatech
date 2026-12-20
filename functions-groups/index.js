@@ -601,55 +601,6 @@ exports.getMyWallet = onCall(async (request) => {
   };
 });
 
-// UNUSED BY THE APP. The browser chooses the amount here, which breaks the rule "the server
-// decides". Kept only until the owner confirms it can be deleted (see docs/DELETE-CHECKLIST.md).
-// Do not add new callers. Priced actions get their own function with a server-side price.
-exports.spendCoins = onCall(async (request) => {
-  const uid = requireVerified(request);
-  const amount = Number(request.data?.amount);
-  const note = cleanString(request.data?.note, 200) || "Coin spend";
-
-  if (!Number.isInteger(amount) || amount < 1 || amount > 10000) {
-    throw new HttpsError("invalid-argument", "Invalid coin amount.");
-  }
-
-  const db = getFirestore();
-  const ref = walletRef(db, uid);
-  const entry = ledgerRef(db, uid).doc();
-
-  const coins = await db.runTransaction(async (transaction) => {
-    await loadActiveProfile(uid, transaction);
-    const snapshot = await transaction.get(ref);
-
-    if (!snapshot.exists) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Wallet is not initialized. Please refresh and try again."
-      );
-    }
-
-    const balance = Number(snapshot.data().coins || 0);
-    if (balance < amount) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Insufficient coins. Please top up your wallet."
-      );
-    }
-
-    const nextBalance = balance - amount;
-    transaction.update(ref, { coins: nextBalance, updatedAt: FieldValue.serverTimestamp() });
-    transaction.create(entry, {
-      type: "spend",
-      amount: -amount,
-      note,
-      createdAt: FieldValue.serverTimestamp()
-    });
-    return nextBalance;
-  });
-
-  return { success: true, coins };
-});
-
 // Only a super-admin can grant coins to another account. A request ID makes a retry or a
 // double click safe: the same ID can never pay twice.
 exports.grantCoins = onCall(async (request) => {
@@ -2258,6 +2209,11 @@ exports.submitReport = onCall(async (request) => {
     }
 
     const now = Date.now();
+    // The earlier, closed report is kept under its own ID with staff's outcome and note.
+    if (existing.exists) {
+      const archiveId = `${reportId}_${Number(existing.data().createdAt) || now}`;
+      transaction.set(db.collection("reports").doc(archiveId), { ...existing.data(), id: archiveId });
+    }
     transaction.set(reportRef, {
       id: reportId,
       targetType,
@@ -2521,20 +2477,23 @@ function cleanCourse(data, now = Date.now()) {
 exports.submitTrainingRequest = onCall(async (request) => {
   const uid = requireVerified(request);
   const db = getFirestore();
-  const profile = await loadActiveProfile(uid);
-  assertNotStaff(request, profile);
   const course = cleanCourse({ ...(request.data || {}), requireLinkedin: true });
-
-  const pending = await db.collection("trainingRequests")
-    .where("requesterId", "==", uid).where("status", "==", "pending").limit(MAX_PENDING_TRAINING_REQUESTS + 1).get();
-  if (pending.docs.length >= MAX_PENDING_TRAINING_REQUESTS) {
-    throw new HttpsError("resource-exhausted",
-      `You already have ${MAX_PENDING_TRAINING_REQUESTS} requests waiting. Please wait for staff to review them.`);
-  }
-
   const ref = db.collection("trainingRequests").doc();
   const now = Date.now();
-  const item = {
+  const pendingQuery = db.collection("trainingRequests")
+    .where("requesterId", "==", uid).where("status", "==", "pending").limit(MAX_PENDING_TRAINING_REQUESTS + 1);
+
+  // The count and the new request happen together. The profile write makes two requests sent
+  // at the same moment take turns, so neither can slip past the limit.
+  const item = await db.runTransaction(async (transaction) => {
+    const profile = await loadActiveProfile(uid, transaction);
+    assertNotStaff(request, profile);
+    const pending = await transaction.get(pendingQuery);
+    if (pending.docs.length >= MAX_PENDING_TRAINING_REQUESTS) {
+      throw new HttpsError("resource-exhausted",
+        `You already have ${MAX_PENDING_TRAINING_REQUESTS} requests waiting. Please wait for staff to review them.`);
+    }
+    const created = {
     id: ref.id,
     requesterId: uid,
     // From the account, never from the form (owner decision).
@@ -2545,8 +2504,11 @@ exports.submitTrainingRequest = onCall(async (request) => {
     status: "pending",
     createdAt: now,
     updatedAt: now
-  };
-  await ref.set(item);
+    };
+    transaction.create(ref, created);
+    transaction.update(db.collection("users").doc(uid), { lastTrainingRequestAt: now });
+    return created;
+  });
   return { success: true, request: item };
 });
 
@@ -2847,6 +2809,21 @@ async function deleteRefs(db, refs) {
   }
 }
 
+// Reads a query page by page (oldest first), so items that must be skipped today (reported,
+// warned but not yet due, paid trainings) can never block the ones behind them.
+// Reads at most CLEANUP_PAGES pages per run.
+const CLEANUP_PAGES = 10;
+async function* pagesOf(query, field) {
+  let after;
+  for (let page = 0; page < CLEANUP_PAGES; page++) {
+    const next = after === undefined ? query : query.startAfter(after);
+    const snapshot = await next.limit(CLEANUP_BATCH).get();
+    for (const doc of snapshot.docs) yield doc;
+    if (snapshot.docs.length < CLEANUP_BATCH) return;
+    after = snapshot.docs[snapshot.docs.length - 1].data()[field];
+  }
+}
+
 async function chatMessageRefs(jobRef, applicantId) {
   const threadRef = jobRef.collection("threads").doc(applicantId);
   const messages = await threadRef.collection("messages").get();
@@ -2863,12 +2840,13 @@ async function warnAndRemoveQuietJobs(db, now, summary) {
   const quietSince = now - JOB_QUIET_DAYS * DAY_MS;
   // A little slack, because the run does not start at exactly the same second every day.
   const warnedLongEnough = now - JOB_QUIET_WARNING_DAYS * DAY_MS + 2 * 60 * 60 * 1000;
-  const snapshot = await db.collection("jobs").where("lastActivity", "<", warnBefore)
-    .orderBy("lastActivity", "asc").limit(CLEANUP_BATCH * 3).get();
-  const jobs = snapshot.docs.filter(doc => !doc.data().removed).slice(0, CLEANUP_BATCH);
+  const query = db.collection("jobs").where("lastActivity", "<", warnBefore).orderBy("lastActivity", "asc");
+  let done = 0;
 
-  for (const doc of jobs) {
+  for await (const doc of pagesOf(query, "lastActivity")) {
+    if (done >= CLEANUP_BATCH) break;
     const job = doc.data();
+    if (job.removed) continue;
     const lastActivity = Number(job.lastActivity) || 0;
     const warnedAt = Number(job.quietWarnedAt) || 0;
     const warnedForThisQuiet = warnedAt > lastActivity;
@@ -2888,6 +2866,7 @@ async function warnAndRemoveQuietJobs(db, now, summary) {
         });
       });
       summary.warned++;
+      done++;
       continue;
     }
 
@@ -2896,15 +2875,16 @@ async function warnAndRemoveQuietJobs(db, now, summary) {
         jobId: doc.id, uid: "system", byStaff: false, actor: null, reason: "", preview: doc, auto: { quietSince, notifyPoster: true }
       });
       if (removed) summary.jobsRemoved++;
+      done++;
     }
   }
 }
 
 async function deleteReadOnlyChats(db, now, summary) {
-  const snapshot = await db.collectionGroup("applications").where("chatDeleteAfter", "<", now)
-    .orderBy("chatDeleteAfter", "asc").limit(CLEANUP_BATCH * 3).get();
+  const query = db.collectionGroup("applications").where("chatDeleteAfter", "<", now)
+    .orderBy("chatDeleteAfter", "asc");
   let done = 0;
-  for (const doc of snapshot.docs) {
+  for await (const doc of pagesOf(query, "chatDeleteAfter")) {
     if (done >= CLEANUP_BATCH) break;
     const application = doc.data();
     // Deleted chats set chatDeleteAfter to null; reported chats are kept while the report is open.
@@ -2927,9 +2907,11 @@ async function deleteReadOnlyChats(db, now, summary) {
 }
 
 async function deleteRemovedJobs(db, now, summary) {
-  const snapshot = await db.collection("jobs").where("removedAt", "<", now - READ_ONLY_CHAT_DAYS * DAY_MS)
-    .orderBy("removedAt", "asc").limit(CLEANUP_BATCH).get();
-  for (const doc of snapshot.docs) {
+  const query = db.collection("jobs").where("removedAt", "<", now - READ_ONLY_CHAT_DAYS * DAY_MS)
+    .orderBy("removedAt", "asc");
+  let done = 0;
+  for await (const doc of pagesOf(query, "removedAt")) {
+    if (done >= CLEANUP_BATCH) break;
     if (!doc.data().removed) continue;
     const applications = await doc.ref.collection("applications").get();
     if (applications.docs.some(a => (Number(a.data().openReports) || 0) > 0)) continue;
@@ -2951,13 +2933,16 @@ async function deleteRemovedJobs(db, now, summary) {
     const path = doc.data().attachment?.path;
     if (path) await getStorage().bucket(STORAGE_BUCKET).file(path).delete().catch(() => {});
     summary.jobsDeleted++;
+    done++;
   }
 }
 
 async function deleteEndedTrainings(db, now, summary) {
-  const snapshot = await db.collection("trainings").where("endAt", "<", now - TRAINING_KEEP_DAYS * DAY_MS)
-    .orderBy("endAt", "asc").limit(CLEANUP_BATCH).get();
-  for (const doc of snapshot.docs) {
+  const query = db.collection("trainings").where("endAt", "<", now - TRAINING_KEEP_DAYS * DAY_MS)
+    .orderBy("endAt", "asc");
+  let done = 0;
+  for await (const doc of pagesOf(query, "endAt")) {
+    if (done >= CLEANUP_BATCH) break;
     const training = doc.data();
     // Payment records (step 2) must be kept; a training with payments is left for staff.
     const payments = await doc.ref.collection("payments").limit(1).get();
@@ -2985,12 +2970,38 @@ async function deleteEndedTrainings(db, now, summary) {
     const privateDocs = await doc.ref.collection("private").get();
     await deleteRefs(db, [...enrollments.docs.map(e => e.ref), ...privateDocs.docs.map(p => p.ref), doc.ref]);
     summary.trainingsDeleted++;
+    done++;
   }
 }
 
+// Lists the bucket a page at a time and remembers where it stopped, so files that are in use
+// can never hide the ones after them. Checks at most ORPHAN_PAGES pages per run.
+const ORPHAN_PAGES = 4;
+const ORPHAN_PAGE_SIZE = 500;
 async function deleteOrphanAttachments(db, now, summary) {
-  const [files] = await getStorage().bucket(STORAGE_BUCKET).getFiles({ prefix: "jobFiles/" });
-  for (const file of files.slice(0, CLEANUP_BATCH * 5)) {
+  const bucket = getStorage().bucket(STORAGE_BUCKET);
+  const stateRef = db.collection("system").doc("cleanup");
+  const state = await stateRef.get();
+  let pageToken = (state.exists && state.data().orphanPageToken) || undefined;
+  for (let page = 0; page < ORPHAN_PAGES; page++) {
+    const list = token => bucket.getFiles({
+      prefix: "jobFiles/", maxResults: ORPHAN_PAGE_SIZE, pageToken: token, autoPaginate: false
+    });
+    // A saved place that no longer works just means starting again from the beginning.
+    const [files, nextQuery] = await list(pageToken).catch(error => {
+      if (!pageToken) throw error;
+      pageToken = undefined;
+      return list(undefined);
+    });
+    await deleteOrphansIn(db, now, summary, files);
+    pageToken = nextQuery?.pageToken || undefined;
+    if (!pageToken) break;          // reached the end; next run starts from the beginning
+  }
+  await stateRef.set({ orphanPageToken: pageToken || null, orphanCheckedAt: now }, { merge: true });
+}
+
+async function deleteOrphansIn(db, now, summary, files) {
+  for (const file of files) {
     const created = Date.parse(file.metadata?.timeCreated || "") || 0;
     if (!created || now - created < ORPHAN_FILE_GRACE_MS) continue;
     const parts = file.name.split("/");
@@ -3157,8 +3168,10 @@ async function deleteAccountData(db, uid, profile, now) {
   for (const doc of enrollments.docs) {
     const trainingRef = db.collection("trainings").doc(doc.data().trainingId);
     const training = await trainingRef.get();
-    if (training.exists) {
-      await trainingRef.update({ enrolledCount: Math.max(0, (Number(training.data().enrolledCount) || 0) - 1) });
+    // Only seats they still held (not a cancelled place), counted atomically.
+    const held = ["joined", "paid"].includes(doc.data().status);
+    if (training.exists && held && (Number(training.data().enrolledCount) || 0) > 0) {
+      await trainingRef.update({ enrolledCount: FieldValue.increment(-1) });
     }
   }
 
@@ -3166,7 +3179,9 @@ async function deleteAccountData(db, uid, profile, now) {
   for (const groupId of listOf(profile, "joinedGroups")) {
     const groupRef = db.collection("groups").doc(groupId);
     const group = await groupRef.get();
-    if (group.exists) await groupRef.update({ memberCount: Math.max(0, (Number(group.data().memberCount) || 0) - 1) });
+    if (group.exists && (Number(group.data().memberCount) || 0) > 0) {
+      await groupRef.update({ memberCount: FieldValue.increment(-1) });
+    }
   }
 
   // Reports keep staff's record, without the person's name.
@@ -3423,6 +3438,10 @@ exports.applyReferralCode = onCall(async (request) => {
     if (!codeDoc.exists) throw new HttpsError("not-found", "This referral code is not valid.", { reason: "BAD_CODE" });
     const referrerUid = codeDoc.data().uid;
     if (referrerUid === uid) throw new HttpsError("invalid-argument", "You cannot use your own referral code.", { reason: "OWN_CODE" });
+    const me = await transaction.get(db.collection("users").doc(uid));
+    if (me.exists && ((me.data().status || "active") !== "active" || STAFF_ROLES.includes(me.data().role))) {
+      throw new HttpsError("failed-precondition", "This account cannot use a referral code.", { reason: "NOT_ACTIVE" });
+    }
     const owner = await transaction.get(db.collection("users").doc(referrerUid));
     if (!owner.exists || (owner.data().status || "active") !== "active" || STAFF_ROLES.includes(owner.data().role)) {
       throw new HttpsError("not-found", "This referral code is not valid.", { reason: "BAD_CODE" });
@@ -3446,14 +3465,19 @@ async function payReferralIfDue(db, uid) {
   const newWallet = walletRef(db, uid);
   const referrerWallet = walletRef(db, referrerUid);
   const referrerProfileRef = db.collection("users").doc(referrerUid);
+  const myProfileRef = db.collection("users").doc(uid);
   const now = Date.now();
 
   return db.runTransaction(async (transaction) => {
-    const [referral, codeDoc, wallet, refWallet, refProfile] = await Promise.all([
+    const [referral, codeDoc, wallet, refWallet, refProfile, myProfile] = await Promise.all([
       transaction.get(referralRef), transaction.get(codeRef), transaction.get(newWallet),
-      transaction.get(referrerWallet), transaction.get(referrerProfileRef)
+      transaction.get(referrerWallet), transaction.get(referrerProfileRef), transaction.get(myProfileRef)
     ]);
     if (!referral.exists || referral.data().state !== "pending") return 0;
+    // Nothing is paid to an account that is being deleted or is staff; it stays pending.
+    // (A brand-new account may have no profile yet: the sign-up saves it just after the code.)
+    if (myProfile.exists && ((myProfile.data().status || "active") !== "active" ||
+        STAFF_ROLES.includes(myProfile.data().role))) return 0;
 
     const referrerOk = codeDoc.exists && refProfile.exists &&
       (refProfile.data().status || "active") === "active" && !STAFF_ROLES.includes(refProfile.data().role);

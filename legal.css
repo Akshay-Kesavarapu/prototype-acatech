@@ -1,0 +1,18 @@
+/* Shared look for terms.html and privacy.html (plain pages, no app code). */
+:root { --bg: #ffffff; --text: #1f2328; --muted: #5b6470; --line: #e5e7eb; --brand: #e3a63a; --note: #fff7e6; }
+[data-theme="dark"] { --bg: #0f1115; --text: #e6e8eb; --muted: #9aa3ad; --line: #2a2f37; --note: #2a2414; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.65 "Figtree", system-ui, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+a { color: var(--brand); }
+.top { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 24px; font-size: 14px; }
+.brand { font-weight: 800; color: var(--text); text-decoration: none; }
+.brand b { color: var(--brand); }
+h1 { font-size: 28px; line-height: 1.25; margin: 0 0 6px; }
+h2 { font-size: 18px; margin: 28px 0 8px; }
+.meta { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+.draft { background: var(--note); border: 1px solid var(--brand); border-radius: 10px; padding: 10px 14px; font-size: 13px; margin-bottom: 20px; }
+ul { padding-left: 20px; }
+li { margin: 4px 0; }
+.placeholder { background: var(--note); padding: 0 4px; border-radius: 4px; }
+footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }

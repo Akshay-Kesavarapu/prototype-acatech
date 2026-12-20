@@ -16,6 +16,8 @@ setGlobalOptions({
 });
 
 const ROLES = ["user", "admin", "super-admin"];
+// Version of terms.html and privacy.html. Keep in step with TERMS_VERSION in auth.js.
+const TERMS_VERSION = "2026-12-20";
 
 // Old layout (test data only): staff had their own collections. They are read once, to carry
 // a person's details into their users/{uid} record, and are never written or deleted here.
@@ -105,6 +107,14 @@ exports.syncMyAccount = onCall(async (request) => {
       }
     }
 
+    // Consent (owner decision, 20 Dec 2026): the sign-up tick box sends the version agreed to.
+    // Only the current version is accepted; the date is the server's, never the browser's.
+    if (input.acceptTermsVersion === TERMS_VERSION &&
+        (!current.exists || current.data().termsVersion !== TERMS_VERSION)) {
+      profile.termsVersion = TERMS_VERSION;
+      profile.termsAcceptedAt = FieldValue.serverTimestamp();
+    }
+
     transaction.set(ref, { ...carriedOver, ...profile }, { merge: true });
 
     // What the record holds after this write, for the app to show.
@@ -135,6 +145,7 @@ exports.syncMyAccount = onCall(async (request) => {
       phone: saved.phone || "",
       photoURL: saved.photoURL || "",
       status: saved.status || "active",
+      termsVersion: saved.termsVersion || "",
       // Set while the account waits to be deleted (owner decision: 7 days).
       deleteAfter: Number(saved.deleteAfter) || null
     }

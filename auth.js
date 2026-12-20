@@ -136,10 +136,13 @@ async function syncAccountWithServer(details = {}) {
   const result = await syncMyAccount({
     displayName: details.displayName || '',
     phone: details.phone || '',
-    photoURL: details.photo || ''
+    photoURL: details.photo || '',
+    acceptTermsVersion: termsAcceptedVersion
   });
 
-  return result.data?.profile || null;
+  const saved = result.data?.profile || null;
+  if (saved?.termsVersion === TERMS_VERSION) termsAcceptedVersion = '';
+  return saved;
 }
 
 /* The app keeps profiles in memory only, so after a reload it must take the saved
@@ -330,6 +333,10 @@ async function syncFirebaseRole(firebaseUser, profile) {
 
 /* ───────────────────────── Auth state ───────────────────────── */
 
+// Version of terms.html and privacy.html. Keep in step with TERMS_VERSION in functions-accounts.
+const TERMS_VERSION = '2026-12-20';
+// Set when the sign-up tick box is ticked; sent with the next account save, then cleared.
+let termsAcceptedVersion = '';
 let authScreen = 'signin'; // 'signin' | 'signup' (page 1) | 'signup2' (page 2) | 'verify_email' | 'forgot'
 let signupMethod = 'email'; // 'email' | 'google'  (which door the person came through)
 let signupDraft = { name: '', email: '', pass: '' }; // page-1 answers, kept in memory only
@@ -669,13 +676,13 @@ function signUpStep2HTML() {
           <div style="font-size:11px; color:var(--muted); margin-top:4px;">A code can only be added now, while signing up.</div>
         </div>
 
+        <label class="signup-terms" for="s2-terms">
+          <input type="checkbox" id="s2-terms">
+          <span>I am 18 or older and I agree to the <a href="terms.html" target="_blank" rel="noopener">Terms and Conditions</a> and the <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a>. <span class="field-required">*</span></span>
+        </label>
+
         <button class="btn btn-green w-full" id="s2-finish-btn" type="button" style="margin-top:18px;">${isGoogle ? 'Finish' : 'Create account'}</button>
       </form>
-
-      <div class="signup-legal">
-        By creating an account, you agree to HireTrainers'<br>
-        <a href="#" onclick="return false;">Terms of Service</a> and <a href="#" onclick="return false;">Privacy Policy</a>.
-      </div>
 
       <div class="signup-footer-signin">
         ${isGoogle
@@ -1204,6 +1211,10 @@ async function doSignUpFinish() {
   if (!phone || !isValidIndianPhone(phone)) {
     return signupFail('Please enter a valid 10-digit Indian mobile number');
   }
+  if (!document.getElementById('s2-terms')?.checked) {
+    return signupFail('Please accept the Terms and Conditions and Privacy Policy to continue.');
+  }
+  termsAcceptedVersion = TERMS_VERSION;
 
   const isGoogle = signupMethod === 'google';
   const defaultText = isGoogle ? 'Finish' : 'Create account';

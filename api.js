@@ -502,44 +502,6 @@
       };
     },
 
-    async deductCoins(userId, amount, note = '') {
-      try {
-        if (userId && userId !== currentUserId) {
-          return {
-            ok: false,
-            error: 'You can only spend coins from your own wallet.'
-          };
-        }
-
-        const { functions, httpsCallable } = await getFirebaseDataModules();
-
-        const call = httpsCallable(functions, 'spendCoins');
-
-        const result = await call({
-          amount: Number(amount),
-          note: String(note || 'Coin deduction')
-        });
-
-        const user = DB.users.find(u => u.id === currentUserId);
-
-        if (user) {
-          user.coins = Number(result.data?.coins || 0);
-        }
-
-        return {
-          ok: true,
-          coins: Number(result.data?.coins || 0)
-        };
-      } catch (error) {
-        console.error('Coin deduction failed:', error);
-
-        return {
-          ok: false,
-          error: error?.message || 'Could not deduct coins.'
-        };
-      }
-    },
-
     // ─────────────────────────────────────────────
     // Jobs & Postings (Firebase)
     // ─────────────────────────────────────────────

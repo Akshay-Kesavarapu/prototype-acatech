@@ -23,6 +23,12 @@ firebase functions:delete spendCoins --region asia-south1
 
 6. Never run plain `firebase deploy`. Always `firebase deploy --only functions:groups` (or `:accounts`, `:default`).
 
+## spendCoins: removed from the code on 20 Dec 2026 (Fix 21)
+- Checked: nothing in `app.js`, `auth.js` or any other website file called `API.deductCoins`, on this branch and on `main` (which GitHub Pages serves). `deductCoins` was the only caller of `spendCoins`. Nothing on the server called it. Coins are charged inside `createJob` itself.
+- Done in code: `exports.spendCoins` removed from `functions-groups/index.js`, `deductCoins` removed from `api.js`, tests and runbook deploy lists updated.
+- **Still live in Firebase** until you run the delete command above. Before you run it, open Firebase console > Functions > `spendCoins` > Metrics and check it shows 0 calls.
+- Until it is deleted live: if you ever deploy the whole `groups` codebase, the CLI will ask "delete spendCoins?". Answering **No** is safe; answering Yes deletes it.
+
 ## Also to delete later: `setUserRole`
 Since 19 Dec 2026 it refuses every call (roles are never changed; staff accounts are created with `createStaffAccount`). Delete it the same way once the live website has been updated and the console shows no calls for 7 days:
 

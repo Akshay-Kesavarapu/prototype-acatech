@@ -2228,6 +2228,20 @@ textarea.input { resize: none; }
   cursor: not-allowed;
 }
 
+/* Required consent tick box on sign-up page 2 */
+.signup-terms {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  cursor: pointer;
+}
+.signup-terms input { margin-top: 3px; width: 16px; height: 16px; flex: none; accent-color: var(--brand, #e3a63a); }
+.signup-terms a { color: inherit; text-decoration: underline; }
+
 /* Legal & Sign In row under the sheet */
 .signup-legal {
   margin-top: 18px;
