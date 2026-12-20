@@ -7217,13 +7217,10 @@ function renderMyLearningCardHTML(t, user) {
 // ═══════════════════════════════════════════════════════════════════════════════
 // REFER & EARN PROGRAM (PART 2)
 // ═══════════════════════════════════════════════════════════════════════════════
+// Owner decisions (20 Dec 2026): a code based on the name, made once by the server; both
+// people get 10 coins when the friend's email is verified; at most 20 rewards; counts only.
 function renderReferAndEarnCard(user) {
   if (!user || isStaff(user)) return '';
-  const code = user.referralCode;
-  if (!code) return '';
-  const refCount = user.referralCount || 0;
-  const coinsEarned = 0;
-
   return `
   <div class="refer-card" id="refer-and-earn-card">
     <div class="refer-card-header">
@@ -7233,20 +7230,20 @@ function renderReferAndEarnCard(user) {
       </div>
       <div style="font-size:12px; color:var(--muted);">Invite fellow trainers</div>
     </div>
-    <div style="font-size:13px; color:var(--muted); line-height:1.5;">
-      Share your unique referral code. Referral rewards are configured by the connected data source.
+    <div style="font-size:13px; color:var(--muted); line-height:1.5;" id="refer-rules">
+      Share your code. When a friend signs up with it and verifies their email, you both get 10 coins (up to 20 friends).
     </div>
-    
+
     <div class="refer-code-box">
       <div style="display:flex; flex-direction:column; flex:1; min-width:0;">
         <span style="font-size:10px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:0.05em;">Your Referral Code</span>
-        <span class="refer-code-val" id="refer-code-display">${escHtml(code)}</span>
+        <span class="refer-code-val" id="refer-code-display">Loading…</span>
       </div>
       <div style="display:flex; gap:6px; flex-shrink:0;">
-        <button type="button" class="btn btn-sm btn-primary" id="refer-copy-code-btn" style="padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px); font-size:clamp(11px, 1.8vw, 12px); min-height:clamp(28px, 4vw, 32px); min-width:unset;">
+        <button type="button" class="btn btn-sm btn-primary" id="refer-copy-code-btn" disabled style="padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px); font-size:clamp(11px, 1.8vw, 12px); min-height:clamp(28px, 4vw, 32px); min-width:unset;">
           Copy Code
         </button>
-        <button type="button" class="btn btn-sm btn-ghost" id="refer-copy-link-btn" style="padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px); font-size:clamp(11px, 1.8vw, 12px); min-height:clamp(28px, 4vw, 32px); min-width:unset;">
+        <button type="button" class="btn btn-sm btn-ghost" id="refer-copy-link-btn" disabled style="padding:clamp(4px, 1vw, 6px) clamp(8px, 2vw, 12px); font-size:clamp(11px, 1.8vw, 12px); min-height:clamp(28px, 4vw, 32px); min-width:unset;">
           Copy Link
         </button>
       </div>
@@ -7254,44 +7251,50 @@ function renderReferAndEarnCard(user) {
 
     <div class="refer-stats-row">
       <div class="refer-stat-cell">
-        <div class="refer-stat-num" id="refer-count-num">${refCount}</div>
-        <div class="refer-stat-lbl">Trainers Referred</div>
+        <div class="refer-stat-num" id="refer-joined-num">–</div>
+        <div class="refer-stat-lbl">Friends joined</div>
       </div>
       <div class="refer-stat-cell">
-        <div class="refer-stat-num" style="color:#16A34A;" id="refer-coins-num">+${coinsEarned}</div>
-        <div class="refer-stat-lbl">Coins Earned</div>
+        <div class="refer-stat-num" id="refer-rewarded-num">–</div>
+        <div class="refer-stat-lbl">Rewarded</div>
+      </div>
+      <div class="refer-stat-cell">
+        <div class="refer-stat-num" style="color:#16A34A;" id="refer-coins-num">–</div>
+        <div class="refer-stat-lbl">Coins earned</div>
       </div>
     </div>
   </div>`;
 }
 
-function bindReferCardEvents(user) {
-  if (!user || isStaff(user)) return;
-  const code = user.referralCode;
-  if (!code) return;
+async function bindReferCardEvents(user) {
+  if (!user || isStaff(user) || !document.getElementById('refer-and-earn-card')) return;
+  const res = await API.getMyReferral();
+  const codeEl = document.getElementById('refer-code-display');
+  if (!codeEl) return;   // the screen changed meanwhile
+  if (!res.ok) { codeEl.textContent = '—'; toast(res.error, 'error'); return; }
+  const code = res.code;
+  codeEl.textContent = code;
+  document.getElementById('refer-joined-num').textContent = res.joined;
+  document.getElementById('refer-rewarded-num').textContent = `${res.rewarded}/${res.maxRewards}`;
+  document.getElementById('refer-coins-num').textContent = `+${res.coinsEarned}`;
+  if (res.rewarded >= res.maxRewards) {
+    document.getElementById('refer-rules').textContent =
+      `You reached ${res.maxRewards} rewards. Friends who join with your code still get their ${res.bonus} coins.`;
+  }
 
-  document.getElementById('refer-copy-code-btn')?.addEventListener('click', (e) => {
-    const btn = e.currentTarget;
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(code);
-    }
+  const copied = (btn, text, message) => {
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
     const origHTML = btn.innerHTML;
     btn.innerHTML = `${ICONS.check} Copied!`;
     setTimeout(() => { btn.innerHTML = origHTML; }, 1500);
-    toast("Referral code " + code + " copied to clipboard!", "success");
-  });
-
-  document.getElementById('refer-copy-link-btn')?.addEventListener('click', (e) => {
-    const btn = e.currentTarget;
-    const link = window.location.origin + window.location.pathname + "#/auth/signup?ref=" + code;
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(link);
-    }
-    const origHTML = btn.innerHTML;
-    btn.innerHTML = `${ICONS.check} Copied!`;
-    setTimeout(() => { btn.innerHTML = origHTML; }, 1500);
-    toast("Referral link copied to clipboard!", "success");
-  });
+    toast(message, 'success');
+  };
+  const codeBtn = document.getElementById('refer-copy-code-btn');
+  const linkBtn = document.getElementById('refer-copy-link-btn');
+  [codeBtn, linkBtn].forEach(b => { if (b) b.disabled = false; });
+  codeBtn?.addEventListener('click', e => copied(e.currentTarget, code, `Referral code ${code} copied`));
+  linkBtn?.addEventListener('click', e => copied(e.currentTarget,
+    `${window.location.origin}${window.location.pathname}#/auth/signup?ref=${code}`, 'Referral link copied'));
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

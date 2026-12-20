@@ -664,8 +664,9 @@ function signUpStep2HTML() {
 
         <div class="auth-field">
           <label class="auth-label" for="s2-refcode">Referral code <span class="optional-tag">Optional</span></label>
-          <input class="input signup-input" type="text" id="s2-refcode" placeholder="Enter referral code" maxlength="10" autocomplete="off" style="text-transform:uppercase;">
+          <input class="input signup-input" type="text" id="s2-refcode" placeholder="e.g. PRIYA42" maxlength="11" autocomplete="off" style="text-transform:uppercase;">
           <div id="s2-refcode-msg" style="display:none; font-size:12px; margin-top:4px;"></div>
+          <div style="font-size:11px; color:var(--muted); margin-top:4px;">A code can only be added now, while signing up.</div>
         </div>
 
         <button class="btn btn-green w-full" id="s2-finish-btn" type="button" style="margin-top:18px;">${isGoogle ? 'Finish' : 'Create account'}</button>
@@ -884,26 +885,33 @@ function initReferralInput(inputId, msgId) {
     if (urlRef && !inp.value) inp.value = urlRef.toUpperCase();
   } catch (e) {}
 
+  // Checked on the server, a moment after typing stops (owner decision: the code can only be
+  // entered here, at sign-up, so a typo must be caught now).
+  let timer = null;
+  let asked = '';
   const checkCode = () => {
-    inp.value = inp.value.toUpperCase();
+    inp.value = inp.value.toUpperCase().replace(/\s+/g, '');
     const code = inp.value.trim();
+    clearTimeout(timer);
     if (!code) {
       if (msg) msg.style.display = 'none';
       return;
     }
-    if (window.API && typeof API.validateReferralCode === 'function') {
-      const check = API.validateReferralCode(code);
-      if (msg) {
-        msg.style.display = 'block';
-        if (check.ok) {
-          msg.style.color = '#16A34A';
-          msg.textContent = 'Valid referral from ' + check.referrer.displayName;
-        } else {
-          msg.style.color = '#EF4444';
-          msg.textContent = check.error || 'Invalid referral code';
-        }
+    if (msg) { msg.style.display = 'block'; msg.style.color = 'var(--muted)'; msg.textContent = 'Checking…'; }
+    timer = setTimeout(async () => {
+      if (!window.API || typeof API.checkReferralCode !== 'function') return;
+      asked = code;
+      const check = await API.checkReferralCode(code);
+      if (asked !== inp.value.trim() || !msg) return;   // the person kept typing
+      msg.style.display = 'block';
+      if (check.valid) {
+        msg.style.color = '#16A34A';
+        msg.textContent = 'Valid code. You and your friend each get 10 coins once your email is verified.';
+      } else {
+        msg.style.color = '#EF4444';
+        msg.textContent = check.ok ? 'This code is not valid. Check it, or leave the box empty.' : (check.error || 'Could not check the code.');
       }
-    }
+    }, 500);
   };
   inp.addEventListener('input', checkCode);
   if (inp.value) checkCode();
@@ -1159,15 +1167,17 @@ async function finishRegistration(firebaseUser, { name, phone }) {
   });
   await syncFirebaseRole(firebaseUser, user);
 
+  // Referral (owner decision): used once, now, on the server. The coins arrive when the email
+  // is verified (at once for Google sign-ups).
   const refCode = document.getElementById('s2-refcode')?.value.trim().toUpperCase();
   if (refCode && window.API && typeof API.applyReferralCode === 'function') {
-    try {
-      const refRes = await API.applyReferralCode(user.id, refCode);
-      if (refRes.ok) {
-        user.coins = refRes.newUserCoins;
-      }
-    } catch (e) {
-      console.warn('Referral apply error:', e);
+    const refRes = await API.applyReferralCode(refCode);
+    if (!refRes.ok) {
+      toast(`Your account was created, but the referral code was not used: ${refRes.error}`, 'error');
+    } else if (refRes.bonus) {
+      toast(`Referral code used: ${refRes.bonus} bonus coins added.`, 'success');
+    } else {
+      toast('Referral code saved. You and your friend each get 10 coins once you verify your email.', 'info');
     }
   }
 

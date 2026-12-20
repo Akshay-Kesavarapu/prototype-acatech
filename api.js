@@ -1500,125 +1500,37 @@
     },
 
     // ─────────────────────────────────────────────
-    // Referral System (currently local-only)
+    // Referral (server; owner decisions 20 Dec 2026)
     // ─────────────────────────────────────────────
 
-    validateReferralCode(code) {
-      if (!code || typeof code !== 'string') {
-        return { ok: false, error: 'Invalid referral code.' };
+    // Sign-up screen: is this code valid? (works before the account exists)
+    async checkReferralCode(code) {
+      try {
+        const data = await callServer('checkReferralCode', { code });
+        return { ok: true, valid: Boolean(data.valid) };
+      } catch (error) {
+        return { ok: false, valid: false, error: error?.message || 'Could not check the code.' };
       }
-
-      const upperCode = code.trim().toUpperCase();
-
-      const referrer = DB.users.find(u => u.referralCode === upperCode);
-
-      if (!referrer) {
-        return { ok: false, error: 'Referral code not found.' };
-      }
-
-      return {
-        ok: true,
-        referrer: {
-          id: referrer.id,
-          displayName: referrer.displayName,
-          handle: referrer.handle
-        }
-      };
     },
 
-    async applyReferralCode(newUserId, code) {
-      await delay(150);
-
-      if (!code || typeof code !== 'string') {
-        return { ok: false, error: 'Invalid referral code.' };
+    // Right after sign-up. Pays at once if the email is already verified (Google).
+    async applyReferralCode(code) {
+      try {
+        const data = await callServer('applyReferralCode', { code });
+        return { ok: true, pending: Boolean(data.pending), bonus: Number(data.bonus) || 0 };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not use the referral code.' };
       }
-
-      const upperCode = code.trim().toUpperCase();
-
-      const newUser = DB.users.find(u => u.id === newUserId);
-
-      if (!newUser) {
-        return { ok: false, error: 'New user not found.' };
-      }
-
-      if (newUser.referredBy) {
-        return {
-          ok: false,
-          error: 'You have already used a referral code.'
-        };
-      }
-
-      if (newUser.role === 'super-admin') {
-        return {
-          ok: false,
-          error: 'Super-admin cannot use referral codes.'
-        };
-      }
-
-      if (newUser.referralCode === upperCode) {
-        return {
-          ok: false,
-          error: 'You cannot use your own referral code.'
-        };
-      }
-
-      const referrer = DB.users.find(u => u.referralCode === upperCode);
-
-      if (!referrer) {
-        return { ok: false, error: 'Referral code not found.' };
-      }
-
-      if (referrer.role === 'super-admin') {
-        return { ok: false, error: 'Invalid referral code.' };
-      }
-
-      const now = Date.now();
-
-      referrer.referralCount = (referrer.referralCount || 0) + 1;
-      newUser.referredBy = referrer.id;
-
-      DB.auditLog.unshift({
-        id: uid(),
-        time: now,
-        who: newUser.email,
-        action: 'referral_applied',
-        detail: newUser.displayName + ' used code ' + upperCode +
-          ' (referrer: ' + referrer.email + ')'
-      });
-
-      return {
-        ok: true,
-        referrerCoins: referrer.coins || 0,
-        newUserCoins: newUser.coins || 0
-      };
     },
 
-    async getMyReferralStats(userId) {
-      await delay(100);
-
-      const targetId = userId || currentUserId;
-
-      if (!targetId) {
-        return { ok: false, error: 'Authentication required.' };
+    // My code (made the first time) and counts.
+    async getMyReferral() {
+      try {
+        const data = await callServer('getMyReferral');
+        return { ok: true, ...data };
+      } catch (error) {
+        return { ok: false, error: error?.message || 'Could not load your referral code.' };
       }
-
-      const user = DB.users.find(u => u.id === targetId);
-
-      if (!user) return { ok: false, error: 'User not found.' };
-
-      if (user.role === 'super-admin') {
-        return {
-          ok: false,
-          error: 'Super-admin has no referral code.'
-        };
-      }
-
-      return {
-        ok: true,
-        code: user.referralCode || null,
-        referralCount: user.referralCount || 0,
-        coinsEarned: 0
-      };
     },
 
     // ─────────────────────────────────────────────

@@ -403,3 +403,20 @@ What changed (these screens used browser-only data before; nothing reached the s
 - **Users** (super-admin): the real list of user accounts (staff accounts stay on the Roles page), with search. **Delete account** needs a reason and typing DELETE, and deletes at once: jobs removed (applicants told), applications withdrawn (posters told), files, coins, notifications and sign-in deleted. Staff accounts cannot be deleted here.
 - **Overview** (staff): counts from the server: users, open jobs, groups, open reports, training requests waiting, trainings listed, removed jobs; plus the last 5 audit lines.
 - **Audit log** (staff): the server's audit log, newest first, 50 at a time with "Load older entries".
+
+## Fix 19: referral on the server (20 Dec 2026)
+New functions in the `groups` codebase: `getMyReferral`, `checkReferralCode`, `applyReferralCode`. Changed: `ensureMyWallet` (pays a waiting referral once the email is verified), `dailyCleanup` (account deletion also removes the person's code).
+
+```powershell
+firebase deploy --only "functions:groups:getMyReferral,functions:groups:checkReferralCode,functions:groups:applyReferralCode,functions:groups:ensureMyWallet,functions:groups:dailyCleanup"
+```
+No rule or index changes (`referralCodes` and `referrals` are server-only). Website version `?v=20261220_5` (push the prototype to GitHub Pages).
+
+Owner decisions:
+- Each user (never staff) gets one code based on their first name, e.g. PRIYA42 (HT + digits if the name has no usable letters). The server makes it the first time Me is opened; it never changes, even if the name changes.
+- A code can be entered ONLY on the sign-up screen (checked live while typing; the server accepts it only within 60 minutes of creating the account). One code per account; never your own; staff cannot use codes.
+- When the new user's email is verified, BOTH get 10 coins (Google sign-ups are verified at once, so they are paid at once). The referrer is paid for at most 20 referrals; after that the new user still gets 10.
+- Coins appear in both wallets' history ("referral") and as a bell notice.
+- Me → Refer & Earn shows the code, Copy code / Copy link, and counts only: friends joined, rewarded (x/20), coins earned. No names.
+
+Note: the old browser-only referral code is replaced; any codes made before this fix existed only in a browser.

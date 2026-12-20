@@ -553,6 +553,15 @@ exports.ensureMyWallet = onCall(async (request) => {
     return STARTING_COINS;
   });
 
+  // A verified email is the moment a referral pays out (owner decision, 20 Dec 2026).
+  if (coins !== null) {
+    const paid = await payReferralIfDue(db, uid);
+    if (paid) {
+      const fresh = await ref.get();
+      return { success: true, coins: Number(fresh.data()?.coins || 0), referralBonus: paid };
+    }
+  }
+
   return coins === null
     ? { success: true, coins: null, unlimited: true }
     : { success: true, coins };
@@ -3177,6 +3186,8 @@ async function deleteAccountData(db, uid, profile, now) {
   refs.push(...await children(userRef, "learningHistory"));
   refs.push(...(await db.collection("trainingRequests").where("requesterId", "==", uid).get()).docs.map(doc => doc.ref));
   refs.push(...await children(db.collection("pendingIntents").doc(uid), "intents"), db.collection("pendingIntents").doc(uid));
+  if (profile.referralCode) refs.push(db.collection("referralCodes").doc(profile.referralCode));
+  refs.push(db.collection("referrals").doc(uid));
   refs.push(db.collection("profiles").doc(uid), userRef);
   await deleteRefs(db, refs);
 
@@ -3311,3 +3322,170 @@ exports.adminDeleteAccount = onCall(async (request) => {
   await writeAudit(null, { actor, action: "adminDeleteAccount", targetType: "user", targetId: uid, detail: { reason, ...counts } });
   return { success: true, ...counts };
 });
+
+
+// ── Referral (owner decisions, 20 Dec 2026) ──────────────────────────────────
+// - Users (never staff) get one code based on their name, e.g. PRIYA42, made once, never changed.
+// - A code can be entered ONLY at sign-up (applyReferralCode within 60 minutes of creating the
+//   account), one per account, never your own.
+// - When the new user's email is verified (ensureMyWallet), BOTH get 10 coins. The referrer is
+//   paid for at most 20 referrals; after that only the new user gets the 10.
+// - The referrer sees counts only (joined, rewarded, coins earned), no names.
+// Records: referralCodes/{code} {uid, joined, rewarded}; referrals/{newUid} {referrerUid, code,
+// state "pending" | "rewarded", referrerPaid}.
+const REFERRAL_BONUS = 10;
+const REFERRAL_MAX_REWARDS = 20;
+const REFERRAL_WINDOW_MS = 60 * 60 * 1000;
+const REFERRAL_CODE_RE = /^[A-Z]{2,8}\d{2,3}$/;
+
+const cleanReferralCode = value => String(value || "").trim().toUpperCase().replace(/\s+/g, "");
+
+function referralCodeBase(name) {
+  const first = String(name || "").trim().split(/\s+/)[0] || "";
+  const letters = first.normalize("NFD").replace(/[^A-Za-z]/g, "").toUpperCase().slice(0, 8);
+  return letters.length >= 2 ? letters : "HT";
+}
+
+// My code (made the first time) and my counts.
+exports.getMyReferral = onCall(async (request) => {
+  const uid = requireVerified(request);
+  const profile = await loadActiveProfile(uid);
+  assertNotStaff(request, profile);
+  const db = getFirestore();
+  const userRef = db.collection("users").doc(uid);
+
+  let code = profile.referralCode && REFERRAL_CODE_RE.test(profile.referralCode) ? profile.referralCode : "";
+  if (!code) {
+    const base = referralCodeBase(profile.displayName);
+    for (let attempt = 0; attempt < 12 && !code; attempt++) {
+      const digits = attempt < 6 ? 2 : 3;
+      const candidate = base + String(crypto.randomInt(10 ** (digits - 1), 10 ** digits));
+      code = await db.runTransaction(async (transaction) => {
+        const fresh = await transaction.get(userRef);
+        const existing = fresh.data()?.referralCode;
+        if (existing && REFERRAL_CODE_RE.test(existing)) return existing;
+        const codeRef = db.collection("referralCodes").doc(candidate);
+        if ((await transaction.get(codeRef)).exists) return "";
+        transaction.create(codeRef, { code: candidate, uid, joined: 0, rewarded: 0, createdAt: Date.now() });
+        transaction.update(userRef, { referralCode: candidate });
+        return candidate;
+      });
+    }
+    if (!code) throw new HttpsError("unavailable", "Could not make a referral code. Please try again.");
+  }
+
+  const codeDoc = (await db.collection("referralCodes").doc(code).get()).data() || {};
+  const rewarded = Number(codeDoc.rewarded) || 0;
+  return {
+    success: true,
+    code,
+    joined: Number(codeDoc.joined) || 0,
+    rewarded,
+    coinsEarned: rewarded * REFERRAL_BONUS,
+    bonus: REFERRAL_BONUS,
+    maxRewards: REFERRAL_MAX_REWARDS
+  };
+});
+
+// Checks a code on the sign-up screen (before the account exists, so no sign-in needed).
+exports.checkReferralCode = onCall(async (request) => {
+  const code = cleanReferralCode(request.data?.code);
+  if (!REFERRAL_CODE_RE.test(code)) return { success: true, valid: false };
+  const db = getFirestore();
+  const codeDoc = await db.collection("referralCodes").doc(code).get();
+  if (!codeDoc.exists) return { success: true, valid: false };
+  const owner = await db.collection("users").doc(codeDoc.data().uid).get();
+  const ok = owner.exists && (owner.data().status || "active") === "active" && !STAFF_ROLES.includes(owner.data().role);
+  return { success: true, valid: ok };
+});
+
+// The new account uses a code (right after sign-up). Pays at once if the email is verified.
+exports.applyReferralCode = onCall(async (request) => {
+  const uid = requireSignedIn(request);
+  if (STAFF_ROLES.includes(request.auth.token.role)) {
+    throw new HttpsError("permission-denied", "Staff accounts do not use referral codes.");
+  }
+  const code = cleanReferralCode(request.data?.code);
+  if (!REFERRAL_CODE_RE.test(code)) throw new HttpsError("invalid-argument", "This referral code is not valid.", { reason: "BAD_CODE" });
+
+  const record = await getAuth().getUser(uid);
+  const createdAt = Date.parse(record.metadata?.creationTime || "") || 0;
+  if (!createdAt || Date.now() - createdAt > REFERRAL_WINDOW_MS) {
+    throw new HttpsError("failed-precondition", "A referral code can only be entered when signing up.", { reason: "TOO_LATE" });
+  }
+
+  const db = getFirestore();
+  const codeRef = db.collection("referralCodes").doc(code);
+  const referralRef = db.collection("referrals").doc(uid);
+  await db.runTransaction(async (transaction) => {
+    const [codeDoc, existing] = await Promise.all([transaction.get(codeRef), transaction.get(referralRef)]);
+    if (existing.exists) throw new HttpsError("already-exists", "A referral code was already used for this account.", { reason: "ALREADY_USED" });
+    if (!codeDoc.exists) throw new HttpsError("not-found", "This referral code is not valid.", { reason: "BAD_CODE" });
+    const referrerUid = codeDoc.data().uid;
+    if (referrerUid === uid) throw new HttpsError("invalid-argument", "You cannot use your own referral code.", { reason: "OWN_CODE" });
+    const owner = await transaction.get(db.collection("users").doc(referrerUid));
+    if (!owner.exists || (owner.data().status || "active") !== "active" || STAFF_ROLES.includes(owner.data().role)) {
+      throw new HttpsError("not-found", "This referral code is not valid.", { reason: "BAD_CODE" });
+    }
+    transaction.create(referralRef, { uid, referrerUid, code, state: "pending", referrerPaid: false, createdAt: Date.now() });
+    transaction.update(codeRef, { joined: FieldValue.increment(1) });
+  });
+
+  const paid = request.auth.token.email_verified === true ? await payReferralIfDue(db, uid) : 0;
+  return { success: true, pending: !paid, bonus: paid };
+});
+
+// Pays a pending referral once: 10 coins to the new user, and 10 to the referrer while they
+// have fewer than 20 paid referrals. Returns the new user's bonus (0 if nothing was due).
+async function payReferralIfDue(db, uid) {
+  const referralRef = db.collection("referrals").doc(uid);
+  const first = await referralRef.get();
+  if (!first.exists || first.data().state !== "pending") return 0;
+  const { referrerUid, code } = first.data();
+  const codeRef = db.collection("referralCodes").doc(code);
+  const newWallet = walletRef(db, uid);
+  const referrerWallet = walletRef(db, referrerUid);
+  const referrerProfileRef = db.collection("users").doc(referrerUid);
+  const now = Date.now();
+
+  return db.runTransaction(async (transaction) => {
+    const [referral, codeDoc, wallet, refWallet, refProfile] = await Promise.all([
+      transaction.get(referralRef), transaction.get(codeRef), transaction.get(newWallet),
+      transaction.get(referrerWallet), transaction.get(referrerProfileRef)
+    ]);
+    if (!referral.exists || referral.data().state !== "pending") return 0;
+
+    const referrerOk = codeDoc.exists && refProfile.exists &&
+      (refProfile.data().status || "active") === "active" && !STAFF_ROLES.includes(refProfile.data().role);
+    const payReferrer = referrerOk && (Number(codeDoc.data().rewarded) || 0) < REFERRAL_MAX_REWARDS;
+
+    if (wallet.exists) {
+      transaction.update(newWallet, { coins: Number(wallet.data().coins || 0) + REFERRAL_BONUS, updatedAt: FieldValue.serverTimestamp() });
+    } else {
+      createWalletWithWelcome(transaction, db, uid, REFERRAL_BONUS);
+    }
+    transaction.create(ledgerRef(db, uid).doc(), {
+      type: "referral", amount: REFERRAL_BONUS, note: "Referral bonus for joining with a code", createdAt: FieldValue.serverTimestamp()
+    });
+    notify(transaction, db, uid, {
+      type: "coins_granted", title: "Referral bonus", message: `You received ${REFERRAL_BONUS} coins for joining with a referral code.`
+    });
+
+    if (payReferrer) {
+      if (refWallet.exists) {
+        transaction.update(referrerWallet, { coins: Number(refWallet.data().coins || 0) + REFERRAL_BONUS, updatedAt: FieldValue.serverTimestamp() });
+      } else {
+        createWalletWithWelcome(transaction, db, referrerUid, REFERRAL_BONUS);
+      }
+      transaction.create(ledgerRef(db, referrerUid).doc(), {
+        type: "referral", amount: REFERRAL_BONUS, note: "Referral reward: a friend joined with your code", createdAt: FieldValue.serverTimestamp()
+      });
+      notify(transaction, db, referrerUid, {
+        type: "coins_granted", title: "Referral reward", message: `Someone joined with your code. You received ${REFERRAL_BONUS} coins.`
+      });
+      transaction.update(codeRef, { rewarded: FieldValue.increment(1) });
+    }
+    transaction.update(referralRef, { state: "rewarded", referrerPaid: payReferrer, rewardedAt: now });
+    return REFERRAL_BONUS;
+  });
+}

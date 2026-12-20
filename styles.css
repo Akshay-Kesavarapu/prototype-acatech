@@ -4648,7 +4648,7 @@ svg:not(.brand-logo):not(.hero-banner svg):not(.auth-brand-logo) {
 }
 .refer-stats-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-top: 12px;
 }
