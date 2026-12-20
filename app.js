@@ -1279,6 +1279,10 @@ function render() {
       renderAuth(appEl);
       return;
     }
+    if (accountDecisionPending) {
+      appEl.innerHTML = '<div class="app-loading" role="status" aria-label="Waiting for account decision"><span class="app-loading-ring"></span></div>';
+      return;
+    }
 
     if (isSuperAdmin(user) && !superAdminInApp) {
       renderSuperAdminApp(appEl);

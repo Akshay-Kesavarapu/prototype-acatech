@@ -1200,6 +1200,8 @@ exports.saveDriveFileMetadata = onCall(async (request) => {
   await db.runTransaction(async (transaction) => {
     const existing = await transaction.get(fileRef);
     if (existing.exists) {
+      const saved = existing.data();
+      if (saved.ownerId === uid && saved.name === name && saved.size === actualSize && saved.contentType === storedType) return;
       throw new HttpsError("already-exists", "This file is already registered.");
     }
 
@@ -3014,45 +3016,125 @@ async function deleteEndedTrainings(db, now, summary) {
   }
 }
 
-// Lists the bucket a page at a time and remembers where it stopped, so files that are in use
-// can never hide the ones after them. Checks at most ORPHAN_PAGES pages per run.
+// List each upload area in pages and retain the cursor between runs.
 const ORPHAN_PAGES = 4;
 const ORPHAN_PAGE_SIZE = 500;
 async function deleteOrphanAttachments(db, now, summary) {
   const bucket = getStorage().bucket(STORAGE_BUCKET);
-  const stateRef = db.collection("system").doc("cleanup");
+  const stateRef = db.collection("system").doc("orphanFilesCleanup");
   const state = await stateRef.get();
-  let pageToken = (state.exists && state.data().orphanPageToken) || undefined;
-  for (let page = 0; page < ORPHAN_PAGES; page++) {
-    const list = token => bucket.getFiles({
-      prefix: "jobFiles/", maxResults: ORPHAN_PAGE_SIZE, pageToken: token, autoPaginate: false
-    });
-    // A saved place that no longer works just means starting again from the beginning.
-    const [files, nextQuery] = await list(pageToken).catch(error => {
-      if (!pageToken) throw error;
-      pageToken = undefined;
-      return list(undefined);
-    });
-    await deleteOrphansIn(db, now, summary, files);
-    pageToken = nextQuery?.pageToken || undefined;
-    if (!pageToken) break;          // reached the end; next run starts from the beginning
+  const tokens = { ...(state.exists ? state.data().pageTokens || {} : {}) };
+  for (const area of ["drive", "jobFiles", "groupIcons"]) {
+    let pageToken = tokens[area] || undefined;
+    for (let page = 0; page < ORPHAN_PAGES; page++) {
+      const list = token => bucket.getFiles({
+        prefix: `${area}/`, maxResults: ORPHAN_PAGE_SIZE, pageToken: token, autoPaginate: false
+      });
+      const [files, nextQuery] = await list(pageToken).catch(error => {
+        if (!pageToken) throw error;
+        pageToken = undefined;
+        return list(undefined);
+      });
+      await deleteOrphansIn(db, now, summary, files);
+      pageToken = nextQuery?.pageToken || undefined;
+      if (!pageToken) break;
+    }
+    tokens[area] = pageToken || null;
   }
-  await stateRef.set({ orphanPageToken: pageToken || null, orphanCheckedAt: now }, { merge: true });
+  await stateRef.set({ pageTokens: tokens, orphanCheckedAt: now }, { merge: true });
+}
+
+// Keep registered drive files even when they have never been attached to an application.
+async function uploadHasReference(db, name) {
+  const parts = name.split("/");
+  if (parts.length !== 3 || !parts[1] || !parts[2]) return true;
+  const [area, owner, id] = parts;
+  if (area === "drive") {
+    const file = await db.collection("driveFiles").doc(owner).collection("files").doc(id).get();
+    if (file.exists) return true;
+    const applications = await db.collectionGroup("applications").where("fileId", "==", id).limit(1).get();
+    return applications.docs.length > 0;
+  }
+  if (area === "jobFiles") {
+    const job = await db.collection("jobs").doc(`${owner}_${id}`).get();
+    if (job.exists && job.data().attachment?.path === name) return true;
+    const jobs = await db.collection("jobs").where("attachment.path", "==", name).limit(1).get();
+    return jobs.docs.length > 0;
+  }
+  if (area === "groupIcons") {
+    const group = await db.collection("groups").doc(owner).get();
+    if (!group.exists) return false;
+    const data = group.data();
+    return data.iconPath === name || Boolean(data.iconUrl && (
+      data.iconUrl.includes(encodeURIComponent(name)) || data.iconUrl.includes(name)
+    ));
+  }
+  return true;
 }
 
 async function deleteOrphansIn(db, now, summary, files) {
   for (const file of files) {
     const created = Date.parse(file.metadata?.timeCreated || "") || 0;
     if (!created || now - created < ORPHAN_FILE_GRACE_MS) continue;
-    const parts = file.name.split("/");
-    if (parts.length !== 3) continue;
-    const jobSnapshot = await db.collection("jobs").doc(`${parts[1]}_${parts[2]}`).get();
-    const job = jobSnapshot.exists ? jobSnapshot.data() : null;
-    if (job && !job.removed && job.attachment?.path === file.name) continue;
-    await getStorage().bucket(STORAGE_BUCKET).file(file.name).delete().catch(() => {});
-    summary.filesDeleted++;
+    try {
+      if (await uploadHasReference(db, file.name)) continue;
+      const options = file.metadata?.generation ? { ifGenerationMatch: file.metadata.generation } : {};
+      await getStorage().bucket(STORAGE_BUCKET).file(file.name).delete(options);
+      summary.filesDeleted++;
+    } catch (error) {
+      console.error("Could not check or remove an orphan upload:", file.name, error);
+      summary.failed?.push(file.name);
+    }
   }
 }
+
+// Remove abandoned Drive metadata only when its backing upload is gone and no application uses it.
+async function deleteOrphanFileDocuments(db, now, summary) {
+  const stateRef = db.collection("system").doc("orphanFileDocumentsCleanup");
+  const state = await stateRef.get();
+  const previousPath = state.exists ? state.data().lastPath : null;
+  let cursor = previousPath ? db.doc(previousPath) : null;
+  const bucket = getStorage().bucket(STORAGE_BUCKET);
+  for (let page = 0; page < ORPHAN_PAGES; page++) {
+    let query = db.collectionGroup("files").orderBy(FieldPath.documentId()).limit(ORPHAN_PAGE_SIZE);
+    if (cursor) query = query.startAfter(cursor);
+    const snapshot = await query.get();
+    for (const doc of snapshot.docs) {
+      const match = doc.ref.path.match(/^driveFiles\/([^/]+)\/files\/([^/]+)$/);
+      if (!match) continue;
+      const data = doc.data();
+      const created = data.createdAt?.toMillis?.() || Number(data.createdAt) || 0;
+      if (!created || now - created < ORPHAN_FILE_GRACE_MS) continue;
+      const [, uid, id] = match;
+      try {
+        const [exists] = await bucket.file(`drive/${uid}/${id}`).exists();
+        if (exists) continue;
+        const applications = await db.collectionGroup("applications").where("fileId", "==", id).limit(1).get();
+        if (applications.docs.length) continue;
+        await doc.ref.delete({ lastUpdateTime: doc.updateTime });
+        summary.documentsDeleted++;
+      } catch (error) {
+        console.error("Could not check or remove orphan file document:", doc.ref.path, error);
+        summary.failed.push(doc.ref.path);
+      }
+    }
+    if (snapshot.docs.length < ORPHAN_PAGE_SIZE) { cursor = null; break; }
+    cursor = snapshot.docs[snapshot.docs.length - 1].ref;
+  }
+  await stateRef.set({ lastPath: cursor?.path || null }, { merge: true });
+}
+
+// Check hourly so uploads become eligible after 24 hours without waiting for the daily run.
+exports.cleanupOrphanUploads = onSchedule(
+  { schedule: "17 * * * *", timeZone: "Asia/Kolkata", timeoutSeconds: 540, memory: "512MiB", retryCount: 0 },
+  async () => {
+    const summary = { filesDeleted: 0, documentsDeleted: 0, failed: [] };
+    await deleteOrphanAttachments(getFirestore(), Date.now(), summary);
+    await deleteOrphanFileDocuments(getFirestore(), Date.now(), summary);
+    console.log("Orphan upload cleanup finished", summary);
+    return summary;
+  }
+);
 
 
 // ── Delete account (owner decisions, 19 Dec 2026) ────────────────────────────

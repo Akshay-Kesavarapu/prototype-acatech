@@ -911,12 +911,20 @@
           'saveDriveFileMetadata'
         );
 
-        const result = await saveMetadata({
+        const metadata = {
           fileId,
           name: file.name,
           size: file.size,
           contentType
-        });
+        };
+        let result;
+        try {
+          result = await saveMetadata(metadata);
+        } catch (error) {
+          // A response can be lost after registration. Retry the same ID once.
+          if (!['functions/unavailable', 'functions/deadline-exceeded', 'functions/internal'].includes(error?.code)) throw error;
+          result = await saveMetadata(metadata);
+        }
 
         if (!result.data?.success) {
           throw new Error('Could not register the uploaded file.');
@@ -929,7 +937,7 @@
             ownerId: uid,
             name: file.name,
             size: file.size,
-            contentType: file.type,
+            contentType,
             storagePath,
             createdAt: Date.now(),
             hidden: false

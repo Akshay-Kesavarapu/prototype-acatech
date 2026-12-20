@@ -13,11 +13,13 @@ The APP-SCAN checklist is the primary record. The browser app supports users, ad
 - Reset drafts and transient state on sign-out.
 - Preserve audit entries when multiple entries share a timestamp.
 - Persist explicit profile photo removal and reject unsupported photo URL formats in the editor.
+- Prompt for resume reselection after a signup reload, retry upload registration, and schedule 24-hour orphan cleanup.
+- Keep the account-deletion decision visible until sign-out or cancellation succeeds.
 
 ## Verification
 
-JavaScript syntax checks and eight functional unit tests passed. The local browser preview timed out, so interactive verification across all roles remains outstanding. No production data was changed.
+JavaScript syntax checks and targeted functional tests passed, including simulated orphan cleanup and signup reloads. The local browser preview timed out, so interactive verification across all roles remains outstanding. No production data was changed.
 
 ## Remaining work
 
-See the unchecked entries in APP-SCAN. Resume selection across reloads needs an owner decision. Audit pagination was tested with a simulated query. Live service and role-specific behavior remain unverified.
+See the unchecked entries in APP-SCAN. Audit pagination was tested with a simulated query. Live service and role-specific behavior remain unverified. The scheduled cleanup covers uploaded files and Drive file documents. Other business records require a definition of when they are orphaned.

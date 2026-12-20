@@ -163,7 +163,10 @@ function applySavedProfile(user, saved) {
 
 /* Shown after sign-in while the account waits to be deleted. Resolves true if the person
    keeps the account; otherwise signs out and resolves false. */
+let accountDecisionPending = false;
 function askToKeepAccount(deleteAfter) {
+  accountDecisionPending = true;
+  render();
   const when = deleteAfter
     ? new Date(deleteAfter).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
     : 'soon';
@@ -175,12 +178,15 @@ function askToKeepAccount(deleteAfter) {
       if (keep) {
         const res = await API.cancelAccountDeletion();
         if (!res.ok) { toast(res.error, 'error'); decided = false; return false; }
+        accountDecisionPending = false;
         toast('Welcome back. Your account will not be deleted.', 'success');
         resolve(true);
         return;
       }
+      const signedOut = await doSignOut();
+      if (!signedOut) { decided = false; return false; }
+      accountDecisionPending = false;
       resolve(false);
-      await doSignOut();
     };
     showModal({
       title: 'Your account is set to be deleted',
@@ -292,10 +298,27 @@ async function connectApiSession(user) {
 // The resume chosen on sign-up page 2 is uploaded once the account can use its Drive
 // (a verified email): at once for Google, after "Continue" for email sign-ups.
 async function uploadPendingSignupResume() {
-  if (!pendingSignupResume) return;
+  const marker = 'ht_signup_resume_pending';
+  let pendingUid = '';
+  try { pendingUid = sessionStorage.getItem(marker) || ''; } catch {}
+  if (!pendingSignupResume) {
+    if (pendingUid && pendingUid === currentUserId) {
+      try { sessionStorage.removeItem(marker); } catch {}
+      showModal({
+        title: 'Select your resume again',
+        body: 'Your signup tab was reloaded before the resume could be saved. You can select it again in Drive.',
+        actions: [
+          { id: 'drive', label: 'Open Drive', cls: 'btn-primary', fn: () => navigateTo('#/drive') },
+          { id: 'later', label: 'Later', cls: 'btn-ghost' }
+        ]
+      });
+    }
+    return;
+  }
   const file = pendingSignupResume;
   pendingSignupResume = null;
   const res = await API.uploadDriveFile(file);
+  try { sessionStorage.removeItem(marker); } catch {}
   if (res.ok) {
     STATE.driveFiles = [...(STATE.driveFiles || []).filter(f => f.id !== res.file.id), res.file];
     toast(`Your resume ${file.name} was saved to your Drive.`, 'success');
@@ -402,11 +425,16 @@ let verifyResendTimer = null;
 let verifyResendSeconds = 0;
 let authFlowBusy = false; // true while a sign-in / registration is mid-way
 
+function signupResumeNeedsReselect() {
+  try { return !signupResumeFile && sessionStorage.getItem('ht_signup_resume_draft') === '1'; } catch { return false; }
+}
+
 function resetSignupState() {
   signupMethod = 'email';
   signupDraft = { name: '', email: '', pass: '' };
   googleSignupProfile = null;
   signupResumeFile = null;
+  try { sessionStorage.removeItem('ht_signup_resume_draft'); } catch {}
   completingAccount = null;
 }
 
@@ -718,6 +746,7 @@ function signUpStep2HTML() {
               </div>
             </div>
           </div>
+          ${signupResumeNeedsReselect() ? '<div class="auth-hint" role="status">Your signup tab was reloaded. Please select your resume again.</div>' : ''}
           <div style="font-size:11px; color:var(--muted); margin-top:6px; display:flex; align-items:center; gap:4px;">
             ${ICONS.check} Saved to your Drive once your email is verified
           </div>
@@ -891,6 +920,7 @@ function setupResumeDropzone(prefix) {
       return;
     }
     signupResumeFile = file;
+    try { sessionStorage.setItem('ht_signup_resume_draft', '1'); } catch {}
     if (nameEl) nameEl.textContent = file.name;
     if (sizeEl) sizeEl.textContent = formatFileSize(file.size);
     if (emptyWrap) emptyWrap.style.display = 'none';
@@ -928,6 +958,7 @@ function setupResumeDropzone(prefix) {
   removeBtn?.addEventListener('click', e => {
     e.stopPropagation();
     signupResumeFile = null;
+    try { sessionStorage.removeItem('ht_signup_resume_draft'); } catch {}
     fileInput.value = '';
     if (emptyWrap) emptyWrap.style.display = 'block';
     if (filledWrap) filledWrap.style.display = 'none';
@@ -1246,6 +1277,8 @@ async function finishRegistration(firebaseUser, { name, phone }) {
   // Uploaded by connectApiSession once the account may use its Drive.
   if (signupResumeFile) {
     pendingSignupResume = signupResumeFile;
+    try { sessionStorage.setItem('ht_signup_resume_pending', user.id); } catch {}
+    try { sessionStorage.removeItem('ht_signup_resume_draft'); } catch {}
     signupResumeFile = null;
   }
 
@@ -1434,7 +1467,7 @@ async function doSignOut() {
   } catch (error) {
     console.error('Firebase sign-out failed:', error);
     toast(friendlyFirebaseAuthError(error), 'error');
-    return;
+    return false;
   }
 
   currentUserId = null;
@@ -1456,4 +1489,5 @@ async function doSignOut() {
   } else {
     render();
   }
+  return true;
 }

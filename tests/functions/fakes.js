@@ -165,10 +165,15 @@ class Query {
     }
     if (this.order) {
       const { field, dir } = this.order;
-      const key = r => { const v = r.data[field]; return v && v.toMillis ? v.toMillis() : v; };
-      rows.sort((a, b) => (dir === "desc" ? key(b) - key(a) : key(a) - key(b)));
+      const key = r => {
+        if (field === "__name__") return r.path;
+        const v = r.data[field]; return v && v.toMillis ? v.toMillis() : v;
+      };
+      const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+      rows.sort((a, b) => (dir === "desc" ? -1 : 1) * compare(key(a), key(b)));
       if (this.after !== undefined) {
-        rows = rows.filter(r => (dir === "desc" ? key(r) < this.after : key(r) > this.after));
+        const after = this.after?.path || this.after;
+        rows = rows.filter(r => (dir === "desc" ? key(r) < after : key(r) > after));
       }
     }
     rows = rows.slice(0, this.max);
@@ -202,6 +207,7 @@ class Transaction {
 class FakeFirestore {
   constructor(world) { this.world = world; }
   collection(name) { return new CollRef(this.world, name); }
+  doc(docPath) { return new DocRef(this.world, docPath); }
   collectionGroup(name) {
     const q = new Query(this.world, null);
     q.group = name;
@@ -277,6 +283,7 @@ const fakes = {
   "firebase-admin/app": { initializeApp() {} },
   "firebase-admin/firestore": {
     getFirestore: () => new FakeFirestore(world),
+    FieldPath: { documentId: () => "__name__" },
     FieldValue: { serverTimestamp: () => SERVER_TS, increment }
   },
   "firebase-admin/auth": { getAuth: () => new FakeAuth(world) },
@@ -294,6 +301,7 @@ const fakes = {
           return [rows, more ? { prefix, maxResults, pageToken: rows[rows.length - 1].name } : null];
         },
         file: filePath => ({
+          async exists() { return [Boolean(world.files[filePath])]; },
           async delete() {
             if (!world.files[filePath]) throw new Error("No such object");
             delete world.files[filePath];
