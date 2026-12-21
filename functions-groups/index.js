@@ -914,7 +914,7 @@ const FEED_OVERLAP_MS = 60 * 1000; // re-read a little before the last refresh, 
 const JOBS_FEED_SIZE = 40;
 const GROUP_FEED_SIZE = 50;
 const GROUPS_FEED_SIZE = 500;
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 10;
 const GROUP_FIRST_LOAD_MIN = 25;
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
