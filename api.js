@@ -287,10 +287,10 @@
       }
     },
 
-    async getTrainingRequests() {
+    async getTrainingRequests(cursor = null) {
       try {
-        const data = await callServer('getTrainingRequests');
-        return { ok: true, requests: data.requests || [] };
+        const data = await callServer('getTrainingRequests', cursor ? { cursor } : {});
+        return { ok: true, requests: data.requests || [], nextCursor: data.nextCursor || null };
       } catch (error) {
         return { ok: false, error: error?.message || 'Could not load training requests.' };
       }
@@ -521,9 +521,9 @@
     // Jobs & Postings (Firebase)
     // ─────────────────────────────────────────────
 
-    // First page of the Jobs list (20 newest open jobs). Kept for older callers.
+    // First page of the Jobs list (10 newest open jobs). Kept for older callers.
 
-    // Jobs page, 20 at a time. Pass the previous answer's nextCursor for the next 20.
+    // Jobs page, 10 at a time. Pass the previous answer's nextCursor for the next 10.
     async getJobsPage(cursor) {
       try {
         const data = await callServer('getPublicJobs', cursor ? { cursor } : {});
@@ -535,7 +535,7 @@
     },
 
     // A group's posts, newest first. No "before": today's posts (at least 25).
-    // Pass the previous answer's nextCursor as "before" for 20 older posts.
+    // Pass the previous answer's nextCursor as "before" for 10 older posts.
     async getGroupJobs(groupId, before) {
       try {
         const data = await callServer('getGroupJobs', before ? { groupId, before } : { groupId });
@@ -1134,10 +1134,10 @@
     },
 
     // One-off read through the server (used when the live connection is blocked).
-    async getJobMessages(jobId, applicantId) {
+    async getJobMessages(jobId, applicantId, paging = {}) {
       try {
-        const data = await callServer('getJobMessages', { jobId, applicantId });
-        return { ok: true, messages: data.messages || [], chat: data.chat || null };
+        const data = await callServer('getJobMessages', { jobId, applicantId, ...paging });
+        return { ok: true, messages: data.messages || [], chat: data.chat || null, nextBefore: data.nextBefore || null };
       } catch (error) {
         console.error('Loading messages failed:', error);
         return { ok: false, error: error?.message || 'Could not load messages.' };
@@ -1151,7 +1151,7 @@
       const { db, collection, query, orderBy, limit, onSnapshot } = await getFirebaseDataModules();
       const messagesRef = collection(db, 'jobs', jobId, 'threads', applicantId, 'messages');
       return onSnapshot(
-        query(messagesRef, orderBy('sentAt', 'asc'), limit(500)),
+        query(messagesRef, orderBy('sentAt', 'desc'), limit(500)),
         snapshot => onMessages(snapshot.docs.map(doc => {
           const d = doc.data();
           return { id: doc.id, senderId: d.senderId, text: d.text, sentAt: Number(d.sentAt) || 0 };
@@ -1260,10 +1260,10 @@
       }
     },
 
-    async getReports() {
+    async getReports(cursor = null) {
       try {
-        const data = await callServer('getReports');
-        return { ok: true, reports: data.reports || [] };
+        const data = await callServer('getReports', cursor ? { cursor } : {});
+        return { ok: true, reports: data.reports || [], nextCursor: data.nextCursor || null };
       } catch (error) {
         console.error('Loading reports failed:', error);
         return { ok: false, error: error?.message || 'Could not load reports.' };

@@ -30,6 +30,28 @@ async function setup() {
 const unread = uid => world.get(`notifications/${uid}`)?.unread || 0;
 const bell = uid => fns.getMyNotifications(asUser(uid));
 
+test('concurrent and duplicate mark-read calls decrement each notification only once', async () => {
+  addUser('u1');
+  world.seed('notifications/u1', { unread: 2 });
+  for (const id of ['n1', 'n2']) world.seed(`notifications/u1/items/${id}`, { read: false, createdAt: 1 });
+  await Promise.all([1, 2].map(() => fns.markNotificationsRead(asUser('u1', { data: { ids: ['n1', 'n1'] } }))));
+  assert.equal(world.get('notifications/u1').unread, 1);
+  assert.equal(world.get('notifications/u1/items/n2').read, false);
+});
+
+test('refreshing the bell cannot overwrite a concurrent new-notification increment', async () => {
+  const jobId = await setup();
+  addUser('a2');
+  world.seed('driveFiles/a2/files/f1', { ownerId: 'a2', name: 'cv.pdf' });
+  await Promise.all([
+    bell('poster'),
+    fns.createJobApplication(asUser('a2', { data: { jobId, fileId: 'f1' } }))
+  ]);
+  const actual = world.list('notifications/poster/items').filter(n => !n.data.read).length;
+  assert.equal(unread('poster'), actual);
+  assert.equal(actual, 2);
+});
+
 test("a new application shows in the poster's bell with an unread count", async () => {
   await setup();
   assert.equal(unread("poster"), 1);

@@ -86,6 +86,13 @@ exports.syncMyAccount = onCall(async (request) => {
   const saved = await db.runTransaction(async (transaction) => {
     // Read everything before writing.
     const current = await transaction.get(ref);
+    const deletion = await transaction.get(db.collection('accountDeletions').doc(uid));
+    if (deletion.exists) {
+      throw new HttpsError('failed-precondition', 'This account is being deleted or has already been deleted.');
+    }
+    if (current.exists && current.data().status === "deleting") {
+      throw new HttpsError("failed-precondition", "Account deletion has started. This profile cannot be updated.");
+    }
     if (input.clearPhoto === true) {
       profile.photoURL = "";
       profile.photoRemoved = true;

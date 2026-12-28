@@ -54,12 +54,14 @@ const isFresh = (at, ms) => at && Date.now() - at < ms;
 
 let jobsPageError = '';
 let jobsRefreshing = false;
-// The newest 20 jobs; older pages already loaded with "Load next 20" are kept.
+// The newest 10 jobs; older pages already loaded with "Load next 10" are kept.
 // Returns true when the list changed.
 async function ensureJobsPage({ force = false } = {}) {
+  const session = STATE;
   const old = listCache.jobsPage;
   if (!force && old && isFresh(old.at, LIST_CACHE_MS.jobs)) return false;
   const res = await API.getJobsPage();
+  if (STATE !== session) return false;
   if (!res.ok) { jobsPageError = res.error || 'Could not load jobs.'; return !old; }
   jobsPageError = '';
   const previousJobs = JSON.stringify((STATE.jobs || []).filter(j => res.jobs.some(n => n.id === j.id)));
@@ -70,7 +72,11 @@ async function ensureJobsPage({ force = false } = {}) {
   // part is dropped because the server no longer sends it).
   const oldest = res.jobs.length ? Math.min(...res.jobs.map(j => Number(j.createdAt) || 0)) : Infinity;
   const byId = new Map((STATE.jobs || []).map(j => [j.id, j]));
-  const keepOlder = old && res.nextCursor ? old.ids.filter(id => !ids.includes(id) && (Number(byId.get(id)?.createdAt) || 0) < oldest) : [];
+  const lastId = res.jobs.at(-1)?.id || '';
+  const keepOlder = old && res.nextCursor ? old.ids.filter(id => {
+    const at = Number(byId.get(id)?.createdAt) || 0;
+    return !ids.includes(id) && (at < oldest || (at === oldest && id < lastId));
+  }) : [];
   const before = old ? old.ids.join(',') : '';
   listCache.jobsPage = { ids: [...ids, ...keepOlder], nextCursor: keepOlder.length ? old.nextCursor : res.nextCursor, at: Date.now() };
   saveListCache();
@@ -80,8 +86,10 @@ async function ensureJobsPage({ force = false } = {}) {
 // My sent and received applications, refreshed when older than a minute.
 let applicationsAt = 0;
 async function ensureApplications({ force = false } = {}) {
+  const session = STATE;
   if (!force && isFresh(applicationsAt, LIST_CACHE_MS.jobs)) return false;
   const applications = await API.getApplications();
+  if (STATE !== session) return false;
   if (!Array.isArray(applications)) return false;
   const before = JSON.stringify(STATE.applications || []);
   STATE.applications = applications;
@@ -89,12 +97,14 @@ async function ensureApplications({ force = false } = {}) {
   return JSON.stringify(applications) !== before;
 }
 
-// "Load next 20" on the Jobs page.
+// "Load next 10" on the Jobs page.
 async function loadMoreJobs() {
+  const session = STATE;
   const page = listCache.jobsPage;
   if (!page || !page.nextCursor || page.loading) return;
   page.loading = true;
   const res = await API.getJobsPage(page.nextCursor);
+  if (STATE !== session) return;
   page.loading = false;
   if (!res.ok) { toast(res.error, 'error'); return; }
   rememberJobs(res.jobs);
@@ -105,8 +115,10 @@ async function loadMoreJobs() {
 
 let groupsRefreshing = false;
 async function ensureGroups({ force = false } = {}) {
+  const session = STATE;
   if (!force && isFresh(listCache.groupsAt, LIST_CACHE_MS.groups) && (STATE.groups || []).length) return;
   const groups = await API.getGroups();
+  if (STATE !== session) return false;
   if (!Array.isArray(groups)) return false;
   const changed = JSON.stringify(STATE.groups || []) !== JSON.stringify(groups);
   STATE.groups = groups;
@@ -116,15 +128,20 @@ async function ensureGroups({ force = false } = {}) {
 }
 
 async function ensureMyJobs({ force = false } = {}) {
+  const session = STATE;
   if (!force && isFresh(listCache.myJobsAt, LIST_CACHE_MS.jobs)) return;
   const jobs = await API.getMyJobs();
+  if (STATE !== session) return false;
   if (!Array.isArray(jobs)) return null;
+  const previousIds = JSON.stringify(listCache.myJobIds || []);
   const before = JSON.stringify((STATE.jobs || []).filter(j => jobs.some(n => n.id === j.id)));
   rememberJobs(jobs);
+  listCache.myJobIds = jobs.map(j => j.id);
+  if (selectedPostingId && !listCache.myJobIds.includes(selectedPostingId)) selectedPostingId = null;
   const after = JSON.stringify((STATE.jobs || []).filter(j => jobs.some(n => n.id === j.id)));
   listCache.myJobsAt = Date.now();
   saveListCache();
-  return before !== after;
+  return before !== after || previousIds !== JSON.stringify(listCache.myJobIds);
 }
 
 // What the feed shows, to tell whether a refresh changed anything.
@@ -137,10 +154,12 @@ function groupFeedSignature(gid) {
 const groupFeedErrors = {};
 
 async function ensureGroupFeed(gid, { force = false } = {}) {
+  const session = STATE;
   const feed = listCache.groupFeeds[gid];
   if (!force && feed && isFresh(feed.at, LIST_CACHE_MS.jobs)) return false;
   const before = groupFeedSignature(gid);
   const res = await API.getGroupJobs(gid);
+  if (STATE !== session) return false;
   if (!res.ok) {
     if (res.joinRequired) {
       const group = (STATE.groups || []).find(g => g.id === gid);
@@ -158,8 +177,12 @@ async function ensureGroupFeed(gid, { force = false } = {}) {
   // Only posts older than the newest part are kept (a removed newer post must disappear).
   const oldestNew = res.jobs.length ? Math.min(...res.jobs.map(j => Number(j.createdAt) || 0)) : Infinity;
   const knownJobs = new Map((STATE.jobs || []).map(j => [j.id, j]));
+  const lastId = res.jobs.at(-1)?.id || '';
   const keepOlder = feed && feed.ids && res.nextCursor
-    ? feed.ids.filter(id => !ids.includes(id) && (Number(knownJobs.get(id)?.createdAt) || 0) < oldestNew) : [];
+    ? feed.ids.filter(id => {
+      const at = Number(knownJobs.get(id)?.createdAt) || 0;
+      return !ids.includes(id) && (at < oldestNew || (at === oldestNew && id < lastId));
+    }) : [];
   listCache.groupFeeds[gid] = {
     ids: [...ids, ...keepOlder],
     nextCursor: keepOlder.length ? feed.nextCursor : res.nextCursor,
@@ -169,12 +192,14 @@ async function ensureGroupFeed(gid, { force = false } = {}) {
   return groupFeedSignature(gid) !== before;
 }
 
-// Scrolling up in a group: 20 older posts.
+// Scrolling up in a group: 10 older posts.
 async function loadOlderGroupPosts(gid) {
+  const session = STATE;
   const feed = listCache.groupFeeds[gid];
   if (!feed || !feed.nextCursor || feed.loading) return false;
   feed.loading = true;
   const res = await API.getGroupJobs(gid, feed.nextCursor);
+  if (STATE !== session) return false;
   feed.loading = false;
   if (!res.ok) { toast(res.error, 'error'); return false; }
   rememberJobs(res.jobs);
@@ -188,6 +213,7 @@ async function loadOlderGroupPosts(gid) {
 // After a repost: the same job moves to the newest place in the cached lists.
 function showMyRepostedJob(job) {
   rememberJobs([job]);
+  if (Array.isArray(listCache.myJobIds) && !listCache.myJobIds.includes(job.id)) listCache.myJobIds.unshift(job.id);
   if (listCache.jobsPage) listCache.jobsPage.ids = [job.id, ...listCache.jobsPage.ids.filter(id => id !== job.id)];
   const feed = job.groupId && listCache.groupFeeds[job.groupId];
   if (feed) feed.ids = [job.id, ...feed.ids.filter(id => id !== job.id)];
@@ -224,7 +250,7 @@ async function openRepostPicker(gid) {
     return;
   }
   const mine = (STATE.jobs || [])
-    .filter(j => j.posterId === user.id && j.groupId === gid && !j.removed)
+    .filter(j => j.posterId === user.id && j.groupId === gid && !j.removed && (!listCache.myJobIds || listCache.myJobIds.includes(j.id)))
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
   const rows = mine.map(j => {
@@ -296,6 +322,7 @@ document.addEventListener('click', e => {
 
 function showMyNewJob(job) {
   rememberJobs([job]);
+  if (Array.isArray(listCache.myJobIds) && !listCache.myJobIds.includes(job.id)) listCache.myJobIds.unshift(job.id);
   if (listCache.jobsPage) listCache.jobsPage.ids = [job.id, ...listCache.jobsPage.ids.filter(id => id !== job.id)];
   const feed = job.groupId && listCache.groupFeeds[job.groupId];
   if (feed) feed.ids = [job.id, ...feed.ids.filter(id => id !== job.id)];
@@ -313,14 +340,17 @@ function showMyNewJob(job) {
 let syncInFlight = null;
 function syncStateFromApi() {
   if (!syncInFlight) {
-    syncInFlight = runSyncStateFromApi().finally(() => { syncInFlight = null; });
+    const pending = runSyncStateFromApi().finally(() => { if (syncInFlight === pending) syncInFlight = null; });
+    syncInFlight = pending;
   }
   return syncInFlight;
 }
 
 async function runSyncStateFromApi() {
+  const session = STATE;
   if (!window.API) return;
   const user = await API.getCurrentUser();
+  if (STATE !== session) return;
   // Nothing to load before sign-in (this used to cause "Please sign in first" errors).
   if (!user) return;
   restoreListCache(user.id);
@@ -334,6 +364,7 @@ async function runSyncStateFromApi() {
     
     // Sync wallet from Firebase
     const wRes = await API.getWallet(user.id);
+    if (STATE !== session) return;
 
     if (wRes && wRes.ok) {
       user.coins = wRes.coins;
@@ -352,6 +383,7 @@ async function runSyncStateFromApi() {
       // Sync private Resume Drive from Firebase
     try {
       const driveFiles = await API.getDriveFiles();
+      if (STATE !== session) return;
 
       if (Array.isArray(driveFiles)) {
         STATE.driveFiles = [
@@ -371,11 +403,14 @@ async function runSyncStateFromApi() {
     ensureGroups(),
     ensureMyJobs()
   ]);
+  if (STATE !== session) return;
   if (Array.isArray(trainings)) STATE.trainings = trainings;
   await loadMyLearning();
+  if (STATE !== session) return;
 
   // Applications I sent and applications to my jobs (server is the only source).
   const applications = await API.getApplications();
+  if (STATE !== session) return;
   if (Array.isArray(applications)) { STATE.applications = applications; applicationsAt = Date.now(); }
 }
 
@@ -516,6 +551,8 @@ function resetToSeed() {
 // signs in on this tab starts clean.
 function resetSessionState() {
   resetToSeed();
+  syncInFlight = null;
+  learningLoad = null;
   currentView = 'groups'; staffSubTab = 'overview'; superAdminInApp = false;
   selectedGroupId = null; selectedJobId = null; selectedPostingId = null; selectedAppId = null;
   chatContext = null; selectedTrainingId = null; staffSelectedGroupId = null; staffSelectedJobId = null;
@@ -3060,7 +3097,7 @@ async function loadJobsForSearch(main) {
 }
 
 function renderJobsView(main) {
-  // Only the pages loaded so far (20 per page). Search and filters apply to these.
+  // Only the pages loaded so far (10 per page). Search and filters apply to these.
   const page = listCache.jobsPage;
   if ((!page || !isFresh(page.at, LIST_CACHE_MS.jobs)) && !jobsRefreshing && !(jobsPageError && !page)) {
     jobsRefreshing = true;
@@ -3130,11 +3167,11 @@ function renderJobsView(main) {
       ${!page && jobsPageError ? `<div class="text-sm text-muted" style="padding:24px;text-align:center">${escHtml(jobsPageError)}<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" id="jobs-retry-btn">Try again</button></div></div>`
         : !page ? '<div class="text-sm text-muted" style="padding:24px;text-align:center">Loading jobs…</div>'
         : filtered.length === 0 ? `<div class="text-sm text-muted" style="padding:24px;text-align:center">${searching ? 'No jobs match your search.' : 'No jobs found matching criteria.'}</div>` : listRows}
-      ${page && page.nextCursor && !(searching && jobSearchLoading) ? `
-        <div style="padding:14px;text-align:center">
-          <button class="btn btn-ghost btn-sm" id="jobs-load-more-btn">Load next 20 jobs</button>
-        </div>` : ''}
     </div>
+    ${page ? `<nav class="jobs-pagination" aria-label="Jobs pagination">
+      <span class="text-xs text-muted" role="status">${jobs.length} jobs loaded${page.nextCursor ? '' : ' · All available jobs loaded'}</span>
+      ${page.nextCursor ? `<button class="btn btn-ghost btn-sm" id="jobs-load-more-btn" ${jobSearchLoading ? 'disabled' : ''}>${jobSearchLoading ? 'Searching…' : 'Load next 10 jobs'}</button>` : ''}
+    </nav>` : ''}
   </div>
   <div class="detail-pane ${selectedJobId ? 'open' : ''}" id="jobs-detail-pane"></div>`;
 
@@ -3295,7 +3332,7 @@ function renderJobDetail(pane, jid) {
 function renderMyPostingsView(main) {
   const user = me();
   const postings = (STATE.jobs || [])
-    .filter(j => j.posterId === user.id && !j.removed)
+    .filter(j => j.posterId === user.id && !j.removed && (!listCache.myJobIds || listCache.myJobIds.includes(j.id)))
     .sort((a, b) => b.createdAt - a.createdAt);
 
   // No auto-selection: show list first on mobile and empty placeholder on desktop
@@ -3784,12 +3821,33 @@ function drawChatMessages(userId, emptyText) {
       <div class="chat-msg-time">${timeStr}</div>
     </div>`;
       }).join('');
+  if (chatLive.nextBefore) {
+    const older = document.createElement('button');
+    older.className = 'btn btn-ghost btn-sm';
+    older.textContent = 'Load older messages';
+    older.addEventListener('click', async () => {
+      older.disabled = true;
+      const key = chatLive.key;
+      const res = await API.getJobMessages(chatLive.jobId, chatLive.applicantId, { before: chatLive.nextBefore });
+      if (chatLive.key !== key) return;
+      if (!res.ok) { older.disabled = false; toast(res.error, 'error'); return; }
+      const height = container.scrollHeight;
+      const top = container.scrollTop;
+      mergeChatMessages(res.messages);
+      chatLive.nextBefore = res.nextBefore;
+      drawChatMessages(userId, emptyText);
+      container.scrollTop = top + container.scrollHeight - height;
+    });
+    container.prepend(older);
+  }
   if (atBottom) container.scrollTop = container.scrollHeight;
 }
 
 // Live updates first. If no live answer arrives within 5 seconds (an ad blocker can block
 // Firestore silently), also ask the server every 10 seconds.
 function startChatLive(key, jobId, applicantId, onChange) {
+  chatLive.jobId = jobId;
+  chatLive.applicantId = applicantId;
   const isCurrent = () => chatLive.key === key;
 
   const poll = async () => {
@@ -3797,6 +3855,10 @@ function startChatLive(key, jobId, applicantId, onChange) {
     const res = await API.getJobMessages(jobId, applicantId);
     if (!isCurrent() || !res.ok) return;
     mergeChatMessages(res.messages);
+    if (!chatLive.historyInitialized) {
+      chatLive.nextBefore = res.nextBefore;
+      chatLive.historyInitialized = true;
+    }
     chatLive.chat = res.chat;
     onChange();
   };
@@ -4596,7 +4658,7 @@ function renderStaffGroupsView(mount) {
 // "Remove job" with a required reason.
 let staffSelectedJobId = null;
 
-// Staff Jobs: the open jobs list (refreshed like the Jobs page), "Load next 20", and older
+// Staff Jobs: the open jobs list (refreshed like the Jobs page), "Load next 10", and older
 // pages loaded while searching, so staff can find any job to moderate.
 let staffJobsLoading = false;
 async function staffLoadJobsForSearch(mount) {
@@ -4738,7 +4800,7 @@ function renderStaffJobsView(mount) {
         </tbody>
       </table>
       ${staffJobsLoading ? '<div class="text-xs text-muted" style="padding:10px;text-align:center">Searching older jobs too…</div>'
-        : page && page.nextCursor ? '<div style="padding:10px;text-align:center"><button class="btn btn-ghost btn-sm" id="staff-jobs-more-btn">Load next 20 jobs</button></div>' : ''}
+        : page && page.nextCursor ? '<div style="padding:10px;text-align:center"><button class="btn btn-ghost btn-sm" id="staff-jobs-more-btn">Load next 10 jobs</button></div>' : ''}
     </div>
 
     <!-- Detail Pane showing ONLY counts "N applied, M accepted" -->
@@ -4846,6 +4908,7 @@ async function renderStaffReportsView(mount) {
     return;
   }
   let reports = res.reports;
+  let nextReportsCursor = res.nextCursor;
   let currentFilter = 'open';
   const OUTCOME_LABEL = { job_removed: 'Job removed', chat_closed: 'Chat closed', no_action: 'No action' };
 
@@ -4865,6 +4928,7 @@ async function renderStaffReportsView(mount) {
             <button class="btn btn-sm ${currentFilter === 'all' ? 'btn-primary' : 'btn-ghost'}" data-rf="all">All (${reports.length})</button>
           </div>
         </div>
+        ${nextReportsCursor ? '<button class="btn btn-ghost btn-sm" id="reports-more-btn">Load more reports</button>' : ''}
         <div class="reports-list-wrap">
           ${filtered.length === 0 ? `
             <div style="text-align:center; padding:60px 20px; color:var(--muted); font-size:14px; background:var(--surface); border:1px solid var(--border); border-radius:12px;">
@@ -4890,6 +4954,16 @@ async function renderStaffReportsView(mount) {
         </div>
       </div>`;
 
+    mount.querySelector('#reports-more-btn')?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      const more = await API.getReports(nextReportsCursor);
+      if (!mount.isConnected) return;
+      if (!more.ok) { btn.disabled = false; toast(more.error, 'error'); return; }
+      reports = [...new Map([...reports, ...more.reports].map(r => [r.id, r])).values()];
+      nextReportsCursor = more.nextCursor;
+      draw();
+    });
     mount.querySelectorAll('[data-rf]').forEach(btn => btn.addEventListener('click', () => { currentFilter = btn.dataset.rf; draw(); }));
     mount.querySelectorAll('.report-view-chat').forEach(btn => btn.addEventListener('click', () => showReportedChat(btn.dataset.rid)));
     mount.querySelectorAll('.report-view-job').forEach(btn => btn.addEventListener('click', async () => {
@@ -7048,15 +7122,17 @@ let learningLoadedAt = 0;
 let learningLoadError = '';
 function loadMyLearning() {
   if (!learningLoad) {
-    learningLoad = fetchMyLearning().finally(() => { learningLoad = null; });
+    const pending = fetchMyLearning().finally(() => { if (learningLoad === pending) learningLoad = null; });
+    learningLoad = pending;
   }
   return learningLoad;
 }
 async function fetchMyLearning() {
+  const session = STATE;
   const user = me();
   if (!user || isStaff(user) || !window.API) return;
   const result = await API.getMyLearning();
-  if (me()?.id !== user.id) return;
+  if (STATE !== session || me()?.id !== user.id) return;
   learningLoadedAt = Date.now();
   if (!result || !Array.isArray(result.items)) {
     learningLoadError = 'Could not load My Learning. Please try again.';
@@ -7074,7 +7150,7 @@ async function fetchMyLearning() {
   });
   await Promise.all(items.map(async t => {
     const r = await API.getTrainingLink(t.id);
-    if (r.ok) STATE.privateLinks[t.id] = r.link;
+    if (STATE === session && me()?.id === user.id && r.ok) STATE.privateLinks[t.id] = r.link;
   }));
   return true;
 }
@@ -7101,7 +7177,7 @@ function trainingFieldsHtml({ staffPost = false } = {}) {
         <div><label class="auth-label">Session ends *</label><input class="input" id="tf-end-time" type="time"></div>
       </div>
       ${staffPost ? `<div><label class="auth-label">Private session link (optional, only people who join see it)</label><input class="input" id="tf-link" type="url" placeholder="https://meet.google.com/..."></div>` : ''}
-      <div class="text-xs text-muted">Times are India time (IST).</div>
+      <div class="text-xs text-muted">Times are India time (IST). Courses can run for up to 366 days.</div>
     </div>`;
 }
 
@@ -7190,12 +7266,16 @@ async function showMyTrainingRequests() {
 }
 
 // Staff: review requests. Approve publishes the training; reject needs a reason.
-async function showStaffTrainingRequests() {
-  const res = await loadTrainingRequestPanel(() => API.getTrainingRequests());
+async function showStaffTrainingRequests(previous = [], cursor = null) {
+  // This function is also registered directly as a click handler.
+  if (!Array.isArray(previous)) previous = [];
+  const res = await loadTrainingRequestPanel(() => API.getTrainingRequests(cursor));
   if (!res) return;
   if (!res.ok) { toast(res.error, 'error'); return; }
-  const waiting = res.requests.filter(r => r.status === 'pending');
-  const done = res.requests.filter(r => r.status !== 'pending').slice(0, 20);
+  const requests = [...new Map([...previous, ...res.requests].map(r => [r.id, r])).values()];
+  const waiting = requests.filter(r => r.status === 'pending');
+  const done = requests.filter(r => r.status !== 'pending');
+  if (previous.length) document.querySelectorAll('.modal-overlay').forEach(o => o.remove());
   showModal({
     title: `Training requests (${waiting.length} waiting)`,
     body: `
@@ -7206,7 +7286,13 @@ async function showStaffTrainingRequests() {
           <button class="btn btn-sm btn-ghost treq-reject" data-rid="${escHtml(r.id)}">Reject</button>
         </div>`).join('') : '<div class="text-sm text-muted">No requests are waiting.</div>'}
       ${done.length ? `<div class="group-section-label" style="padding-left:0;">Decided recently</div>${done.map(r => trainingRequestSummaryHtml(r, { forStaff: true })).join('')}` : ''}`,
-    actions: [{ id: 'close', label: 'Close', cls: 'btn-ghost' }]
+    actions: [
+      ...(res.nextCursor ? [{ id: 'more', label: 'Load more requests', cls: 'btn-ghost', fn: async () => {
+        await showStaffTrainingRequests(requests, res.nextCursor);
+        return false;
+      } }] : []),
+      { id: 'close', label: 'Close', cls: 'btn-ghost' }
+    ]
   });
   const reopen = () => { document.querySelectorAll('.modal-overlay').forEach(o => o.remove()); showStaffTrainingRequests(); };
   // Approve opens the New training form filled in from the request; staff fill in the rest and publish.

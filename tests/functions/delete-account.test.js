@@ -122,3 +122,49 @@ test("an account staff disabled during the wait is not deleted", async () => {
   assert.equal(summary.accountsDeleted, 0);
   assert.ok(world.get("users/u1"));
 });
+
+test("cancellation between the scheduler query and its claim prevents deletion", async () => {
+  await ask();
+  world.get('users/u1').deleteAfter = Date.now() - 1000;
+  world.beforeTransaction = () => fns.cancelAccountDeletion(asUser('u1'));
+  const summary = await fns.dailyCleanup({});
+  assert.equal(summary.accountsDeleted, 0);
+  assert.equal(world.get('users/u1').status, 'active');
+  assert.ok(world.authUsers.has('u1'));
+});
+
+test("cancellation is refused once deletion has been claimed", async () => {
+  Object.assign(world.get('users/u1'), { status: 'deleting', deleteAfter: Date.now() - 1000 });
+  await expectCode(fns.cancelAccountDeletion(asUser('u1')), 'failed-precondition');
+  assert.equal(world.get('users/u1').status, 'deleting');
+});
+
+test("failed Auth deletion retains a retry record and never decrements counts twice", async () => {
+  world.seed('groups/g1', { memberCount: 4 });
+  world.seed('trainings/t2', { enrolledCount: 3, endAt: Date.now() + DAY });
+  world.seed('trainings/t2/enrollments/u1', { uid: 'u1', trainingId: 't2', status: 'joined' });
+  await ask();
+  world.get('users/u1').deleteAfter = Date.now() - 1000;
+  world.failAuthDeletion = true;
+  const failed = await fns.dailyCleanup({});
+  assert.ok(failed.failed.includes('account u1'));
+  assert.equal(world.get('users/u1').status, 'deleting');
+  assert.equal(world.get('groups/g1').memberCount, 3);
+  assert.equal(world.get('trainings/t2').enrolledCount, 2);
+  world.failAuthDeletion = false;
+  const retried = await fns.dailyCleanup({});
+  assert.equal(retried.accountsDeleted, 1);
+  assert.equal(world.get('users/u1'), undefined);
+  assert.equal(world.get('groups/g1').memberCount, 3);
+  assert.equal(world.get('trainings/t2').enrolledCount, 2);
+});
+
+test('a stale token cannot recreate a deleted profile', async () => {
+  await ask();
+  world.get('users/u1').deleteAfter = Date.now() - 1000;
+  await fns.dailyCleanup({});
+  const accounts = loadFolder('functions-accounts');
+  await expectCode(accounts.syncMyAccount(asUser('u1', { data: { displayName: 'Old session' } })), 'failed-precondition');
+  assert.equal(world.get('users/u1'), undefined);
+  assert.equal(world.get('accountDeletions/u1').status, 'deleted');
+});

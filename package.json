@@ -3,8 +3,8 @@
   "private": true,
   "description": "HireTrainers: prototype website, Cloud Functions, security rules and their tests",
   "scripts": {
-    "test:functions": "node --test \"tests/functions/*.test.js\"",
-    "test:rules": "firebase emulators:exec --only firestore,storage \"node --test \\\"tests/rules/*.test.js\\\"\"",
+    "test:functions": "node scripts/run-tests.js functions",
+    "test:rules": "node scripts/run-rule-emulators.js",
     "test": "npm run test:functions && npm run test:rules"
   },
   "devDependencies": {

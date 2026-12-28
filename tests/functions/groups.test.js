@@ -168,7 +168,7 @@ test("createJob: input checks", async () => {
   assert.equal(ok.job.skills[0].length, 40);
 });
 
-test("getPublicJobs: removed and closed jobs are hidden; 20 per page with a cursor", async () => {
+test("getPublicJobs: removed and closed jobs are hidden; 10 per page with a cursor", async () => {
   addUser("u1");
   for (let i = 1; i <= 45; i++) {
     world.seed(`jobs/j${i}`, {
@@ -177,16 +177,19 @@ test("getPublicJobs: removed and closed jobs are hidden; 20 per page with a curs
     });
   }
   const page1 = await fns.getPublicJobs(asUser("u1"));
-  assert.equal(page1.jobs.length, 20);
+  assert.equal(page1.jobs.length, 10);
   assert.equal(page1.jobs[0].id, "j43");
-  assert.equal(page1.nextCursor, page1.jobs[19].createdAt);
+  assert.deepEqual(page1.nextCursor, { at: page1.jobs[9].createdAt, id: page1.jobs[9].id });
 
   const page2 = await fns.getPublicJobs(asUser("u1", { data: { cursor: page1.nextCursor } }));
-  assert.deepEqual(page2.jobs.map(j => j.id), Array.from({ length: 20 }, (_, k) => `j${23 - k}`));
+  assert.deepEqual(page2.jobs.map(j => j.id), Array.from({ length: 10 }, (_, k) => `j${33 - k}`));
 
   const page3 = await fns.getPublicJobs(asUser("u1", { data: { cursor: page2.nextCursor } }));
-  assert.deepEqual(page3.jobs.map(j => j.id), ["j3", "j2", "j1"]);
-  assert.equal(page3.nextCursor, null);
+  assert.deepEqual(page3.jobs.map(j => j.id), Array.from({ length: 10 }, (_, k) => `j${23 - k}`));
+  const page4 = await fns.getPublicJobs(asUser('u1', { data: { cursor: page3.nextCursor } }));
+  const page5 = await fns.getPublicJobs(asUser('u1', { data: { cursor: page4.nextCursor } }));
+  assert.deepEqual(page5.jobs.map(j => j.id), ['j3', 'j2', 'j1']);
+  assert.equal(page5.nextCursor, null);
 });
 
 // ── Coins ───────────────────────────────────────────────────────────────────
@@ -259,12 +262,15 @@ function putFile(uid, fileId, over = {}) {
 const register = (uid, over = {}) =>
   fns.saveDriveFileMetadata(asUser(uid, { data: { fileId: "f1", name: "cv.pdf", size: 1000, ...over } }));
 
-test("saveDriveFileMetadata: registers a good file once", async () => {
+test("saveDriveFileMetadata: matching retries reuse the registered file", async () => {
   addUser("u1"); putFile("u1", "f1");
   const result = await register("u1");
   assert.equal(result.storagePath, "drive/u1/f1");
   assert.equal(world.get("driveFiles/u1/files/f1").contentType, "application/pdf");
-  await expectCode(register("u1"), "already-exists");
+  const retry = await register('u1');
+  assert.equal(retry.storagePath, result.storagePath);
+  assert.equal(world.list('driveFiles/u1/files').length, 1);
+  await expectCode(fns.saveDriveFileMetadata(asUser('u1', { data: { fileId: 'f1', name: 'changed.pdf', size: 1000 } })), 'already-exists');
 });
 
 test("saveDriveFileMetadata: refuses wrong type, wrong size, wrong owner, missing object", async () => {

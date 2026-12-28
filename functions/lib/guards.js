@@ -63,10 +63,15 @@ function assertActiveProfile(snapshot) {
 }
 
 // Reads users/{uid} (optionally inside a transaction) and applies assertActiveProfile.
-async function loadActiveProfile(uid, transaction) {
+async function loadActiveProfile(uid, transaction, { allowIncomplete = false } = {}) {
   const ref = getFirestore().collection("users").doc(uid);
   const snapshot = transaction ? await transaction.get(ref) : await ref.get();
-  return assertActiveProfile(snapshot);
+  const profile = assertActiveProfile(snapshot);
+  if (!allowIncomplete && !STAFF_ROLES.includes(profile.role) &&
+      (!/^[6-9]\d{9}$/.test(profile.phone || '') || profile.termsVersion !== '2026-12-20')) {
+    throw new HttpsError('failed-precondition', 'Finish your profile and accept the current Terms before continuing.', { reason: 'ACCOUNT_INCOMPLETE' });
+  }
+  return profile;
 }
 
 // Staff (admin and super-admin) can post jobs and do everything a user can, EXCEPT things that

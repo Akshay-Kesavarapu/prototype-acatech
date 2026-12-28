@@ -1,20 +1,30 @@
 // Storage rules tests. Run with:  npm run test:rules   (needs Java 21+ and the Firebase CLI)
-const { test, before, after } = require('node:test');
+const { test, before, after, beforeEach } = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const { initializeTestEnvironment, assertSucceeds, assertFails } = require('@firebase/rules-unit-testing');
 const { ref, uploadBytes, getBytes, deleteObject } = require('firebase/storage');
+const { doc, setDoc, deleteDoc } = require('firebase/firestore');
 
 let env;
 
 before(async () => {
   env = await initializeTestEnvironment({
-    projectId: 'demo-hiretrainers-storage',
+    projectId: 'demo-hiretrainers-rules',
+    firestore: { host: '127.0.0.1', port: 8080 },
     storage: {
       rules: fs.readFileSync(path.join(__dirname, '..', '..', 'storage.rules'), 'utf8'),
       host: '127.0.0.1',
       port: 9199
     }
+  });
+});
+
+beforeEach(async () => {
+  await env.clearFirestore();
+  await env.clearStorage();
+  await env.withSecurityRulesDisabled(async ctx => {
+    for (const uid of ['u1', 'u2', 'staff1']) await setDoc(doc(ctx.firestore(), 'users', uid), { status: 'active' });
   });
 });
 
@@ -61,7 +71,7 @@ test('nobody overwrites or deletes from the app, and other paths are closed', as
   await env.withSecurityRulesDisabled(async ctx => {
     await uploadBytes(ref(ctx.storage(), 'drive/u1/r2'), bytes(10), PDF);
   });
-  await assertFails(uploadBytes(ref(storageAs('u1'), 'drive/u1/r2'), bytes(10), PDF));
+  await assertFails(uploadBytes(ref(storageAs('u1'), 'drive/u1/r2'), bytes(11), PDF));
   await assertFails(deleteObject(ref(storageAs('u1'), 'drive/u1/r2')));
   await assertFails(uploadBytes(ref(storageAs('u1'), 'public/anything'), bytes(10), PDF));
 });
@@ -71,4 +81,17 @@ test('admins and super-admins cannot upload to the drive', async () => {
     const storage = env.authenticatedContext('staff1', { email_verified: true, role }).storage();
     await assertFails(uploadBytes(ref(storage, 'drive/staff1/file_x'), bytes(100), PDF));
   }
+});
+
+test('locked and missing accounts cannot read or upload with an existing token', async () => {
+  await env.withSecurityRulesDisabled(ctx => uploadBytes(ref(ctx.storage(), 'drive/u1/existing'), bytes(10), PDF));
+  const storage = storageAs('u1');
+  for (const status of ['disabled', 'deletion_pending', 'deleting']) {
+    await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), 'users/u1'), { status }));
+    await assertFails(getBytes(ref(storage, 'drive/u1/existing')));
+    await assertFails(uploadBytes(ref(storage, `drive/u1/${status}`), bytes(10), PDF));
+    await assertFails(uploadBytes(ref(storage, `jobFiles/u1/${status}`), bytes(10), PDF));
+  }
+  await env.withSecurityRulesDisabled(ctx => deleteDoc(doc(ctx.firestore(), 'users/u1')));
+  await assertFails(uploadBytes(ref(storage, 'drive/u1/missing'), bytes(10), PDF));
 });

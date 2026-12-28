@@ -141,8 +141,11 @@ function isJobFull(job) {
 }
 
 function cleanId(value, label) {
-  const id = cleanString(value, 128);
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+  // Job IDs combine a UID and request ID; report IDs combine several IDs.
+  // Never truncate an identifier: that would address a different document.
+  const max = label === 'job' ? 257 : label === 'report' ? 1024 : 128;
+  const id = typeof value === 'string' ? value.trim() : '';
+  if (!/^[A-Za-z0-9_-]+$/.test(id) || id.length > max) {
     throw new HttpsError("invalid-argument", `Invalid ${label}.`);
   }
   return id;
@@ -748,7 +751,7 @@ exports.createJob = onCall(async (request) => {
   const data = request.data || {};
 
   const title = cleanString(data.title, 1000);
-  const groupId = cleanString(data.groupId, 128);
+  const groupId = data.groupId ? cleanId(data.groupId, 'group') : '';
 
   if (!title || title.length > 120) {
     throw new HttpsError("invalid-argument", "Job title must contain 1 to 120 characters.");
@@ -939,7 +942,7 @@ async function readFeed(db, feedId, { fullQuery, changedQuery, keep, sortKey, si
   }
 
   const toItem = doc => ({ id: doc.id, ...doc.data() });
-  const finish = list => list.filter(keep).sort((x, y) => sortKey(y) - sortKey(x));
+  const finish = list => list.filter(keep).sort((x, y) => sortKey(y) - sortKey(x) || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
 
   let items = null;
   let mayHaveMore = false;
@@ -997,33 +1000,47 @@ function groupJobsFeed(db, groupId) {
 // Next page after "cursor" (a createdAt value): from the feed when it holds a full page,
 // otherwise straight from the jobs collection.
 async function pageAfter(feed, cursor, liveQuery) {
-  const fromFeed = feed.items.filter(job => Number(job.createdAt) < cursor);
+  const at = typeof cursor === 'object' ? cursor.at : cursor;
+  const fromFeed = feed.items.filter(job => Number(job.createdAt) < at ||
+    (Number(job.createdAt) === at && typeof cursor === 'object' && job.id < cursor.id));
   if (fromFeed.length >= PAGE_SIZE || !feed.mayHaveMore) {
     const page = fromFeed.slice(0, PAGE_SIZE);
     const hasMore = fromFeed.length > PAGE_SIZE || feed.mayHaveMore;
     return { jobs: page, hasMore };
   }
-  const snapshot = await liveQuery().startAfter(cursor).limit(PAGE_SIZE + 1).get();
+  let query = liveQuery().orderBy(FieldPath.documentId(), 'desc');
+  query = typeof cursor === 'object' ? query.startAfter(cursor.at, cursor.id) : query.startAfter(cursor);
+  const snapshot = await query.limit(PAGE_SIZE + 1).get();
   const jobs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
   return { jobs: jobs.slice(0, PAGE_SIZE), hasMore: jobs.length > PAGE_SIZE };
 }
 
-const nextCursorOf = (jobs, hasMore) =>
-  hasMore && jobs.length ? Number(jobs[jobs.length - 1].createdAt) || null : null;
+const nextCursorOf = (jobs, hasMore) => {
+  const last = jobs[jobs.length - 1];
+  return hasMore && last ? { at: Number(last.createdAt), id: last.id } : null;
+};
 
-// Jobs page: open jobs, newest first, 20 at a time (owner decision).
-// No cursor: the first page. Then pass the answer's nextCursor to get the next 20.
+function jobCursor(value) {
+  if (value == null) return null;
+  if (typeof value === 'object' && Number.isFinite(value.at) && value.at > 0 &&
+      typeof value.id === 'string' && /^[A-Za-z0-9_-]{1,300}$/.test(value.id)) return { at: value.at, id: value.id };
+  if (Number.isFinite(Number(value)) && Number(value) > 0) return Number(value);
+  throw new HttpsError('invalid-argument', 'Invalid page cursor. Refresh the jobs list.');
+}
+
+// Jobs page: open jobs, newest first, 10 at a time.
+// No cursor: the first page. Then pass nextCursor to get the next 10.
 exports.getPublicJobs = onCall(async (request) => {
   const uid = requireVerified(request);
   await loadActiveProfile(uid);
-  const cursor = Number(request.data?.cursor);
+  const cursor = jobCursor(request.data?.cursor);
 
   const db = getFirestore();
   const feed = await openJobsFeed(db);
 
   let jobs;
   let hasMore;
-  if (Number.isFinite(cursor) && cursor > 0) {
+  if (cursor) {
     ({ jobs, hasMore } = await pageAfter(feed, cursor, () =>
       db.collection("jobs").where("removed", "==", false).where("closed", "==", false)
         .orderBy("createdAt", "desc")));
@@ -1043,14 +1060,14 @@ exports.getGroupJobs = onCall(async (request) => {
   const profile = await loadActiveProfile(uid);
   const groupId = cleanId(request.data?.groupId, "group");
   assertCanUseGroup(request, profile, groupId);
-  const before = Number(request.data?.before);
+  const before = jobCursor(request.data?.before);
 
   const db = getFirestore();
   const feed = await groupJobsFeed(db, groupId);
 
   let jobs;
   let hasMore;
-  if (Number.isFinite(before) && before > 0) {
+  if (before) {
     ({ jobs, hasMore } = await pageAfter(feed, before, () =>
       db.collection("jobs").where("groupId", "==", groupId).where("removed", "==", false)
         .orderBy("createdAt", "desc")));
@@ -1274,6 +1291,10 @@ exports.createJobApplication = onCall(async (request) => {
     const job = jobSnapshot.data();
     const resume = resumeSnapshot.data();
 
+    if (resume.deleting === true) {
+      throw new HttpsError("failed-precondition", "This resume is being deleted. Choose another file.");
+    }
+
     if (resume.ownerId !== uid) {
       throw new HttpsError("permission-denied", "You can only apply using your own resume.");
     }
@@ -1304,6 +1325,8 @@ exports.createJobApplication = onCall(async (request) => {
       seenByPoster: false
     };
 
+    // Serialize application creation with deletion of this resume.
+    transaction.update(resumeRef, { applicationVersion: FieldValue.increment(1) });
     transaction.create(applicationRef, {
       ...newApplication,
       createdAt: FieldValue.serverTimestamp()
@@ -1901,6 +1924,7 @@ exports.getJobMessages = onCall(async (request) => {
   const jobId = cleanId(request.data?.jobId, "job");
   const applicantId = cleanId(request.data?.applicantId, "applicant");
   const after = Number(request.data?.after) || 0;
+  const before = request.data?.before;
 
   const db = getFirestore();
   const { job, application, threadRef } = await loadThread(
@@ -1922,19 +1946,31 @@ exports.getJobMessages = onCall(async (request) => {
   });
 
   let messages = [];
+  let nextBefore = null;
   if (state.reason !== "deleted") {
-    let query = threadRef.collection("messages").orderBy("sentAt", "asc");
+    const direction = after > 0 ? "asc" : "desc";
+    let query = threadRef.collection("messages").orderBy("sentAt", direction).orderBy(FieldPath.documentId(), direction);
     if (after > 0) query = query.startAfter(after);
-    const snapshot = await query.limit(500).get();
-    messages = snapshot.docs.map(doc => {
+    else if (before && Number.isFinite(before.at) && typeof before.id === "string") {
+      query = query.startAfter(before.at, before.id);
+    }
+    const snapshot = await query.limit(501).get();
+    const docs = snapshot.docs.slice(0, 500);
+    if (after <= 0 && snapshot.docs.length > 500) {
+      const oldest = docs[docs.length - 1];
+      nextBefore = { at: Number(oldest.data().sentAt), id: oldest.id };
+    }
+    messages = docs.map(doc => {
       const data = doc.data();
       return { id: doc.id, senderId: data.senderId, text: data.text, sentAt: Number(data.sentAt) || 0 };
     });
+    if (direction === "desc") messages.reverse();
   }
 
   return {
     success: true,
     messages,
+    nextBefore,
     chat: {
       open: state.open,
       reason: state.reason,
@@ -1958,29 +1994,33 @@ exports.deleteDriveFile = onCall(async (request) => {
   const db = getFirestore();
   const fileRef = db.collection("driveFiles").doc(uid).collection("files").doc(fileId);
 
-  const mine = await db.collectionGroup("applications").where("applicantId", "==", uid).limit(500).get();
-  const live = mine.docs.filter(doc => {
-    const data = doc.data();
-    return data.fileId === fileId && (data.status === "applied" || data.status === "accepted");
-  });
-
-  if (live.length && !confirmWithdraw) {
-    throw new HttpsError(
-      "failed-precondition",
-      "This resume is attached to applications that are still open.",
-      {
-        reason: "FILE_IN_USE",
-        applications: live.map(doc => ({
-          jobId: doc.data().jobId, jobTitle: doc.data().jobTitle || "", status: doc.data().status
-        }))
-      }
-    );
-  }
-
   const now = Date.now();
   const withdrawn = await db.runTransaction(async (transaction) => {
-    // All reads first.
     const fileSnapshot = await transaction.get(fileRef);
+    if (!fileSnapshot.exists) {
+      throw new HttpsError("not-found", "This file is no longer in your drive.");
+    }
+    // No cap: every live use of this file must be checked in the same transaction.
+    const mine = await transaction.get(db.collectionGroup("applications").where("fileId", "==", fileId));
+    const live = mine.docs.filter(doc => {
+      const data = doc.data();
+      return data.applicantId === uid && (data.status === "applied" || data.status === "accepted");
+    });
+
+    if (live.length && !confirmWithdraw) {
+      throw new HttpsError(
+        "failed-precondition",
+        "This resume is attached to applications that are still open.",
+        {
+          reason: "FILE_IN_USE",
+          applications: live.map(doc => ({
+            jobId: doc.data().jobId, jobTitle: doc.data().jobTitle || "", status: doc.data().status
+          }))
+        }
+      );
+    }
+
+    // All reads first.
     const pairs = [];
     for (const doc of live) {
       const jobRef = db.collection("jobs").doc(doc.data().jobId);
@@ -1989,10 +2029,6 @@ exports.deleteDriveFile = onCall(async (request) => {
       const posterProfile = jobSnapshot.exists
         ? await readProfile(transaction, db, jobSnapshot.data().posterId) : {};
       pairs.push({ applicationSnapshot, jobSnapshot, jobRef, posterProfile });
-    }
-
-    if (!fileSnapshot.exists) {
-      throw new HttpsError("not-found", "This file is no longer in your drive.");
     }
 
     let count = 0;
@@ -2066,21 +2102,23 @@ exports.getMyNotifications = onCall(async (request) => {
   const db = getFirestore();
   const items = db.collection("notifications").doc(uid).collection("items");
 
-  const snapshot = await items.orderBy("createdAt", "desc").limit(NOTIFICATIONS_KEPT + 100).get();
-  const kept = snapshot.docs.slice(0, NOTIFICATIONS_KEPT);
-  const old = snapshot.docs.slice(NOTIFICATIONS_KEPT);
+  return db.runTransaction(async transaction => {
+    const counterRef = db.collection("notifications").doc(uid);
+    await transaction.get(counterRef);
+    const snapshot = await transaction.get(items.orderBy("createdAt", "desc").limit(NOTIFICATIONS_KEPT + 100));
+    const kept = snapshot.docs.slice(0, NOTIFICATIONS_KEPT);
+    const old = snapshot.docs.slice(NOTIFICATIONS_KEPT);
 
-  const unread = kept.filter(doc => doc.data().read !== true).length;
-  const batch = db.batch();
-  old.forEach(doc => batch.delete(doc.ref));
-  batch.set(db.collection("notifications").doc(uid), { unread }, { merge: true });
-  await batch.commit();
+    const unread = kept.filter(doc => doc.data().read !== true).length;
+    old.forEach(doc => transaction.delete(doc.ref));
+    transaction.set(counterRef, { unread }, { merge: true });
 
-  return {
-    success: true,
-    unread,
-    notifications: kept.map(doc => publicNotification(doc.id, doc.data()))
-  };
+    return {
+      success: true,
+      unread,
+      notifications: kept.map(doc => publicNotification(doc.id, doc.data()))
+    };
+  });
 });
 
 // Marks notifications read: { ids: [...] } or { all: true }.
@@ -2090,29 +2128,24 @@ exports.markNotificationsRead = onCall(async (request) => {
   const db = getFirestore();
   const items = db.collection("notifications").doc(uid).collection("items");
 
-  let docs;
-  if (request.data?.all === true) {
-    docs = (await items.where("read", "==", false).limit(NOTIFICATIONS_KEPT + 100).get()).docs;
-  } else {
-    const ids = Array.isArray(request.data?.ids) ? request.data.ids.slice(0, NOTIFICATIONS_KEPT) : [];
-    if (!ids.length) throw new HttpsError("invalid-argument", "Say which notifications to mark read.");
-    const refs = ids.map(id => items.doc(cleanId(id, "notification")));
-    docs = (await Promise.all(refs.map(ref => ref.get())))
-      .filter(doc => doc.exists && doc.data().read !== true);
-  }
+  return db.runTransaction(async transaction => {
+    const counterRef = db.collection("notifications").doc(uid);
+    const counter = await transaction.get(counterRef);
+    let docs;
+    if (request.data?.all === true) {
+      docs = (await transaction.get(items.where("read", "==", false))).docs;
+    } else {
+      const ids = Array.isArray(request.data?.ids) ? [...new Set(request.data.ids.slice(0, NOTIFICATIONS_KEPT))] : [];
+      if (!ids.length) throw new HttpsError("invalid-argument", "Say which notifications to mark read.");
+      const refs = ids.map(id => items.doc(cleanId(id, "notification")));
+      docs = (await Promise.all(refs.map(ref => transaction.get(ref))))
+        .filter(doc => doc.exists && doc.data().read !== true);
+    }
 
-  const batch = db.batch();
-  docs.forEach(doc => batch.update(doc.ref, { read: true }));
-  batch.set(db.collection("notifications").doc(uid),
-    { unread: FieldValue.increment(-docs.length) }, { merge: true });
-  await batch.commit();
-
-  // Never let the count go below zero.
-  const counter = await db.collection("notifications").doc(uid).get();
-  if (Number(counter.data()?.unread) < 0) {
-    await counter.ref.set({ unread: 0 }, { merge: true });
-  }
-  return { success: true, marked: docs.length };
+    docs.forEach(doc => transaction.update(doc.ref, { read: true }));
+    transaction.set(counterRef, { unread: Math.max(0, (Number(counter.data()?.unread) || 0) - docs.length) }, { merge: true });
+    return { success: true, marked: docs.length };
+  });
 });
 
 // ── Block and mute ───────────────────────────────────────────────────────────
@@ -2277,13 +2310,38 @@ const publicReport = data => ({
   createdAt: Number(data.createdAt) || 0
 });
 
-// Staff: the newest 200 reports, open ones first.
+// Page unresolved work independently of history so new closed records cannot hide it.
+async function staffQueuePage(collectionName, pendingStatus, historyStatuses, cursor) {
+  const collection = getFirestore().collection(collectionName);
+  const read = async (phase, statuses) => {
+    if (cursor && cursor[phase] === null) return { docs: [], next: null };
+    let query = collection.where('status', 'in', statuses).orderBy('createdAt', 'desc').orderBy(FieldPath.documentId(), 'desc');
+    const after = cursor?.[phase];
+    if (after) {
+      if (!Number.isFinite(after.at) || typeof after.id !== 'string' || !after.id || after.id.includes('/')) {
+        throw new HttpsError('invalid-argument', 'Invalid queue cursor.');
+      }
+      query = query.startAfter(after.at, after.id);
+    }
+    const snapshot = await query.limit(51).get();
+    const docs = snapshot.docs.slice(0, 50);
+    const last = docs.at(-1);
+    return { docs, next: snapshot.docs.length > 50 ? { at: Number(last.data().createdAt), id: last.id } : null };
+  };
+  const [pending, history] = await Promise.all([read('pending', [pendingStatus]), read('history', historyStatuses)]);
+  return {
+    docs: [...pending.docs, ...history.docs],
+    nextCursor: pending.next || history.next ? { pending: pending.next, history: history.next } : null
+  };
+}
+
+// Staff: open reports plus history, both paged independently.
 exports.getReports = onCall(async (request) => {
   await requireStaff(request);
-  const snapshot = await getFirestore().collection("reports").orderBy("createdAt", "desc").limit(200).get();
+  const snapshot = await staffQueuePage('reports', 'open', ['closed'], request.data?.cursor);
   const reports = snapshot.docs.map(doc => publicReport(doc.data()))
     .sort((a, b) => (a.status === "open" ? 0 : 1) - (b.status === "open" ? 0 : 1) || b.createdAt - a.createdAt);
-  return { success: true, reports };
+  return { success: true, reports, nextCursor: snapshot.nextCursor };
 });
 
 // Staff: the whole reported chat, read-only, while its report is open. Each look is audited.
@@ -2457,7 +2515,8 @@ exports.resolveReport = onCall(async (request) => {
 const MAX_PENDING_TRAINING_REQUESTS = 5;
 const TRAINING_FEE_MAX = 100000;
 
-const isDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+const isDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  Number.isFinite(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
 const isTime = value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 // Milliseconds for a date (YYYY-MM-DD) and time (HH:MM) in India.
 const indiaMs = (date, time) => Date.parse(`${date}T${time}:00+05:30`);
@@ -2493,8 +2552,8 @@ function cleanCourse(data, now = Date.now()) {
   if (!Number.isInteger(feeInr) || feeInr < 0 || feeInr > TRAINING_FEE_MAX) {
     throw new HttpsError("invalid-argument", `The fee must be a whole number of rupees from 0 to ${TRAINING_FEE_MAX}.`);
   }
-  const startDate = cleanString(data.startDate, 10);
-  const endDate = cleanString(data.endDate, 10);
+  const startDate = cleanString(data.startDate, 11);
+  const endDate = cleanString(data.endDate, 11);
   const startTime = cleanString(data.startTime, 5);
   const endTime = cleanString(data.endTime, 5);
   if (!isDate(startDate) || !isDate(endDate)) {
@@ -2505,6 +2564,9 @@ function cleanCourse(data, now = Date.now()) {
   }
   if (endDate < startDate) {
     throw new HttpsError("invalid-argument", "The end date (last session) cannot be before the start date.");
+  }
+  if (indiaMs(endDate, '00:00') - indiaMs(startDate, '00:00') > 365 * DAY_MS) {
+    throw new HttpsError('invalid-argument', 'A training can contain at most 366 daily sessions.');
   }
   if (indiaMs(startDate, "00:00") < startOfTodayIndia(now)) {
     throw new HttpsError("invalid-argument", "The start date cannot be in the past.");
@@ -2593,14 +2655,13 @@ exports.getMyTrainingRequests = onCall(async (request) => {
   return { success: true, requests };
 });
 
-// Staff: the newest 200 requests, waiting ones first.
+// Staff: pending requests and history are paged independently.
 exports.getTrainingRequests = onCall(async (request) => {
   await requireStaff(request);
-  const snapshot = await getFirestore().collection("trainingRequests")
-    .orderBy("createdAt", "desc").limit(200).get();
+  const snapshot = await staffQueuePage('trainingRequests', 'pending', ['approved', 'rejected'], request.data?.cursor);
   const requests = snapshot.docs.map(doc => publicTrainingRequest(doc.data(), { forStaff: true }))
     .sort((a, b) => (a.status === "pending" ? 0 : 1) - (b.status === "pending" ? 0 : 1) || b.createdAt - a.createdAt);
-  return { success: true, requests };
+  return { success: true, requests, nextCursor: snapshot.nextCursor };
 });
 
 function newTraining(ref, course, { trainerId, trainerName, createdBy, requestId, now }) {
@@ -2862,7 +2923,7 @@ async function* pagesOf(query, field) {
     const snapshot = await next.limit(CLEANUP_BATCH).get();
     for (const doc of snapshot.docs) yield doc;
     if (snapshot.docs.length < CLEANUP_BATCH) return;
-    after = snapshot.docs[snapshot.docs.length - 1].data()[field];
+    after = snapshot.docs[snapshot.docs.length - 1];
   }
 }
 
@@ -3179,7 +3240,7 @@ async function notifyStaffAboutTrainer(db, uid, name, kind, { now, deleteAfter }
 
 exports.requestAccountDeletion = onCall(async (request) => {
   const uid = requireSignedIn(request);
-  const profile = await loadActiveProfile(uid);
+  const profile = await loadActiveProfile(uid, undefined, { allowIncomplete: true });
   assertNotStaff(request, profile);
   if (cleanString(request.data?.confirm, 10) !== "DELETE") {
     throw new HttpsError("invalid-argument", "Type DELETE to confirm.");
@@ -3189,7 +3250,7 @@ exports.requestAccountDeletion = onCall(async (request) => {
   const now = Date.now();
   const deleteAfter = now + ACCOUNT_DELETE_DAYS * DAY_MS;
   await db.runTransaction(async (transaction) => {
-    await loadActiveProfile(uid, transaction);
+    await loadActiveProfile(uid, transaction, { allowIncomplete: true });
     transaction.update(ref, { status: "deletion_pending", deletionRequestedAt: now, deleteAfter, updatedAt: now });
   });
   await notifyStaffAboutTrainer(db, uid, profile.displayName || "A trainer", "requested", { now, deleteAfter });
@@ -3208,6 +3269,9 @@ exports.cancelAccountDeletion = onCall(async (request) => {
     const snapshot = await transaction.get(ref);
     if (!snapshot.exists) throw new HttpsError("not-found", "This account was already deleted.");
     const profile = snapshot.data();
+    if (profile.status === "deleting") {
+      throw new HttpsError("failed-precondition", "Account deletion has already started and cannot be cancelled.");
+    }
     if (profile.status !== "deletion_pending") return { cancelled: false, profile };
     transaction.update(ref, { status: "active", deletionRequestedAt: null, deleteAfter: null, deletionCancelledAt: now, updatedAt: now });
     return { cancelled: true, profile };
@@ -3219,130 +3283,178 @@ exports.cancelAccountDeletion = onCall(async (request) => {
 });
 
 async function deleteAccountData(db, uid, profile, now) {
-  const bucket = getStorage().bucket(STORAGE_BUCKET);
-  const name = profile.displayName || "A trainer";
-  const counts = { jobsRemoved: 0, applicationsWithdrawn: 0, files: 0 };
-
-  // Jobs they posted are removed like any removed job: applicants are told, the clean-up
-  // deletes them 5 days later.
-  const jobs = await db.collection("jobs").where("posterId", "==", uid).get();
-  for (const doc of jobs.docs) {
-    if (doc.data().removed) continue;
-    const removed = await removeJobNow(db, {
-      jobId: doc.id, uid: "system", byStaff: false, actor: null,
-      reason: "The poster deleted their account", preview: doc, auto: {}
-    });
-    if (removed) counts.jobsRemoved++;
-  }
-
-  // Their applications: open ones are withdrawn (posters are told), their name and resume are
-  // taken off every application; the chats get the normal 5-day countdown.
-  const applications = await db.collectionGroup("applications").where("applicantId", "==", uid).get();
-  for (const doc of applications.docs) {
-    await db.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(doc.ref);
-      if (!snapshot.exists) return;
-      const application = snapshot.data();
-      const jobRef = db.collection("jobs").doc(application.jobId);
-      const jobSnapshot = await transaction.get(jobRef);
-      const changes = { applicantName: DELETED_NAME, fileId: null, resumeName: "", applicantDeleted: true };
-      if (application.status === "applied" || application.status === "accepted") {
-        Object.assign(changes, { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now) });
-        if (jobSnapshot.exists) {
-          const job = jobSnapshot.data();
-          const jobChanges = { updatedAt: now };
-          if (application.status === "accepted") jobChanges.spotsFilled = Math.max(0, (Number(job.spotsFilled) || 0) - 1);
-          transaction.update(jobRef, jobChanges);
-          if (!job.removed) {
-            notify(transaction, db, job.posterId, {
-              type: "application_withdrawn",
-              title: "Application withdrawn",
-              message: `An applicant for ${job.title || "your job"} deleted their account, so their application was withdrawn.`,
-              jobId: application.jobId,
-              applicationId: doc.id
-            });
-          }
-        }
-        counts.applicationsWithdrawn++;
-      }
-      transaction.update(doc.ref, changes);
-    });
-  }
-
-  // Files: resume drive and job attachments.
-  for (const prefix of [`drive/${uid}/`, `jobFiles/${uid}/`]) {
-    const [files] = await bucket.getFiles({ prefix });
-    for (const file of files) {
-      await bucket.file(file.name).delete().catch(() => {});
-      counts.files++;
-    }
-  }
-
-  // Trainings they teach that have not ended: staff are told and take over.
-  await notifyStaffAboutTrainer(db, uid, name, "deleted", { now });
-  const taught = await db.collection("trainings").where("trainerId", "==", uid).get();
-  for (const doc of taught.docs) {
-    await doc.ref.update({ trainerId: null, trainerAccountDeleted: true, updatedAt: now });
-  }
-
-  // Trainings they joined.
-  const enrollments = await db.collectionGroup("enrollments").where("uid", "==", uid).get();
-  for (const doc of enrollments.docs) {
-    const trainingRef = db.collection("trainings").doc(doc.data().trainingId);
-    const training = await trainingRef.get();
-    // Only seats they still held (not a cancelled place), counted atomically.
-    const held = ["joined", "paid"].includes(doc.data().status);
-    if (training.exists && held && (Number(training.data().enrolledCount) || 0) > 0) {
-      await trainingRef.update({ enrolledCount: FieldValue.increment(-1) });
-    }
-  }
-
-  // Groups they joined.
-  for (const groupId of listOf(profile, "joinedGroups")) {
-    const groupRef = db.collection("groups").doc(groupId);
-    const group = await groupRef.get();
-    if (group.exists && (Number(group.data().memberCount) || 0) > 0) {
-      await groupRef.update({ memberCount: FieldValue.increment(-1) });
-    }
-  }
-
-  // Reports keep staff's record, without the person's name.
-  for (const [field, nameField] of [["reporterId", "reporterName"], ["reportedUserId", "reportedName"]]) {
-    const reports = await db.collection("reports").where(field, "==", uid).get();
-    for (const doc of reports.docs) await doc.ref.update({ [nameField]: DELETED_NAME });
-  }
-
-  const refs = [...enrollments.docs.map(doc => doc.ref)];
-  const children = async (ref, name) => (await ref.collection(name).get()).docs.map(doc => doc.ref);
-  const driveRef = db.collection("driveFiles").doc(uid);
-  const noticesRef = db.collection("notifications").doc(uid);
   const userRef = db.collection("users").doc(uid);
-  refs.push(...await children(driveRef, "files"), driveRef);
-  refs.push(...(await ledgerRef(db, uid).get()).docs.map(doc => doc.ref), walletRef(db, uid));
-  refs.push(...await children(noticesRef, "items"), noticesRef);
-  refs.push(...await children(userRef, "learningHistory"));
-  refs.push(...(await db.collection("trainingRequests").where("requesterId", "==", uid).get()).docs.map(doc => doc.ref));
-  refs.push(...await children(db.collection("pendingIntents").doc(uid), "intents"), db.collection("pendingIntents").doc(uid));
-  if (profile.referralCode) refs.push(db.collection("referralCodes").doc(profile.referralCode));
-  refs.push(db.collection("referrals").doc(uid));
-  refs.push(db.collection("profiles").doc(uid), userRef);
-  await deleteRefs(db, refs);
-
-  await getAuth().deleteUser(uid).catch(error => {
-    if (!String(error?.code || error?.message || "").includes("user-not-found")) throw error;
+  const lease = crypto.randomUUID();
+  await db.runTransaction(async transaction => {
+    const fresh = await transaction.get(userRef);
+    if (fresh.exists && Number(fresh.data().deletionLeaseUntil) > now) {
+      throw new HttpsError("aborted", "Account deletion is already running. Please try again later.");
+    }
+    transaction.set(userRef, {
+      status: "deleting", deleteAfter: now - 1,
+      deletionLease: lease, deletionLeaseUntil: now + 15 * 60 * 1000
+    }, { merge: true });
+    // Retain a minimal tombstone so an unexpired token cannot recreate the profile.
+    transaction.set(db.collection('accountDeletions').doc(uid), { status: 'deleting', updatedAt: now });
   });
-  await writeAudit(null, { actor: SYSTEM_ACTOR, action: "deleteAccount", targetType: "user", targetId: uid, detail: counts });
-  return counts;
+  try {
+    const bucket = getStorage().bucket(STORAGE_BUCKET);
+    const name = profile.displayName || "A trainer";
+    const counts = { jobsRemoved: 0, applicationsWithdrawn: 0, files: 0 };
+
+    // Jobs they posted are removed like any removed job: applicants are told, the clean-up
+    // deletes them 5 days later.
+    const jobs = await db.collection("jobs").where("posterId", "==", uid).get();
+    for (const doc of jobs.docs) {
+      if (doc.data().removed) continue;
+      const removed = await removeJobNow(db, {
+        jobId: doc.id, uid: "system", byStaff: false, actor: null,
+        reason: "The poster deleted their account", preview: doc, auto: {}
+      });
+      if (removed) counts.jobsRemoved++;
+    }
+
+    // Their applications: open ones are withdrawn (posters are told), their name and resume are
+    // taken off every application; the chats get the normal 5-day countdown.
+    const applications = await db.collectionGroup("applications").where("applicantId", "==", uid).get();
+    for (const doc of applications.docs) {
+      await db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(doc.ref);
+        if (!snapshot.exists) return;
+        const application = snapshot.data();
+        const jobRef = db.collection("jobs").doc(application.jobId);
+        const jobSnapshot = await transaction.get(jobRef);
+        const changes = { applicantName: DELETED_NAME, fileId: null, resumeName: "", applicantDeleted: true };
+        if (application.status === "applied" || application.status === "accepted") {
+          Object.assign(changes, { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now) });
+          if (jobSnapshot.exists) {
+            const job = jobSnapshot.data();
+            const jobChanges = { updatedAt: now };
+            if (application.status === "accepted") jobChanges.spotsFilled = Math.max(0, (Number(job.spotsFilled) || 0) - 1);
+            transaction.update(jobRef, jobChanges);
+            if (!job.removed) {
+              notify(transaction, db, job.posterId, {
+                type: "application_withdrawn",
+                title: "Application withdrawn",
+                message: `An applicant for ${job.title || "your job"} deleted their account, so their application was withdrawn.`,
+                jobId: application.jobId,
+                applicationId: doc.id
+              });
+            }
+          }
+          counts.applicationsWithdrawn++;
+        }
+        transaction.update(doc.ref, changes);
+      });
+    }
+
+    // Files: resume drive and job attachments.
+    for (const prefix of [`drive/${uid}/`, `jobFiles/${uid}/`]) {
+      const [files] = await bucket.getFiles({ prefix });
+      for (const file of files) {
+        await bucket.file(file.name).delete({ ignoreNotFound: true });
+        counts.files++;
+      }
+    }
+
+    // Trainings they teach that have not ended: staff are told and take over.
+    await notifyStaffAboutTrainer(db, uid, name, "deleted", { now });
+    const taught = await db.collection("trainings").where("trainerId", "==", uid).get();
+    for (const doc of taught.docs) {
+      await doc.ref.update({ trainerId: null, trainerAccountDeleted: true, updatedAt: now });
+    }
+
+    // Trainings they joined.
+    const enrollments = await db.collectionGroup("enrollments").where("uid", "==", uid).get();
+    for (const doc of enrollments.docs) {
+      const trainingRef = db.collection("trainings").doc(doc.data().trainingId);
+      await db.runTransaction(async transaction => {
+        const current = await transaction.get(doc.ref);
+        const training = await transaction.get(trainingRef);
+        if (!current.exists) return;
+        const held = ["joined", "paid"].includes(current.data().status);
+        if (training.exists && held && Number(training.data().enrolledCount) > 0) {
+          transaction.update(trainingRef, { enrolledCount: FieldValue.increment(-1) });
+        }
+        transaction.delete(doc.ref);
+      });
+    }
+
+    // Groups they joined.
+    for (const groupId of listOf(profile, "joinedGroups")) {
+      const groupRef = db.collection("groups").doc(groupId);
+      await db.runTransaction(async transaction => {
+        const current = await transaction.get(userRef);
+        const group = await transaction.get(groupRef);
+        const joined = listOf(current.data(), "joinedGroups");
+        if (!joined.includes(groupId)) return;
+        if (group.exists && Number(group.data().memberCount) > 0) {
+          transaction.update(groupRef, { memberCount: FieldValue.increment(-1) });
+        }
+        transaction.update(userRef, { joinedGroups: joined.filter(id => id !== groupId) });
+      });
+    }
+
+    // Reports keep staff's record, without the person's name.
+    for (const [field, nameField] of [["reporterId", "reporterName"], ["reportedUserId", "reportedName"]]) {
+      const reports = await db.collection("reports").where(field, "==", uid).get();
+      for (const doc of reports.docs) await doc.ref.update({ [nameField]: DELETED_NAME });
+    }
+
+    const refs = [...enrollments.docs.map(doc => doc.ref)];
+    const children = async (ref, name) => (await ref.collection(name).get()).docs.map(doc => doc.ref);
+    const driveRef = db.collection("driveFiles").doc(uid);
+    const noticesRef = db.collection("notifications").doc(uid);
+    refs.push(...await children(driveRef, "files"), driveRef);
+    refs.push(...(await ledgerRef(db, uid).get()).docs.map(doc => doc.ref), walletRef(db, uid));
+    refs.push(...await children(noticesRef, "items"), noticesRef);
+    refs.push(...await children(userRef, "learningHistory"));
+    refs.push(...(await db.collection("trainingRequests").where("requesterId", "==", uid).get()).docs.map(doc => doc.ref));
+    refs.push(...await children(db.collection("pendingIntents").doc(uid), "intents"), db.collection("pendingIntents").doc(uid));
+    if (profile.referralCode) refs.push(db.collection("referralCodes").doc(profile.referralCode));
+    refs.push(db.collection("referrals").doc(uid));
+    refs.push(db.collection("profiles").doc(uid));
+    await deleteRefs(db, refs);
+
+    await getAuth().deleteUser(uid).catch(error => {
+      if (!String(error?.code || error?.message || "").includes("user-not-found")) throw error;
+    });
+    await writeAudit(null, { actor: SYSTEM_ACTOR, action: "deleteAccount", targetType: "user", targetId: uid, detail: counts });
+    // Keep the scheduler's retry record until Auth and all data cleanup have succeeded.
+    const completion = db.batch();
+    completion.delete(userRef);
+    completion.set(db.collection('accountDeletions').doc(uid), { status: 'deleted', updatedAt: Date.now() });
+    await completion.commit();
+    return counts;
+  } finally {
+    await db.runTransaction(async transaction => {
+      const current = await transaction.get(userRef);
+      if (current.exists && current.data().deletionLease === lease) {
+        transaction.update(userRef, { deletionLeaseUntil: 0 });
+      }
+    });
+  }
 }
 
 async function deleteDueAccounts(db, now, summary) {
   const snapshot = await db.collection("users").where("deleteAfter", "<", now)
     .orderBy("deleteAfter", "asc").limit(ACCOUNTS_PER_RUN * 3).get();
-  const due = snapshot.docs.filter(doc => doc.data().status === "deletion_pending" && typeof doc.data().deleteAfter === "number")
+  const due = snapshot.docs.filter(doc => ["deletion_pending", "deleting"].includes(doc.data().status) && typeof doc.data().deleteAfter === "number")
     .slice(0, ACCOUNTS_PER_RUN);
   for (const doc of due) {
     try {
-      await deleteAccountData(db, doc.id, doc.data(), now);
+      // Competes with cancellation on the same document: whichever commits first wins.
+      const claimed = await db.runTransaction(async transaction => {
+        const fresh = await transaction.get(doc.ref);
+        if (!fresh.exists) return null;
+        const profile = fresh.data();
+        if (!["deletion_pending", "deleting"].includes(profile.status) ||
+            typeof profile.deleteAfter !== "number" || profile.deleteAfter >= now) return null;
+        transaction.update(doc.ref, { status: "deleting", updatedAt: now });
+        return profile;
+      });
+      if (!claimed) continue;
+      await deleteAccountData(db, doc.id, claimed, now);
       summary.accountsDeleted++;
     } catch (error) {
       console.error(`Deleting account ${doc.id} failed:`, error);

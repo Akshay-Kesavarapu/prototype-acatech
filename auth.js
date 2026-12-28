@@ -230,6 +230,7 @@ async function startAccountCompletion(saved) {
 // Returns false when the person did not get into the app (chose to sign out, or must finish
 // page 2 first); callers then stop.
 async function connectApiSession(user) {
+  const session = STATE;
   if (window.API && typeof API.setCurrentUser === 'function') {
     API.setCurrentUser(user || null);
   }
@@ -237,6 +238,7 @@ async function connectApiSession(user) {
   if (user) {
     try {
       const saved = await syncAccountWithServer(user);
+      if (STATE !== session) return false;
       // Owner decision: an account waiting to be deleted asks to keep it or sign out.
       if (saved && saved.status === 'deletion_pending') {
         const kept = await askToKeepAccount(saved.deleteAfter);
@@ -275,6 +277,7 @@ async function connectApiSession(user) {
   if (user && window.API && emailVerified) {
     try {
       const walletResult = await API.ensureMyWallet();
+      if (STATE !== session) return false;
 
       if (!walletResult.ok) {
        console.error('Wallet initialization failed:', walletResult.error);
@@ -285,6 +288,7 @@ async function connectApiSession(user) {
 
      if (typeof syncStateFromApi === 'function') {
         await syncStateFromApi();
+        if (STATE !== session) return false;
       }
     } catch (error) {
       console.error('Wallet/API state sync failed:', error);
@@ -446,7 +450,11 @@ function resetSignupState() {
     const { auth, onAuthStateChanged } = await getFirebaseAuthModules();
 
     onAuthStateChanged(auth, async firebaseUser => {
-      if (!firebaseUser) { finishAuthRestore(); return; }
+      if (!firebaseUser) {
+        if (currentUserId) { clearClientSession(); render(); }
+        finishAuthRestore();
+        return;
+      }
       if (authFlowBusy || authScreen === 'signup2' || authScreen === 'verify_email') { finishAuthRestore(); return; }
 
       // An unverified email never gets into the app, not even after a reload.
@@ -1470,6 +1478,15 @@ async function doSignOut() {
     return false;
   }
 
+  clearClientSession();
+
+  if (window.location.hash !== '#/auth/signin') navigateTo('#/auth/signin');
+  else render();
+  return true;
+}
+
+// Firebase sign-out in another tab must clear the same private data as the button.
+function clearClientSession() {
   currentUserId = null;
   if (window.API && typeof API.setCurrentUser === 'function') API.setCurrentUser(null);
   // Forget cached lists and close any open chat connection.
@@ -1484,10 +1501,4 @@ async function doSignOut() {
 
   authScreen = 'signin';
 
-  if (window.location.hash !== '#/auth/signin') {
-    navigateTo('#/auth/signin');
-  } else {
-    render();
-  }
-  return true;
 }

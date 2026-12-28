@@ -4,7 +4,9 @@ service firebase.storage {
   match /b/{bucket}/o {
 
     function verified() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null && request.auth.token.email_verified == true
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.get('status', 'active') == 'active';
     }
 
     // Admins and super-admins have no resume drive (owner decision).
@@ -17,7 +19,7 @@ service firebase.storage {
     match /drive/{uid}/{fileId} {
       allow read: if verified() && request.auth.uid == uid;
 
-      allow create: if verified()
+      allow create: if resource == null && verified()
         && notStaff()
         && request.auth.uid == uid
         && fileId.matches('[A-Za-z0-9_-]{1,128}')
@@ -35,7 +37,7 @@ service firebase.storage {
     // the link the server stores on the job; deleted by the server when the job is removed.
     match /jobFiles/{uid}/{requestId} {
       allow read: if false;
-      allow create: if verified()
+      allow create: if resource == null && verified()
         && request.auth.uid == uid
         && requestId.matches('[A-Za-z0-9_-]{1,128}')
         && request.resource.size > 0
@@ -49,7 +51,7 @@ service firebase.storage {
     // updateGroupInfo function checks it again and links it to the group.
     match /groupIcons/{groupId}/{fileName} {
       allow read: if verified();
-      allow create: if verified()
+      allow create: if resource == null && verified()
         && !notStaff()
         && fileName.matches('[A-Za-z0-9_-]{1,128}')
         && request.resource.size > 0

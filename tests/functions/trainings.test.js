@@ -31,6 +31,13 @@ const course = (over = {}) => ({
   ...over
 });
 const submit = (over, uid = "t1") => fns.submitTrainingRequest(asUser(uid, { data: course(over) }));
+
+test('course dates match the supported 366-day schedule without silent truncation', async () => {
+  const start = Date.now() + 3 * DAY;
+  await submit({ startDate: ymd(start), endDate: ymd(start + 365 * DAY) });
+  await expectCode(submit({ startDate: ymd(start), endDate: ymd(start + 366 * DAY) }), 'invalid-argument');
+  await expectCode(submit({ startDate: '2099-02-31', endDate: '2099-03-04' }), 'invalid-argument');
+});
 const staff = data => asUser("s1", { role: "admin", data });
 
 test("a request stores the course and the trainer's name, email and mobile from the account", async () => {

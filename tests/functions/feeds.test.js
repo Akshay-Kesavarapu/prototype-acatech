@@ -83,12 +83,27 @@ test("group first load: today's posts when there are at least 25", async () => {
     fns.getGroupJobs(asUser("u1", { data: { groupId: "g1" } })));
   assert.equal(jobs.length, 30);
   assert.ok(jobs.every(j => j.id.startsWith("t")));
-  assert.equal(nextCursor, jobs[29].createdAt);
+  assert.deepEqual(nextCursor, { at: jobs[29].createdAt, id: jobs[29].id });
 
   const older = await at(now, () =>
     fns.getGroupJobs(asUser("u1", { data: { groupId: "g1", before: nextCursor } })));
   assert.deepEqual(older.jobs.map(j => j.id), Array.from({ length: 10 }, (_, k) => `y${k + 1}`));
   assert.equal(older.nextCursor, null);
+});
+
+test('ten-job pages retain timestamp ties across cached and database pages', async () => {
+  addUser('u1');
+  for (let i = 0; i < 65; i++) seedJob(`same${String(i).padStart(3, '0')}`, { createdAt: 1000 });
+  const ids = [];
+  let cursor;
+  do {
+    const page = await fns.getPublicJobs(asUser('u1', { data: cursor ? { cursor } : {} }));
+    assert.ok(page.jobs.length <= 10);
+    ids.push(...page.jobs.map(j => j.id));
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.equal(ids.length, 65);
+  assert.equal(new Set(ids).size, 65);
 });
 
 test("group first load: the newest 25 when today has fewer (yesterday fills in)", async () => {

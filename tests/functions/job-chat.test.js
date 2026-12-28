@@ -37,6 +37,17 @@ async function send(uid, jobId, applicantId, text = "Hello") {
 const read = (uid, jobId, applicantId, extra = {}) =>
   fns.getJobMessages(asUser(uid, { data: { jobId, applicantId, ...extra } }));
 
+test('latest chat reads include message 501 and offer older history', async () => {
+  const jobId = await setup();
+  for (let i = 1; i <= 501; i++) world.seed(`jobs/${jobId}/threads/a1/messages/m${i}`, { text: `Message ${i}`, senderId: 'poster', sentAt: i });
+  const latest = await read('a1', jobId, 'a1');
+  assert.equal(latest.messages.length, 500);
+  assert.equal(latest.messages.at(-1).sentAt, 501);
+  const older = await read('a1', jobId, 'a1', { before: latest.nextBefore });
+  assert.deepEqual(older.messages.map(m => m.sentAt), [1]);
+  assert.equal(older.nextBefore, null);
+});
+
 test("poster and applicant can chat; messages come back oldest first", async () => {
   const jobId = await setup();
   await send("a1", jobId, "a1", "Hi, I applied");

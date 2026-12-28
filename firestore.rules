@@ -8,7 +8,9 @@ service cloud.firestore {
     // Signed in AND email verified. Google accounts arrive verified.
     // Every read rule below starts from this, so an unverified account sees nothing.
     function verified() {
-      return signedIn() && request.auth.token.email_verified == true;
+      return signedIn() && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('status', 'active') == 'active';
     }
 
     // The signed-in person is the owner of the path they are asking for.

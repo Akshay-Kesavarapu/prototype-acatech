@@ -30,6 +30,9 @@ beforeEach(async () => {
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async ctx => {
     const db = ctx.firestore();
+    for (const uid of ['u', 'poster', 'app1', 'boss', 'stranger']) {
+      await setDoc(doc(db, 'users', uid), { status: 'active', role: 'user' });
+    }
     await setDoc(doc(db, 'groups/g1'), { name: 'Java', type: 'technical' });
     await setDoc(doc(db, 'jobs/open1'), { posterId: 'poster', removed: false, closed: false, title: 'Open job' });
     await setDoc(doc(db, 'jobs/gone1'), { posterId: 'poster', removed: true, title: 'Removed job' });
@@ -120,12 +123,24 @@ test('users: owner only', async () => {
   await assertFails(updateDoc(doc(as('app1'), 'users/app1'), { role: 'super-admin' }));
 });
 
-test('notifications: owner may only flip "read"', async () => {
-  await assertSucceeds(updateDoc(doc(as('poster'), 'notifications/poster/items/n1'), { read: true }));
+test('notifications: writes go through functions, including marking read', async () => {
+  await assertFails(updateDoc(doc(as('poster'), 'notifications/poster/items/n1'), { read: true }));
   await assertFails(updateDoc(doc(as('poster'), 'notifications/poster/items/n1'), { title: 'hacked' }));
   await assertFails(updateDoc(doc(as('poster'), 'notifications/poster/items/n1'), { read: 'yes' }));
   await assertFails(deleteDoc(doc(as('poster'), 'notifications/poster/items/n1')));
   await assertFails(updateDoc(doc(as('stranger'), 'notifications/poster/items/n1'), { read: true }));
+});
+
+test('existing verified tokens lose access when an account is locked or deleted', async () => {
+  const db = as('app1');
+  for (const status of ['disabled', 'deletion_pending', 'deleting']) {
+    await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), 'users/app1'), { status }));
+    for (const path of ['users/app1', 'groups/g1', 'jobs/open1', 'wallets/app1', 'jobs/open1/threads/app1/messages/m1']) {
+      await assertFails(getDoc(doc(db, path)));
+    }
+  }
+  await env.withSecurityRulesDisabled(ctx => deleteDoc(doc(ctx.firestore(), 'users/app1')));
+  await assertFails(getDoc(doc(db, 'groups/g1')));
 });
 
 test('audit log: staff read it, normal users do not, nobody writes', async () => {

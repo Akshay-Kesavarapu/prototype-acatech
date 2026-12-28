@@ -17,6 +17,29 @@ function upload(uid, fileId, size, type = "application/pdf") {
 const register = (uid, fileId, size, name = "cv.pdf") =>
   fns.saveDriveFileMetadata(asUser(uid, { data: { fileId, name, size } }));
 
+test("resume deletion checks active uses beyond 500 applications", async () => {
+  addUser('u1');
+  world.seed('driveFiles/u1/files/f1', { ownerId: 'u1', name: 'cv.pdf' });
+  for (let i = 0; i < 501; i++) {
+    world.seed(`jobs/j${i}/applications/u1`, { applicantId: 'u1', jobId: `j${i}`, fileId: i === 500 ? 'f1' : 'other', status: 'applied' });
+  }
+  await expectCode(fns.deleteDriveFile(asUser('u1', { data: { fileId: 'f1' } })), 'failed-precondition', 'FILE_IN_USE');
+  assert.ok(world.get('driveFiles/u1/files/f1'));
+});
+
+test('concurrent application and resume deletion cannot leave a live application with a deleted resume', async () => {
+  addUser('u1'); addUser('poster');
+  upload('u1', 'f1', 1000);
+  await register('u1', 'f1', 1000);
+  world.seed('jobs/j1', { posterId: 'poster', title: 'Job', closed: false, removed: false, spotsTotal: 0 });
+  await Promise.allSettled([
+    fns.createJobApplication(asUser('u1', { data: { jobId: 'j1', fileId: 'f1' } })),
+    fns.deleteDriveFile(asUser('u1', { data: { fileId: 'f1' } }))
+  ]);
+  const application = world.get('jobs/j1/applications/u1');
+  assert.ok(!application || application.status !== 'applied' || world.get('driveFiles/u1/files/f1'));
+});
+
 test("each person has their own 10 MB; another person's files do not count", async () => {
   addUser("u1"); addUser("u2");
   upload("u2", "big", 9 * MB);                  // someone else's files

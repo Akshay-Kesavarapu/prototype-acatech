@@ -48,7 +48,7 @@ test("an unused attachment listed after 1100 files in use is deleted in one run"
   const summary = await run();
   assert.equal(summary.filesDeleted, 1);
   assert.equal(world.files["jobFiles/p1/zzz-orphan"], undefined);
-  assert.equal(world.get("system/cleanup").orphanPageToken, null, "reached the end, starts again next time");
+  assert.equal(world.get("system/orphanFilesCleanup").pageTokens.jobFiles, null, "reached the end, starts again next time");
 });
 
 test("when the bucket is too big for one run, the next run carries on where it stopped", async () => {
@@ -61,7 +61,7 @@ test("when the bucket is too big for one run, the next run carries on where it s
   world.files["jobFiles/p1/zzz-orphan"] = { size: 10, timeCreated: old };
 
   assert.equal((await run()).filesDeleted, 0);
-  assert.ok(world.get("system/cleanup").orphanPageToken, "remembers where it stopped");
+  assert.ok(world.get("system/orphanFilesCleanup").pageTokens.jobFiles, "remembers where it stopped");
   assert.equal((await run()).filesDeleted, 1);
   assert.equal(world.files["jobFiles/p1/zzz-orphan"], undefined);
 });

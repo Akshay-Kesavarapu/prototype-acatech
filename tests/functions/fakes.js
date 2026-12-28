@@ -57,6 +57,10 @@ class World {
     this.calls = [];            // recorded Auth calls
     this.reads = 0;             // documents read (a query that finds nothing counts 1, like Firestore)
     this.idCounter = 0;
+    this.beforeTransaction = null;
+    this.failAuthDeletion = false;
+    this.version = 0;
+    this.versions = new Map();
   }
 
   nextId() { return `auto${++this.idCounter}`; }
@@ -89,6 +93,7 @@ class World {
 
   // ── write primitives ──
   applyWrite(kind, docPath, data, options) {
+    this.versions.set(docPath, ++this.version);
     const existing = this.docs.get(docPath);
     if (kind === "create") {
       if (existing) throw storeError(6, `ALREADY_EXISTS: ${docPath}`);
@@ -149,31 +154,45 @@ class Query {
     return Object.assign(q, changes);
   }
   where(field, op, value) {
-    if (!["==", ">", ">=", "<"].includes(op)) throw new Error(`fake Firestore does not support ${op}`);
+    if (!["==", ">", ">=", "<", "in"].includes(op)) throw new Error(`fake Firestore does not support ${op}`);
     return this.copy({ filters: [...this.filters, [field, op, value]] });
   }
-  orderBy(field, dir = "asc") { return this.copy({ order: { field, dir } }); }
+  orderBy(field, dir = "asc") { return this.copy({ order: [...(this.order || []), { field, dir }] }); }
   limit(n) { return this.copy({ max: n }); }
-  startAfter(value) { return this.copy({ after: value }); }
+  startAfter(...values) { return this.copy({ after: values }); }
   // Like Firestore's count() aggregation.
   count() { return { get: async () => { const snap = await this.get(); return { data: () => ({ count: snap.docs.length }) }; } }; }
   async get() {
     let rows = this.group ? this.world.listGroup(this.group) : this.world.list(this.collectionPath);
-    const test = { "==": (a, b) => a === b, ">": (a, b) => a > b, ">=": (a, b) => a >= b, "<": (a, b) => a < b };
+    const test = { "==": (a, b) => a === b, ">": (a, b) => a > b, ">=": (a, b) => a >= b, "<": (a, b) => a < b, "in": (a, b) => b.includes(a) };
     for (const [field, op, value] of this.filters) {
       rows = rows.filter(r => r.data[field] !== undefined && test[op](r.data[field], value));
     }
     if (this.order) {
-      const { field, dir } = this.order;
-      const key = r => {
+      const orders = this.order.some(o => o.field === '__name__') ? this.order
+        : [...this.order, { field: '__name__', dir: this.order.at(-1).dir }];
+      const key = (r, field) => {
         if (field === "__name__") return r.path;
         const v = r.data[field]; return v && v.toMillis ? v.toMillis() : v;
       };
       const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-      rows.sort((a, b) => (dir === "desc" ? -1 : 1) * compare(key(a), key(b)));
+      const compareKeys = (row, values) => {
+        for (let i = 0; i < values.length; i++) {
+          const { field, dir } = orders[i];
+          let value = values[i];
+          if (field === '__name__' && typeof value === 'string' && !value.includes('/') && this.collectionPath) value = `${this.collectionPath}/${value}`;
+          const result = (dir === 'desc' ? -1 : 1) * compare(key(row, field), value);
+          if (result) return result;
+        }
+        return 0;
+      };
+      rows.sort((a, b) => compareKeys(a, orders.map(o => key(b, o.field))));
       if (this.after !== undefined) {
-        const after = this.after?.path || this.after;
-        rows = rows.filter(r => (dir === "desc" ? key(r) < after : key(r) > after));
+        const first = this.after[0];
+        const values = first instanceof DocSnapshot
+          ? orders.map(o => key({ path: first.ref.path, data: first.data() }, o.field))
+          : this.after.map(value => value?.path || value);
+        rows = rows.filter(r => compareKeys(r, values) > 0);
       }
     }
     rows = rows.slice(0, this.max);
@@ -190,18 +209,26 @@ class CollRef extends Query {
 }
 
 class Transaction {
-  constructor(world) { this.world = world; this.writes = []; }
+  constructor(world) { this.world = world; this.writes = []; this.readVersions = new Map(); }
   async get(ref) {
     if (this.writes.length) {
       throw new Error("Firestore transactions require all reads to be executed before all writes.");
     }
+    if (ref instanceof DocRef) this.readVersions.set(ref.path, this.world.versions.get(ref.path) || 0);
+    else this.queryVersion = this.world.version;
     return ref.get();
   }
   create(ref, data) { this.writes.push(["create", ref.path, data]); return this; }
   set(ref, data, options) { this.writes.push(["set", ref.path, data, options]); return this; }
   update(ref, data) { this.writes.push(["update", ref.path, data]); return this; }
   delete(ref) { this.writes.push(["delete", ref.path]); return this; }
-  commit() { for (const w of this.writes) this.world.applyWrite(...w); }
+  commit() {
+    if ((this.queryVersion !== undefined && this.queryVersion !== this.world.version) ||
+        [...this.readVersions].some(([path, version]) => (this.world.versions.get(path) || 0) !== version)) {
+      const error = new Error('Transaction conflict'); error.conflict = true; throw error;
+    }
+    for (const w of this.writes) this.world.applyWrite(...w);
+  }
 }
 
 class FakeFirestore {
@@ -214,10 +241,19 @@ class FakeFirestore {
     return q;
   }
   async runTransaction(fn) {
-    const transaction = new Transaction(this.world);
-    const result = await fn(transaction);
-    transaction.commit();
-    return result;
+    const before = this.world.beforeTransaction;
+    this.world.beforeTransaction = null;
+    if (before) await before();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const transaction = new Transaction(this.world);
+      try {
+        const result = await fn(transaction);
+        transaction.commit();
+        return result;
+      } catch (error) {
+        if (!error.conflict || attempt === 4) throw error;
+      }
+    }
   }
   batch() {
     const writes = [];
@@ -265,6 +301,7 @@ class FakeAuth {
     return this.world.authUsers.get(uid);
   }
   async deleteUser(uid) {
+    if (this.world.failAuthDeletion) throw new Error("temporary Auth deletion failure");
     this.world.authUsers.delete(uid);
     this.world.calls.push(["deleteUser", uid]);
   }
@@ -354,7 +391,7 @@ function anonymous(data = {}) { return { auth: null, app: { appId: "test-app" },
 function addUser(uid, { role = "user", status = "active", verified = true, joinedGroups } = {}) {
   world.addAuthUser(uid, { emailVerified: verified, customClaims: { role } });
   world.seed(`users/${uid}`, {
-    uid, role, status, email: `${uid}@example.com`, ...(joinedGroups ? { joinedGroups } : {})
+    uid, role, status, email: `${uid}@example.com`, phone: '9876543210', termsVersion: '2026-12-20', ...(joinedGroups ? { joinedGroups } : {})
   });
 }
 
