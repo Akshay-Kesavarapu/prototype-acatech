@@ -7216,9 +7216,14 @@ function trainingFieldsHtml({ staffPost = false } = {}) {
       ${staffPost ? `<div><label class="auth-label">Trainer name *</label><input class="input" id="tf-trainer" maxlength="80" placeholder="e.g. HireTrainers Team"></div>` : ''}
       <div><label class="auth-label" for="tf-title">Course title *</label><input class="input" id="tf-title" maxlength="120" placeholder="e.g. AWS DevOps"></div>
       <section class="training-calendar" aria-label="Training calendar">
-        <label class="auth-label" for="tf-calendar">Calendar</label>
-        <div class="training-date-picker"><input class="input" id="tf-calendar" type="date" min="${today}" aria-label="Calendar date"><button type="button" class="btn btn-ghost" data-add-training-date>Add date</button></div>
-        <p class="text-xs text-muted">Choose each training date and add its description, assignment and one time slot. Times are in IST.</p>
+        <fieldset class="training-date-card" data-training-date-draft>
+          <legend>New training date</legend>
+          <label class="auth-label" for="tf-calendar">Calendar</label>
+          <input class="input" id="tf-calendar" type="date" min="${today}" aria-label="Calendar date">
+          ${trainingDateFieldsHtml('tf-draft')}
+          <button type="button" class="btn btn-ghost" data-add-training-date>Add date</button>
+        </fieldset>
+        <p class="text-xs text-muted">Fill in each date, then select Add date. Open a saved date to review or edit it. Times are in IST.</p>
         <div data-training-dates class="training-date-list" aria-live="polite"></div>
         <p data-training-empty class="text-sm text-muted">No dates added yet.</p>
       </section>
@@ -7230,43 +7235,54 @@ function trainingFieldsHtml({ staffPost = false } = {}) {
     </div>`;
 }
 
+function trainingDateFieldsHtml(id) {
+  return `<label class="auth-label" for="${id}-description">Description *</label>
+    <textarea class="input" id="${id}-description" data-session-field="description" rows="3" maxlength="5000" placeholder="What will be covered on this date?"></textarea>
+    <label class="auth-label" for="${id}-assignment">Assignment (optional)</label>
+    <textarea class="input" id="${id}-assignment" data-session-field="assignment" rows="2" maxlength="2000" placeholder="Assignment for this date"></textarea>
+    <div class="auth-label">Time slot (IST) *</div>
+    <div class="training-form-row">
+      <div><label for="${id}-start">Starts</label><input class="input" id="${id}-start" type="time" data-session-field="startTime"></div>
+      <div><label for="${id}-end">Ends</label><input class="input" id="${id}-end" type="time" data-session-field="endTime"></div>
+    </div>`;
+}
+
 function wireTrainingSchedule(root, initial = []) {
   if (!root) return;
   const list = root.querySelector('[data-training-dates]');
   const picker = root.querySelector('#tf-calendar');
+  const draft = root.querySelector('[data-training-date-draft]');
   const updateEmpty = () => { root.querySelector('[data-training-empty]').hidden = list.children.length > 0; };
   const add = item => {
     const date = item.date;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) { toast('Choose a calendar date first.', 'error'); return; }
     const existing = [...list.children].find(row => row.dataset.date === date);
-    if (existing) { toast('This date is already added. Use its existing time slot.', 'error'); existing.querySelector('textarea')?.focus(); return; }
+    if (existing) { toast('This date is already added. Use its existing time slot.', 'error'); existing.open = true; existing.querySelector('textarea')?.focus(); return false; }
     if (list.children.length >= 366) { toast('You can add up to 366 dates.', 'error'); return; }
-    const row = document.createElement('fieldset');
-    row.className = 'training-date-card';
+    const row = document.createElement('details');
+    row.className = 'training-saved-date';
     row.dataset.date = date;
     const id = `tf-session-${date}`;
     const label = new Date(`${date}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-    row.innerHTML = `<legend>${escHtml(label)}</legend>
+    row.innerHTML = `<summary>${escHtml(label)}</summary><div class="training-date-card">
       <button type="button" class="btn btn-ghost btn-sm training-date-remove" aria-label="Remove ${escHtml(label)}">Remove date</button>
-      <label class="auth-label" for="${id}-description">Description *</label>
-      <textarea class="input" id="${id}-description" data-session-field="description" rows="3" maxlength="5000" placeholder="What will be covered on this date?"></textarea>
-      <label class="auth-label" for="${id}-assignment">Assignment (optional)</label>
-      <textarea class="input" id="${id}-assignment" data-session-field="assignment" rows="2" maxlength="2000" placeholder="Assignment for this date"></textarea>
-      <div class="auth-label">Time slot (IST) *</div>
-      <div class="training-form-row">
-        <div><label for="${id}-start">Starts</label><input class="input" id="${id}-start" type="time" data-session-field="startTime"></div>
-        <div><label for="${id}-end">Ends</label><input class="input" id="${id}-end" type="time" data-session-field="endTime"></div>
-      </div>`;
+      ${trainingDateFieldsHtml(id)}</div>`;
     for (const field of ['description', 'assignment', 'startTime', 'endTime']) row.querySelector(`[data-session-field="${field}"]`).value = item[field] || '';
     row.querySelector('button').addEventListener('click', () => { row.remove(); updateEmpty(); });
     const later = [...list.children].find(other => other.dataset.date > date);
     list.insertBefore(row, later || null);
     updateEmpty();
+    return true;
   };
   initial.forEach(add);
   root.querySelector('[data-add-training-date]').addEventListener('click', () => {
     if (!picker.value || !picker.checkValidity()) { picker.reportValidity(); toast('Choose a valid date today or later.', 'error'); return; }
-    add({ date: picker.value });
+    const item = { date: picker.value };
+    for (const field of ['description', 'assignment', 'startTime', 'endTime']) item[field] = draft.querySelector(`[data-session-field="${field}"]`).value.trim();
+    if (!validTrainingSchedule([item])) return;
+    if (!add(item)) return;
+    picker.value = '';
+    draft.querySelectorAll('[data-session-field]').forEach(input => { input.value = ''; });
   });
   updateEmpty();
 }
@@ -7291,7 +7307,13 @@ function legacyTrainingSchedule(course) {
 
 function readTrainingFields(root = document.querySelector('.training-form')) {
   const v = id => (root?.querySelector(`#${id}`)?.value || '').trim();
-  const schedule = [...(root?.querySelectorAll('[data-training-dates] > fieldset') || [])].map(row => {
+  const draft = root?.querySelector('[data-training-date-draft]');
+  if (v('tf-calendar') || [...(draft?.querySelectorAll('[data-session-field]') || [])].some(input => input.value.trim())) {
+    toast('Select Add date to save the date you are entering before submitting.', 'error');
+    draft?.querySelector('[data-add-training-date]')?.focus();
+    return null;
+  }
+  const schedule = [...(root?.querySelectorAll('[data-training-dates] > details') || [])].map(row => {
     const item = { date: row.dataset.date };
     for (const field of ['description', 'assignment', 'startTime', 'endTime']) item[field] = row.querySelector(`[data-session-field="${field}"]`).value.trim();
     return item;
@@ -7326,6 +7348,7 @@ function showTrainingRequestForm() {
         cls: 'btn-primary',
         fn: async () => {
           const f = readTrainingFields(document.querySelector('.modal-overlay:last-of-type .training-form'));
+          if (!f) return false;
           if (!validTrainingSchedule(f.schedule)) return false;
           if (!f.title || !f.linkedinUrl || !f.content || Number.isNaN(f.feeInr) || !f.startDate || !f.endDate || !f.startTime || !f.endTime) {
             toast('Please fill in every field marked *.', 'error');
@@ -8235,6 +8258,7 @@ function renderPostTrainingView(main) {
   document.getElementById('post-training-save')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const f = readTrainingFields(main.querySelector('.training-form'));
+    if (!f) return;
     if (!validTrainingSchedule(f.schedule)) return;
     if (!f.trainerName || !f.title || !f.content || Number.isNaN(f.feeInr) || !f.startDate || !f.endDate || !f.startTime || !f.endTime) {
       toast('Please fill in every field marked *.', 'error');

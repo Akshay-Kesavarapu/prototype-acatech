@@ -52,5 +52,42 @@ test('the shared form puts title before Calendar and keeps other course fields o
   assert.ok(html.indexOf('id="tf-title"') < html.indexOf('id="tf-calendar"'));
   assert.ok(html.indexOf('id="tf-calendar"') < html.indexOf('id="tf-linkedin"'));
   for (const id of ['tf-title', 'tf-calendar', 'tf-linkedin', 'tf-demo', 'tf-fee']) assert.equal(html.split(`id="${id}"`).length - 1, 1);
+  for (const field of ['description', 'assignment', 'startTime', 'endTime']) assert.equal(html.split(`data-session-field="${field}"`).length - 1, 1);
+  assert.ok(html.indexOf('data-session-field="description"') < html.indexOf('data-add-training-date'));
   assert.doesNotMatch(html, /id="tf-start"|id="tf-end"|id="tf-start-time"|id="tf-end-time"/);
+});
+
+test('collapsed dates retain their content for submission and unfinished date drafts cannot be lost', () => {
+  const source = fs.readFileSync('app.js', 'utf8');
+  const notices = [];
+  const context = vm.createContext({ toast: message => notices.push(message) });
+  vm.runInContext(source.slice(source.indexOf('function readTrainingFields('), source.indexOf('function showTrainingRequestForm(')), context);
+  const saved = [slot(5), slot(2)];
+  const draftValues = [{ value: '' }];
+  const fields = { 'tf-title': 'AWS DevOps', 'tf-linkedin': 'https://www.linkedin.com/in/trainer', 'tf-fee': '0' };
+  let focused = false;
+  const root = {
+    querySelector(selector) {
+      if (selector === '[data-training-date-draft]') return {
+        querySelectorAll: () => draftValues,
+        querySelector: () => ({ focus() { focused = true; } })
+      };
+      return { value: fields[selector.slice(1)] || '' };
+    },
+    querySelectorAll(selector) {
+      assert.equal(selector, '[data-training-dates] > details');
+      return saved.map(item => ({ dataset: { date: item.date }, querySelector: selector => ({ value: item[selector.match(/"([^"]+)"/)[1]] }) }));
+    }
+  };
+  const result = context.readTrainingFields(root);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.schedule)), [saved[1], saved[0]]);
+  assert.equal(result.content, `${date(2)}: ${saved[1].description}\n${date(5)}: ${saved[0].description}`);
+  assert.equal(result.feeInr, 0);
+  draftValues[0].value = 'Unfinished description';
+  assert.equal(context.readTrainingFields(root), null);
+  assert.equal(focused, true);
+  assert.match(notices.at(-1), /Add date/);
+  draftValues[0].value = '';
+  fields['tf-calendar'] = date(3);
+  assert.equal(context.readTrainingFields(root), null);
 });

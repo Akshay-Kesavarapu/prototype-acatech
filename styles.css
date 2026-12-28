@@ -1134,11 +1134,14 @@ textarea.input { resize: none; }
   padding: 24px;
   max-width: 440px;
   width: 100%;
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
   box-shadow: var(--shadow-lg);
 }
-.modal-title { font-size: 17px; font-weight: 700; margin-bottom: 8px; color: var(--text); }
-.modal-body { font-size: 13px; color: var(--muted); margin-bottom: 20px; line-height: 1.6; }
-.modal-actions { display: flex; gap: 10px; justify-content: flex-end; }
+.modal-title { font-size: 17px; font-weight: 700; margin-bottom: 8px; color: var(--text); flex-shrink: 0; }
+.modal-body { font-size: 13px; color: var(--muted); margin-bottom: 20px; line-height: 1.6; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.modal-actions { display: flex; gap: 10px; justify-content: flex-end; flex-shrink: 0; flex-wrap: wrap; }
 
 /* Wallet Sheet */
 .wallet-balance-box {
@@ -5345,7 +5348,10 @@ textarea.auto-grow {
 .training-date-picker { display: flex; align-items: center; gap: 10px; }
 .training-date-picker .input { flex: 1; min-width: 0; }
 .training-date-picker .btn { flex-shrink: 0; }
-.training-date-list { display: grid; gap: 16px; }
+.training-date-list { display: grid; gap: 8px; }
+.training-saved-date { border: 1px solid var(--border); border-radius: 12px; min-width: 0; }
+.training-saved-date > summary { padding: 10px 14px; cursor: pointer; font-weight: 700; color: var(--text); }
+.training-saved-date > .training-date-card { border: 0; }
 .training-date-card { min-width: 0; margin: 0; border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: grid; gap: 8px; }
 .training-date-card legend { padding: 0 6px; font-weight: 700; color: var(--text); }
 .training-date-remove { justify-self: end; }
