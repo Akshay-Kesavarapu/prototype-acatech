@@ -5352,6 +5352,19 @@ textarea.auto-grow {
 .training-date-card textarea { resize: vertical; min-height: 64px; }
 .training-date-card .training-form-row label { display: block; font-size: 12px; margin-bottom: 4px; color: var(--muted); }
 .session-plan-text { margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.interview-day-stepper { display: flex; align-items: center; gap: 18px; margin: 10px 0 18px; }
+.interview-day-stepper output { min-width: 24px; text-align: center; font-weight: 700; font-size: 20px; }
+.interview-times { margin-top: 14px; }
+.interview-selected-dates { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.interview-card { width: 280px; max-width: 100%; display: grid; gap: 8px; font-size: 12px; line-height: 1.4; }
+.interview-card > strong { font-size: 13px; }
+.interview-card-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.interview-card-nav > span { text-align: center; font-weight: 600; }
+.interview-card small { display: block; font-size: 10px; font-weight: 400; color: var(--muted); }
+.interview-card-book { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.interview-slot-select { min-width: 0; flex: 1; border-radius: 14px; padding: 8px; font-size: 12px; }
+.interview-booked { padding: 8px; border-radius: 10px; background: var(--surface2); }
+.interview-join { justify-self: start; text-decoration: none; }
 .training-form .input { width: 100%; box-sizing: border-box; }
 .training-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 @media (max-width: 480px) { .training-form-row { grid-template-columns: 1fr; } }

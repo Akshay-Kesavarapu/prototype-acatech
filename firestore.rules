@@ -53,6 +53,16 @@ service cloud.firestore {
             || isStaff());
       allow write: if false;
 
+      // Shared availability contains no meeting link or other applicants' identities.
+      match /interviewSlots/{planId} {
+        allow read: if verified()
+          && get(/databases/$(database)/documents/jobs/$(jobId)).data.removed == false
+          && (get(/databases/$(database)/documents/jobs/$(jobId)).data.posterId == request.auth.uid
+            || (get(/databases/$(database)/documents/jobs/$(jobId)/applications/$(request.auth.uid)).data.status == 'accepted'
+              && get(/databases/$(database)/documents/jobs/$(jobId)/applications/$(request.auth.uid)).data.get('interviewInvited', false) == true));
+        allow write: if false;
+      }
+
       // Applications use the applicant's ID as the document ID: one per person per job.
       // The document itself carries applicantId and posterId, so no extra get() is needed.
       match /applications/{applicantId} {

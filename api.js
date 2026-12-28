@@ -1142,6 +1142,26 @@
       }
     },
 
+    async createJobInterview(fields) {
+      try { return { ok: true, ...await callServer('createJobInterview', fields) }; }
+      catch (error) { return { ok: false, error: error?.message || 'Could not send interview invitations.' }; }
+    },
+
+    async getJobInterview(jobId, applicantId) {
+      try { return { ok: true, ...await callServer('getJobInterview', { jobId, ...(applicantId ? { applicantId } : {}) }) }; }
+      catch (error) { return { ok: false, error: error?.message || 'Could not load interview slots.' }; }
+    },
+
+    async bookJobInterview(jobId, slotId) {
+      try { return { ok: true, ...await callServer('bookJobInterview', { jobId, slotId }) }; }
+      catch (error) { return { ok: false, error: error?.message || 'Could not book this slot.' }; }
+    },
+
+    async watchJobInterview(jobId, onPlan, onError) {
+      const { db, doc, onSnapshot } = await getFirebaseDataModules();
+      return onSnapshot(doc(db, 'jobs', jobId, 'interviewSlots', 'current'), snapshot => onPlan(snapshot.exists() ? snapshot.data() : null), onError);
+    },
+
     // One-off read through the server (used when the live connection is blocked).
     async getJobMessages(jobId, applicantId, paging = {}) {
       try {
@@ -1163,7 +1183,9 @@
         query(messagesRef, orderBy('sentAt', 'desc'), limit(500)),
         snapshot => onMessages(snapshot.docs.map(doc => {
           const d = doc.data();
-          return { id: doc.id, senderId: d.senderId, text: d.text, sentAt: Number(d.sentAt) || 0 };
+          return { id: doc.id, senderId: d.senderId, text: d.text, sentAt: Number(d.sentAt) || 0,
+            ...(d.kind === 'interview_invitation' ? { kind: d.kind } : {}),
+            ...(d.kind === 'interview_confirmation' ? { kind: d.kind, interview: d.interview } : {}) };
         })),
         error => onError && onError(error)
       );

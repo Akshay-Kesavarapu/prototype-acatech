@@ -1,0 +1,62 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync('interviews.js', 'utf8');
+const futureDates = () => [2, 3, 4].map(days => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10));
+
+test('invitation cards show one date page and only remaining slots, with a reschedule option', () => {
+  const dates = futureDates();
+  const start = Date.parse(`${dates[0]}T09:00:00+05:30`);
+  const slots = {
+    available: { id: 'available', date: dates[0], startAt: start, endAt: start + 1800000, booked: false },
+    taken: { id: 'taken', date: dates[0], startAt: start + 1800000, endAt: start + 3600000, booked: true },
+    later: { id: 'later', date: dates[2], startAt: start + 2 * 86400000, endAt: start + 2 * 86400000 + 1800000, booked: false }
+  };
+  const state = { day: 0, plan: { dates, slots }, booking: null };
+  const context = vm.createContext({ chatLive: { interview: state, applicantId: 'app', messages: [] }, escHtml: String, URL });
+  vm.runInContext(source, context);
+  const html = context.interviewCardHtml({}, 'app');
+  assert.ok(html.includes(context.interviewDateLabel(dates[0])));
+  assert.ok(!html.includes(context.interviewDateLabel(dates[1])) && !html.includes(context.interviewDateLabel(dates[2])));
+  assert.match(html, /value="available"/);
+  assert.doesNotMatch(html, /value="taken"/);
+  state.booking = { ...slots.available, slotId: 'available', date: dates[0], link: 'https://example.com/meet' };
+  assert.match(context.interviewCardHtml({}, 'app'), /Change slot/);
+  state.rescheduling = true;
+  assert.match(context.interviewCardHtml({}, 'app'), /Confirm change/);
+});
+
+test('day count is a non-editable stepper bounded to 1–3 and dates must match it', async () => {
+  const elements = new Map();
+  const element = key => {
+    if (!elements.has(key)) elements.set(key, { textContent: '', value: '', innerHTML: '', disabled: false, listeners: {}, checkValidity: () => true, addEventListener(event, fn) { this.listeners[event] = fn; }, querySelectorAll: () => [] });
+    return elements.get(key);
+  };
+  let modal, sent;
+  const root = { querySelector: element };
+  const context = vm.createContext({
+    STATE: {}, URL, API: { getJobInterview: async () => ({ ok: true, hasAccepted: true, plan: null }), createJobInterview: async fields => { sent = fields; return { ok: true, invited: 2 }; } },
+    document: { querySelectorAll: () => [root] }, showModal: value => { modal = value; }, escHtml: String, toast() {}, newRequestId: () => 'r1'
+  });
+  vm.runInContext(source, context);
+  await context.showInterviewSetup({ id: 'job' });
+  assert.match(modal.body, /<output id="interview-days"/);
+  assert.doesNotMatch(modal.body, /<input[^>]*id="interview-days"/);
+  assert.equal(element('#interview-minus').disabled, true);
+  element('#interview-plus').listeners.click(); element('#interview-plus').listeners.click();
+  assert.equal(element('#interview-days').textContent, 3);
+  assert.equal(element('#interview-plus').disabled, true);
+  element('#interview-link').value = 'https://example.com/meet';
+  element('#interview-start').value = '09:00'; element('#interview-end').value = '10:00';
+  await modal.actions.find(a => a.id === 'next').fn();
+  assert.equal(await modal.actions.find(a => a.id === 'send').fn(), false);
+  assert.equal(sent, undefined);
+  for (const date of futureDates()) {
+    element('#interview-date').value = date;
+    element('#interview-add-date').listeners.click();
+  }
+  await modal.actions.find(a => a.id === 'send').fn();
+  assert.equal(sent.days, 3);
+  assert.equal(sent.dates.length, 3);
+});

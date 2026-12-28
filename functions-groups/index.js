@@ -1962,7 +1962,9 @@ exports.getJobMessages = onCall(async (request) => {
     }
     messages = docs.map(doc => {
       const data = doc.data();
-      return { id: doc.id, senderId: data.senderId, text: data.text, sentAt: Number(data.sentAt) || 0 };
+      return { id: doc.id, senderId: data.senderId, text: data.text, sentAt: Number(data.sentAt) || 0,
+        ...(data.kind === 'interview_invitation' ? { kind: data.kind } : {}),
+        ...(data.kind === 'interview_confirmation' ? { kind: data.kind, interview: data.interview } : {}) };
     });
     if (direction === "desc") messages.reverse();
   }
@@ -3074,6 +3076,10 @@ async function deleteRemovedJobs(db, now, summary) {
       const messages = await thread.ref.collection("messages").get();
       refs.push(...messages.docs.map(m => m.ref), thread.ref);
     }
+    for (const collection of ['interviewSlots', 'interviewPrivate', 'interviewBookings']) {
+      const interviewDocs = await doc.ref.collection(collection).get();
+      refs.push(...interviewDocs.docs.map(item => item.ref));
+    }
     refs.push(doc.ref);
     await deleteRefs(db, [...new Map(refs.map(ref => [ref.path, ref])).values()]);
 
@@ -3736,6 +3742,8 @@ exports.applyReferralCode = onCall(async (request) => {
   const paid = request.auth.token.email_verified === true ? await payReferralIfDue(db, uid) : 0;
   return { success: true, pending: !paid, bonus: paid };
 });
+
+Object.assign(exports, require('./lib/interviews')({ onCall, notify, chatState }));
 
 // Pays a pending referral once: 10 coins to the new user, and 10 to the referrer while they
 // have fewer than 20 paid referrals. Returns the new user's bonus (0 if nothing was due).

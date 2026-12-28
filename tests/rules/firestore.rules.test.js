@@ -155,3 +155,25 @@ test('money records and unknown collections are closed to everyone', async () =>
   await assertFails(getDoc(doc(as('boss', { role: 'super-admin' }), 'payments/p1')));
   await assertFails(getDoc(doc(as('app1'), 'somethingNew/x')));
 });
+
+test('interview availability is shared only with the poster and invited accepted applicants', async () => {
+  await env.withSecurityRulesDisabled(async ctx => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'jobs/open1/interviewSlots/current'), { dates: ['2027-01-22'], slots: { s1: { booked: false } } });
+    await setDoc(doc(db, 'jobs/open1/interviewPrivate/config'), { link: 'https://example.com/secret-meeting' });
+    await setDoc(doc(db, 'jobs/open1/interviewBookings/app1'), { slotId: 's1' });
+  });
+  const path = 'jobs/open1/interviewSlots/current';
+  await assertSucceeds(getDoc(doc(as('poster'), path)));
+  await assertFails(getDoc(doc(as('app1'), path)));
+  await assertFails(getDoc(doc(as('stranger'), path)));
+  await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), 'jobs/open1/applications/app1'), { status: 'accepted', interviewInvited: true }));
+  await assertSucceeds(getDoc(doc(as('app1'), path)));
+  await assertFails(updateDoc(doc(as('app1'), path), { slots: {} }));
+  for (const uid of ['app1', 'poster', 'stranger']) {
+    await assertFails(getDoc(doc(as(uid), 'jobs/open1/interviewPrivate/config')));
+    await assertFails(getDoc(doc(as(uid), 'jobs/open1/interviewBookings/app1')));
+  }
+  await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), 'jobs/open1/applications/app1'), { status: 'withdrawn' }));
+  await assertFails(getDoc(doc(as('app1'), path)));
+});

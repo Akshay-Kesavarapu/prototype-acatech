@@ -551,6 +551,7 @@ function resetToSeed() {
 // signs in on this tab starts clean.
 function resetSessionState() {
   resetToSeed();
+  if (typeof clearInterviewDrafts === 'function') clearInterviewDrafts();
   syncInFlight = null;
   learningLoad = null;
   currentView = 'groups'; staffSubTab = 'overview'; superAdminInApp = false;
@@ -3515,12 +3516,14 @@ function renderPostingDetail(pane, pid) {
     </div>
 
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+      <button class="btn btn-primary" id="interview-invite-btn" ${(Number(job.applicantCount) || apps.length) < 1 || job.removed ? 'disabled' : ''}>Send interview slots</button>
       ${!job.closed ? `<button class="btn btn-ghost" id="close-job-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">Close job</button>` : ''}
       <button class="btn btn-danger" id="delete-job-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">Remove job</button>
     </div>
 
   </div>`;
 
+  document.getElementById('interview-invite-btn')?.addEventListener('click', () => showInterviewSetup(job));
   document.getElementById('posting-detail-back')?.addEventListener('click', () => {
     selectedPostingId = null;
     pane.classList.remove('open');
@@ -3807,6 +3810,9 @@ const chatDrafts = {};
 let chatSending = false;
 
 function stopChatLive() {
+  if (chatLive.interview?.stop) { try { chatLive.interview.stop(); } catch {} }
+  if (chatLive.interview?.timer) clearInterval(chatLive.interview.timer);
+  if (chatLive.interview?.fallbackTimer) clearTimeout(chatLive.interview.fallbackTimer);
   if (chatLive.stop) { try { chatLive.stop(); } catch (e) { /* already stopped */ } }
   if (chatLive.poll) clearInterval(chatLive.poll);
   if (chatLive.fallbackTimer) clearTimeout(chatLive.fallbackTimer);
@@ -3852,16 +3858,18 @@ function drawChatMessages(userId, emptyText) {
   const container = document.getElementById('chat-messages-container');
   if (!container || !container.isConnected) { stopChatLive(); return; }
   const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 60;
+  if (chatLive.messages.some(m => m.kind === 'interview_invitation' || m.kind === 'interview_confirmation')) ensureInterviewLive(userId);
   container.innerHTML = chatLive.messages.length === 0
     ? `<div class="text-sm text-muted" style="text-align:center;padding:40px 0">${emptyText}</div>`
     : chatLive.messages.map(m => {
         const timeStr = new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         return `
     <div class="chat-msg ${m.senderId === userId ? 'mine' : 'theirs'}">
-      <div style="white-space:pre-wrap;">${readMoreHtml(m.text)}</div>
+      <div${m.kind ? '' : ' style="white-space:pre-wrap;"'}>${m.kind === 'interview_invitation' ? interviewCardHtml(m, userId) : m.kind === 'interview_confirmation' ? interviewConfirmationHtml(m.interview) : readMoreHtml(m.text)}</div>
       <div class="chat-msg-time">${timeStr}</div>
     </div>`;
       }).join('');
+  if (chatLive.interview) wireInterviewCards(container, userId);
   if (chatLive.nextBefore) {
     const older = document.createElement('button');
     older.className = 'btn btn-ghost btn-sm';
