@@ -5230,6 +5230,18 @@ textarea.auto-grow {
    a tail on the top corner, a light shadow and no border. */
 .group-feed { gap: 8px; padding: 12px clamp(10px, 4vw, 60px); }
 .chat-messages { gap: 6px; padding: 12px clamp(10px, 4vw, 60px); }
+.group-feed, .chat-messages {
+  min-height: 0;
+  min-width: 0;
+  align-items: stretch;
+}
+.bubble-wrap { flex: 0 0 auto; min-width: 0; box-sizing: border-box; }
+.bubble-card, .chat-msg { flex-shrink: 0; box-sizing: border-box; text-align: left; }
+.chat-msg.mine { margin-left: auto; margin-right: 0; }
+.chat-msg.theirs { margin-right: auto; margin-left: 0; }
+.bubble-header, .bubble-footer { flex-wrap: wrap; }
+.bubble-handle { min-width: 0; overflow-wrap: anywhere; }
+.bubble-time, .bubble-footer-meta { margin-left: auto; white-space: nowrap; }
 
 .bubble-card,
 .chat-msg {
@@ -5329,6 +5341,17 @@ textarea.auto-grow {
 
 /* Training request form and request cards (trainings step 1). */
 .training-form { display: flex; flex-direction: column; gap: 10px; }
+.training-calendar { display: flex; flex-direction: column; gap: 10px; }
+.training-date-picker { display: flex; align-items: center; gap: 10px; }
+.training-date-picker .input { flex: 1; min-width: 0; }
+.training-date-picker .btn { flex-shrink: 0; }
+.training-date-list { display: grid; gap: 16px; }
+.training-date-card { min-width: 0; margin: 0; border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: grid; gap: 8px; }
+.training-date-card legend { padding: 0 6px; font-weight: 700; color: var(--text); }
+.training-date-remove { justify-self: end; }
+.training-date-card textarea { resize: vertical; min-height: 64px; }
+.training-date-card .training-form-row label { display: block; font-size: 12px; margin-bottom: 4px; color: var(--muted); }
+.session-plan-text { margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .training-form .input { width: 100%; box-sizing: border-box; }
 .training-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 @media (max-width: 480px) { .training-form-row { grid-template-columns: 1fr; } }

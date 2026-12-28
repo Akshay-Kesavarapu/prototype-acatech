@@ -20,12 +20,25 @@ test('Jobs keeps a ten-job paging control outside the scrolling list', () => {
   vm.runInContext(code, context);
   context.renderJobsView(main);
   assert.equal((main.innerHTML.match(/class="list-row /g) || []).length, 10);
-  assert.match(main.innerHTML, /Load next 10 jobs/);
+  assert.match(main.innerHTML, /aria-label="Next jobs page"/);
+  assert.match(main.innerHTML, /Page 1/);
   assert.match(main.innerHTML, /<\/div>\s*<nav class="jobs-pagination"/);
   page.nextCursor = null;
   context.renderJobsView(main);
-  assert.doesNotMatch(main.innerHTML, /id="jobs-load-more-btn"/);
-  assert.match(main.innerHTML, /All available jobs loaded/);
+  assert.match(main.innerHTML, /id="jobs-load-more-btn"[^>]*disabled/);
+  assert.match(main.innerHTML, /Page 1 of 1/);
+  for (let i = 10; i < 23; i++) { jobs.push({ id: `j${i}`, title: `Job ${i}`, createdAt: i + 1 }); page.ids.push(`j${i}`); }
+  page.displayPage = 1;
+  context.renderJobsView(main);
+  assert.equal((main.innerHTML.match(/class="list-row /g) || []).length, 10);
+  assert.match(main.innerHTML, /Page 2 of 3/);
+  page.displayPage = 2;
+  context.renderJobsView(main);
+  assert.equal((main.innerHTML.match(/class="list-row /g) || []).length, 3);
+  assert.match(main.innerHTML, /Page 3 of 3/);
+  page.displayPage = 0;
+  context.renderJobsView(main);
+  assert.equal((main.innerHTML.match(/class="list-row /g) || []).length, 10);
 });
 
 test('refresh keeps already-loaded older jobs that share the first page timestamp', async () => {

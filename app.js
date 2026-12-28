@@ -78,7 +78,7 @@ async function ensureJobsPage({ force = false } = {}) {
     return !ids.includes(id) && (at < oldest || (at === oldest && id < lastId));
   }) : [];
   const before = old ? old.ids.join(',') : '';
-  listCache.jobsPage = { ids: [...ids, ...keepOlder], nextCursor: keepOlder.length ? old.nextCursor : res.nextCursor, at: Date.now() };
+  listCache.jobsPage = { ids: [...ids, ...keepOlder], nextCursor: keepOlder.length ? old.nextCursor : res.nextCursor, at: Date.now(), displayPage: old?.displayPage || 0, filterKey: old?.filterKey };
   saveListCache();
   return listCache.jobsPage.ids.join(',') !== before || !old || previousJobs !== updatedJobs;
 }
@@ -1702,6 +1702,19 @@ function startNotificationWatch() {
   stopNotificationWatch();
   notifState.watching = true;
   notifState.forUid = user.id;
+  let latestArrival = 0;
+  let refreshingList = false;
+  const refreshOpenList = async () => {
+    if (!slideoverOpen || refreshingList) return;
+    refreshingList = true;
+    try {
+      const res = await API.getNotifications();
+      if (!res.ok || notifState.forUid !== user.id) return;
+      notifState.items = res.notifications;
+      const mount = document.getElementById('notifications-slideover-mount');
+      if (slideoverOpen && mount) drawNotificationList(mount);
+    } finally { refreshingList = false; }
+  };
   const poll = () => {
     if (notifState.pollTimer) return;
     const refresh = async () => {
@@ -1712,7 +1725,12 @@ function startNotificationWatch() {
     notifState.pollTimer = setInterval(refresh, 60000);
   };
   API.watchNotificationCount(
-    count => { notifState.unread = count; updateBellBadge(); },
+    (count, latestAt) => {
+      if (notifState.forUid !== user.id) return;
+      notifState.unread = count;
+      updateBellBadge();
+      if (latestAt > latestArrival) { latestArrival = latestAt; refreshOpenList(); }
+    },
     () => poll()
   ).then(stop => { notifState.stop = stop; }).catch(() => poll());
 }
@@ -1748,7 +1766,7 @@ function notifIcon(type) {
 function drawNotificationList(mount) {
   const body = mount.querySelector('.slideover-body');
   if (!body) return;
-  const items = notifState.items;
+  const items = [...notifState.items].sort((a, b) => notificationArrivalTime(b.createdAt) - notificationArrivalTime(a.createdAt) || String(b.id).localeCompare(String(a.id)));
   body.innerHTML = items.length === 0
     ? '<div class="text-sm text-muted" style="padding:24px 20px;text-align:center">No notifications yet.</div>'
     : items.map(n => `
@@ -1757,7 +1775,7 @@ function drawNotificationList(mount) {
         <div class="notif-main">
           <div class="notif-title">${escHtml(n.title || 'Notification')}</div>
           <div class="notif-text">${escHtml(n.message || '')}</div>
-          <div class="notif-time">${n.createdAt ? timeAgo(n.createdAt) : ''}</div>
+          <div class="notif-time">${notificationArrivalTime(n.createdAt) ? timeAgo(notificationArrivalTime(n.createdAt)) : ''}</div>
         </div>
         ${!n.read ? '<span class="notif-dot" aria-label="Unread"></span>' : ''}
       </div>`).join('');
@@ -1770,6 +1788,14 @@ function drawNotificationList(mount) {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openNotification(el.dataset.nid); }
     });
   });
+}
+
+function notificationArrivalTime(value) {
+  if (value?.toMillis) return value.toMillis();
+  if (value && typeof value === 'object') return (Number(value.seconds ?? value._seconds) || 0) * 1000;
+  if (typeof value === 'string' && !/^\d+$/.test(value)) return Date.parse(value) || 0;
+  const number = Number(value) || 0;
+  return number > 1e9 && number < 1e12 ? number * 1000 : number;
 }
 
 async function toggleNotificationsSlideover() {
@@ -3130,7 +3156,13 @@ function renderJobsView(main) {
 
   // No auto-selection: show list first on mobile and empty placeholder on desktop
 
-  const listRows = filtered.map(j => {
+  const filterKey = `${jobFilter}:${jobSearch.trim()}`;
+  if (page && page.filterKey !== filterKey) { page.displayPage = 0; page.filterKey = filterKey; }
+  const pageIndex = Math.max(0, Math.min(page?.displayPage || 0, Math.max(0, Math.ceil(filtered.length / 10) - 1)));
+  if (page) page.displayPage = pageIndex;
+  const visibleJobs = filtered.slice(pageIndex * 10, (pageIndex + 1) * 10);
+  const hasNextPage = (pageIndex + 1) * 10 < filtered.length || Boolean(page?.nextCursor);
+  const listRows = visibleJobs.map(j => {
     const isSelected = (j.id === selectedJobId);
     return `
     <div class="list-row ${isSelected ? 'selected' : ''}" data-jid="${j.id}">
@@ -3169,8 +3201,9 @@ function renderJobsView(main) {
         : filtered.length === 0 ? `<div class="text-sm text-muted" style="padding:24px;text-align:center">${searching ? 'No jobs match your search.' : 'No jobs found matching criteria.'}</div>` : listRows}
     </div>
     ${page ? `<nav class="jobs-pagination" aria-label="Jobs pagination">
-      <span class="text-xs text-muted" role="status">${jobs.length} jobs loaded${page.nextCursor ? '' : ' · All available jobs loaded'}</span>
-      ${page.nextCursor ? `<button class="btn btn-ghost btn-sm" id="jobs-load-more-btn" ${jobSearchLoading ? 'disabled' : ''}>${jobSearchLoading ? 'Searching…' : 'Load next 10 jobs'}</button>` : ''}
+      <button class="btn btn-ghost btn-sm" id="jobs-prev-page-btn" aria-label="Previous jobs page" ${pageIndex === 0 ? 'disabled' : ''}>&#8592;</button>
+      <span class="text-xs text-muted" role="status">Page ${pageIndex + 1}${!page.nextCursor ? ` of ${Math.max(1, Math.ceil(filtered.length / 10))}` : ''}</span>
+      <button class="btn btn-ghost btn-sm" id="jobs-load-more-btn" aria-label="Next jobs page" ${!hasNextPage || jobSearchLoading ? 'disabled' : ''}>&#8594;</button>
     </nav>` : ''}
   </div>
   <div class="detail-pane ${selectedJobId ? 'open' : ''}" id="jobs-detail-pane"></div>`;
@@ -3195,15 +3228,23 @@ function renderJobsView(main) {
     renderJobsView(main);
   });
 
-  document.getElementById('jobs-load-more-btn')?.addEventListener('click', async (e) => {
-    e.currentTarget.disabled = true;
-    e.currentTarget.textContent = 'Loading…';
-    const body = main.querySelector('.list-pane-body');
-    const keepTop = body ? body.scrollTop : 0;
-    await loadMoreJobs();
+  document.getElementById('jobs-prev-page-btn')?.addEventListener('click', () => {
+    if (!page || page.displayPage <= 0) return;
+    page.displayPage--;
+    selectedJobId = null;
+    saveListCache();
     renderJobsView(main);
-    const newBody = main.querySelector('.list-pane-body');
-    if (newBody) newBody.scrollTop = keepTop;
+  });
+  document.getElementById('jobs-load-more-btn')?.addEventListener('click', async (e) => {
+    if (!page || !hasNextPage) return;
+    const session = STATE;
+    e.currentTarget.disabled = true;
+    if ((pageIndex + 1) * 10 >= filtered.length && page.nextCursor) await loadMoreJobs();
+    if (STATE !== session || !main.isConnected) return;
+    page.displayPage = pageIndex + 1;
+    selectedJobId = null;
+    saveListCache();
+    renderJobsView(main);
   });
 
   main.querySelectorAll('.list-row[data-jid]').forEach(row => {
@@ -6642,7 +6683,7 @@ function renderTrainingDescriptionView(main, tid) {
       <div class="training-sec-block">
         <h2 class="training-sec-title">Session Schedule</h2>
         <div class="session-timeline">
-          ${(training.sessions || []).length > 1 ? `
+          ${!training.schedule?.length && (training.sessions || []).length > 1 ? `
             <div class="session-timeline-card">
               <div class="session-card-header">
                 <span class="session-num-pill">${training.sessions.length} sessions</span>
@@ -6653,7 +6694,7 @@ function renderTrainingDescriptionView(main, tid) {
                 <span>${formatISTDate(training.sessions[0].startAt)} to ${formatISTDate(training.sessions[training.sessions.length - 1].startAt)} · ${escHtml(training.startTime || '')} – ${escHtml(training.endTime || '')} IST</span>
               </div>
             </div>` : ''}
-          ${((training.sessions || []).length > 1 ? [] : (training.sessions || [])).map((s, idx) => `
+          ${((training.sessions || []).length > 1 && !training.schedule?.length ? [] : (training.sessions || [])).map((s, idx) => `
             <div class="session-timeline-card">
               <div class="session-card-header">
                 <span class="session-num-pill">Session ${idx + 1}</span>
@@ -6663,6 +6704,8 @@ function renderTrainingDescriptionView(main, tid) {
                 ${ICONS.presentation}
                 <span>${formatISTDate(s.startAt)}${s.endDate && s.endDate !== s.date ? ` to ${formatISTDate(s.endAt)}` : ''} · ${s.startStr || formatISTTime(s.startAt)} – ${s.endStr || formatISTTime(s.endAt)} IST</span>
               </div>
+              ${s.description ? `<div class="session-plan-text"><strong>Description</strong><div>${readMoreHtml(s.description)}</div></div>` : ''}
+              ${s.assignment ? `<div class="session-plan-text"><strong>Assignment</strong><div>${readMoreHtml(s.assignment)}</div></div>` : ''}
               ${s.topics && s.topics.length > 0 ? `
                 <div>
                   <button type="button" class="session-topics-toggle" onclick="const list = this.nextElementSibling; const exp = list.style.display !== 'none'; list.style.display = exp ? 'none' : 'block'; this.querySelector('span').textContent = exp ? 'View topics covered' : 'Hide topics';">
@@ -7163,37 +7206,100 @@ function trainingFieldsHtml({ staffPost = false } = {}) {
   return `
     <div class="training-form">
       ${staffPost ? `<div><label class="auth-label">Trainer name *</label><input class="input" id="tf-trainer" maxlength="80" placeholder="e.g. HireTrainers Team"></div>` : ''}
-      <div><label class="auth-label">Course title *</label><input class="input" id="tf-title" maxlength="120" placeholder="e.g. Spring Boot in 3 weekends"></div>
+      <div><label class="auth-label" for="tf-title">Course title *</label><input class="input" id="tf-title" maxlength="120" placeholder="e.g. AWS DevOps"></div>
+      <section class="training-calendar" aria-label="Training calendar">
+        <label class="auth-label" for="tf-calendar">Calendar</label>
+        <div class="training-date-picker"><input class="input" id="tf-calendar" type="date" min="${today}" aria-label="Calendar date"><button type="button" class="btn btn-ghost" data-add-training-date>Add date</button></div>
+        <p class="text-xs text-muted">Choose each training date and add its description, assignment and one time slot. Times are in IST.</p>
+        <div data-training-dates class="training-date-list" aria-live="polite"></div>
+        <p data-training-empty class="text-sm text-muted">No dates added yet.</p>
+      </section>
       <div><label class="auth-label">LinkedIn profile ${staffPost ? '(optional)' : '*'}</label><input class="input" id="tf-linkedin" type="url" placeholder="https://www.linkedin.com/in/your-name"></div>
       <div><label class="auth-label">Demo video link (optional)</label><input class="input" id="tf-demo" type="url" placeholder="https://youtu.be/..."></div>
-      <div><label class="auth-label">Course content *</label><textarea class="input auto-grow" id="tf-content" rows="4" maxlength="5000" placeholder="Topics, what learners will build, who it is for"></textarea></div>
       <div><label class="auth-label">Course fee in ₹ * (0 = free)</label><input class="input" id="tf-fee" type="number" min="0" max="100000" step="1" placeholder="0"></div>
-      <div class="training-form-row">
-        <div><label class="auth-label">Start date *</label><input class="input" id="tf-start" type="date" min="${today}"></div>
-        <div><label class="auth-label">End date (last session) *</label><input class="input" id="tf-end" type="date" min="${today}"></div>
-      </div>
-      <div class="training-form-row">
-        <div><label class="auth-label">Session starts *</label><input class="input" id="tf-start-time" type="time"></div>
-        <div><label class="auth-label">Session ends *</label><input class="input" id="tf-end-time" type="time"></div>
-      </div>
       ${staffPost ? `<div><label class="auth-label">Private session link (optional, only people who join see it)</label><input class="input" id="tf-link" type="url" placeholder="https://meet.google.com/..."></div>` : ''}
       <div class="text-xs text-muted">Times are India time (IST). Courses can run for up to 366 days.</div>
     </div>`;
 }
 
-function readTrainingFields() {
-  const v = id => (document.getElementById(id)?.value || '').trim();
+function wireTrainingSchedule(root, initial = []) {
+  if (!root) return;
+  const list = root.querySelector('[data-training-dates]');
+  const picker = root.querySelector('#tf-calendar');
+  const updateEmpty = () => { root.querySelector('[data-training-empty]').hidden = list.children.length > 0; };
+  const add = item => {
+    const date = item.date;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) { toast('Choose a calendar date first.', 'error'); return; }
+    const existing = [...list.children].find(row => row.dataset.date === date);
+    if (existing) { toast('This date is already added. Use its existing time slot.', 'error'); existing.querySelector('textarea')?.focus(); return; }
+    if (list.children.length >= 366) { toast('You can add up to 366 dates.', 'error'); return; }
+    const row = document.createElement('fieldset');
+    row.className = 'training-date-card';
+    row.dataset.date = date;
+    const id = `tf-session-${date}`;
+    const label = new Date(`${date}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    row.innerHTML = `<legend>${escHtml(label)}</legend>
+      <button type="button" class="btn btn-ghost btn-sm training-date-remove" aria-label="Remove ${escHtml(label)}">Remove date</button>
+      <label class="auth-label" for="${id}-description">Description *</label>
+      <textarea class="input" id="${id}-description" data-session-field="description" rows="3" maxlength="5000" placeholder="What will be covered on this date?"></textarea>
+      <label class="auth-label" for="${id}-assignment">Assignment (optional)</label>
+      <textarea class="input" id="${id}-assignment" data-session-field="assignment" rows="2" maxlength="2000" placeholder="Assignment for this date"></textarea>
+      <div class="auth-label">Time slot (IST) *</div>
+      <div class="training-form-row">
+        <div><label for="${id}-start">Starts</label><input class="input" id="${id}-start" type="time" data-session-field="startTime"></div>
+        <div><label for="${id}-end">Ends</label><input class="input" id="${id}-end" type="time" data-session-field="endTime"></div>
+      </div>`;
+    for (const field of ['description', 'assignment', 'startTime', 'endTime']) row.querySelector(`[data-session-field="${field}"]`).value = item[field] || '';
+    row.querySelector('button').addEventListener('click', () => { row.remove(); updateEmpty(); });
+    const later = [...list.children].find(other => other.dataset.date > date);
+    list.insertBefore(row, later || null);
+    updateEmpty();
+  };
+  initial.forEach(add);
+  root.querySelector('[data-add-training-date]').addEventListener('click', () => {
+    if (!picker.value || !picker.checkValidity()) { picker.reportValidity(); toast('Choose a valid date today or later.', 'error'); return; }
+    add({ date: picker.value });
+  });
+  updateEmpty();
+}
+
+function validTrainingSchedule(schedule) {
+  if (!schedule.length) { toast('Add at least one training date.', 'error'); return false; }
+  if (schedule.some(s => !s.description || !s.startTime || !s.endTime || s.endTime <= s.startTime)) {
+    toast('Each date needs a description and one time slot with the end after the start.', 'error'); return false;
+  }
+  return true;
+}
+
+function legacyTrainingSchedule(course) {
+  if (Array.isArray(course?.schedule)) return course.schedule;
+  if (!course?.startDate || !course?.endDate) return [];
+  const result = [];
+  for (let at = Date.parse(`${course.startDate}T00:00:00Z`); at <= Date.parse(`${course.endDate}T00:00:00Z`) && result.length < 366; at += 86400000) {
+    result.push({ date: new Date(at).toISOString().slice(0, 10), description: course.content || '', assignment: '', startTime: course.startTime, endTime: course.endTime });
+  }
+  return result;
+}
+
+function readTrainingFields(root = document.querySelector('.training-form')) {
+  const v = id => (root?.querySelector(`#${id}`)?.value || '').trim();
+  const schedule = [...(root?.querySelectorAll('[data-training-dates] > fieldset') || [])].map(row => {
+    const item = { date: row.dataset.date };
+    for (const field of ['description', 'assignment', 'startTime', 'endTime']) item[field] = row.querySelector(`[data-session-field="${field}"]`).value.trim();
+    return item;
+  }).sort((a, b) => a.date.localeCompare(b.date));
   return {
     trainerName: v('tf-trainer'),
     title: v('tf-title'),
     linkedinUrl: v('tf-linkedin'),
     demoUrl: v('tf-demo'),
-    content: v('tf-content'),
+    schedule,
+    content: schedule.map(s => `${s.date}: ${s.description}`).join('\n').slice(0, 5000),
     feeInr: v('tf-fee') === '' ? NaN : Number(v('tf-fee')),
-    startDate: v('tf-start'),
-    endDate: v('tf-end'),
-    startTime: v('tf-start-time'),
-    endTime: v('tf-end-time'),
+    startDate: schedule[0]?.date || '',
+    endDate: schedule.at(-1)?.date || '',
+    startTime: schedule[0]?.startTime || '',
+    endTime: schedule.at(-1)?.endTime || '',
     sessionLink: v('tf-link')
   };
 }
@@ -7211,7 +7317,8 @@ function showTrainingRequestForm() {
         label: 'Send request',
         cls: 'btn-primary',
         fn: async () => {
-          const f = readTrainingFields();
+          const f = readTrainingFields(document.querySelector('.modal-overlay:last-of-type .training-form'));
+          if (!validTrainingSchedule(f.schedule)) return false;
           if (!f.title || !f.linkedinUrl || !f.content || Number.isNaN(f.feeInr) || !f.startDate || !f.endDate || !f.startTime || !f.endTime) {
             toast('Please fill in every field marked *.', 'error');
             return false;
@@ -7224,6 +7331,7 @@ function showTrainingRequestForm() {
       { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
     ]
   });
+  wireTrainingSchedule(document.querySelector('.modal-overlay:last-of-type .training-form'));
 }
 
 const TRAINING_REQUEST_STATUS = { pending: 'Waiting for review', approved: 'Approved', rejected: 'Not approved' };
@@ -7236,11 +7344,11 @@ function trainingRequestSummaryHtml(r, { forStaff = false } = {}) {
         <span class="treq-status ${r.status}">${TRAINING_REQUEST_STATUS[r.status] || r.status}</span>
       </div>
       ${forStaff ? `<div class="treq-line"><span>Trainer</span>${escHtml(r.trainerName || '—')} · ${escHtml(r.trainerEmail || '—')} · ${escHtml(r.trainerPhone || 'no mobile')}</div>` : ''}
-      <div class="treq-line"><span>When</span>${escHtml(r.startDate)} to ${escHtml(r.endDate)}, ${escHtml(r.startTime)}–${escHtml(r.endTime)} IST</div>
+      <div class="treq-line"><span>When</span>${escHtml(r.startDate)} to ${escHtml(r.endDate)}${r.schedule?.length ? ` · ${r.schedule.length} selected dates` : `, ${escHtml(r.startTime)}–${escHtml(r.endTime)} IST`}</div>
       <div class="treq-line"><span>Fee</span>${Number(r.feeInr) > 0 ? `₹${Number(r.feeInr).toLocaleString('en-IN')}` : 'Free'}</div>
       <div class="treq-line"><span>LinkedIn</span>${r.linkedinUrl ? `<a href="${escHtml(r.linkedinUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(r.linkedinUrl)}</a>` : '—'}</div>
       <div class="treq-line"><span>Demo video</span>${r.demoUrl ? `<a href="${escHtml(r.demoUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(r.demoUrl)}</a>` : '—'}</div>
-      <div class="treq-content">${readMoreHtml(r.content)}</div>
+      ${r.schedule?.length ? r.schedule.map(s => `<div class="treq-content"><strong>${escHtml(s.date)} · ${escHtml(s.startTime)}–${escHtml(s.endTime)} IST</strong><div>Description: ${readMoreHtml(s.description)}</div>${s.assignment ? `<div>Assignment: ${readMoreHtml(s.assignment)}</div>` : ''}</div>`).join('') : `<div class="treq-content">${readMoreHtml(r.content)}</div>`}
       ${r.status === 'rejected' && r.rejectReason ? `<div class="treq-line"><span>Reason</span>${escHtml(r.rejectReason)}</div>` : ''}
     </div>`;
 }
@@ -8103,15 +8211,11 @@ function renderPostTrainingView(main) {
     put('tf-title', req.title);
     put('tf-linkedin', req.linkedinUrl);
     put('tf-demo', req.demoUrl);
-    put('tf-content', req.content);
     put('tf-fee', String(Number(req.feeInr) || 0));
-    put('tf-start', req.startDate);
-    put('tf-end', req.endDate);
-    put('tf-start-time', req.startTime);
-    put('tf-end-time', req.endTime);
     document.querySelectorAll('.training-form textarea.auto-grow').forEach(t => t.dispatchEvent(new Event('input')));
     document.getElementById('tf-link')?.focus();
   }
+  wireTrainingSchedule(main.querySelector('.training-form'), req ? legacyTrainingSchedule(req) : []);
   const back = () => {
     approvingTrainingRequest = null;
     currentView = 'trainings';
@@ -8122,7 +8226,8 @@ function renderPostTrainingView(main) {
   document.getElementById('post-training-back-btn')?.addEventListener('click', back);
   document.getElementById('post-training-save')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
-    const f = readTrainingFields();
+    const f = readTrainingFields(main.querySelector('.training-form'));
+    if (!validTrainingSchedule(f.schedule)) return;
     if (!f.trainerName || !f.title || !f.content || Number.isNaN(f.feeInr) || !f.startDate || !f.endDate || !f.startTime || !f.endTime) {
       toast('Please fill in every field marked *.', 'error');
       return;

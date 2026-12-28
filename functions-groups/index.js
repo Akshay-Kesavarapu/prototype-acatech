@@ -2080,6 +2080,14 @@ exports.enforceDriveQuota = onObjectFinalized({ bucket: STORAGE_BUCKET }, async 
 
 // ── Notifications ────────────────────────────────────────────────────────────
 
+function notificationTimestamp(value) {
+  if (value?.toMillis) return value.toMillis();
+  if (value && typeof value === 'object') return (Number(value.seconds ?? value._seconds) || 0) * 1000;
+  if (typeof value === 'string' && !/^\d+$/.test(value)) return Date.parse(value) || 0;
+  const number = Number(value) || 0;
+  return number > 1e9 && number < 1e12 ? number * 1000 : number;
+}
+
 const publicNotification = (id, data) => ({
   id,
   type: data.type || "",
@@ -2087,8 +2095,7 @@ const publicNotification = (id, data) => ({
   message: data.message || "",
   read: data.read === true,
   count: Number(data.count) || 0,
-  createdAt: typeof data.createdAt === "number" ? data.createdAt
-    : (data.createdAt && typeof data.createdAt.toMillis === "function" ? data.createdAt.toMillis() : 0),
+  createdAt: notificationTimestamp(data.createdAt),
   jobId: data.jobId || null,
   applicantId: data.applicantId || null,
   trainingId: data.trainingId || null
@@ -2106,8 +2113,10 @@ exports.getMyNotifications = onCall(async (request) => {
     const counterRef = db.collection("notifications").doc(uid);
     await transaction.get(counterRef);
     const snapshot = await transaction.get(items.orderBy("createdAt", "desc").limit(NOTIFICATIONS_KEPT + 100));
-    const kept = snapshot.docs.slice(0, NOTIFICATIONS_KEPT);
-    const old = snapshot.docs.slice(NOTIFICATIONS_KEPT);
+    const ordered = snapshot.docs.slice().sort((a, b) =>
+      publicNotification(b.id, b.data()).createdAt - publicNotification(a.id, a.data()).createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    const kept = ordered.slice(0, NOTIFICATIONS_KEPT);
+    const old = ordered.slice(NOTIFICATIONS_KEPT);
 
     const unread = kept.filter(doc => doc.data().read !== true).length;
     old.forEach(doc => transaction.delete(doc.ref));
@@ -2540,12 +2549,45 @@ function cleanHttpsUrl(value, label, { required = false, linkedin = false } = {}
 
 // Checks the course fields shared by requests and staff posts.
 function cleanCourse(data, now = Date.now()) {
+  let schedule;
+  if (data.schedule !== undefined) {
+    if (!Array.isArray(data.schedule) || !data.schedule.length || data.schedule.length > 366) {
+      throw new HttpsError('invalid-argument', 'Add between 1 and 366 training dates.');
+    }
+    const seen = new Set();
+    schedule = data.schedule.map(item => {
+      const date = cleanString(item?.date, 11);
+      const description = cleanString(item?.description, 5001);
+      const assignment = cleanString(item?.assignment, 2001);
+      const startTime = cleanString(item?.startTime, 6);
+      const endTime = cleanString(item?.endTime, 6);
+      if (!isDate(date) || seen.has(date)) throw new HttpsError('invalid-argument', 'Choose valid, unique training dates. Each date has one time slot.');
+      if (!description || description.length > 5000 || assignment.length > 2000) {
+        throw new HttpsError('invalid-argument', 'Each date needs a description (up to 5000 characters); assignments may contain up to 2000 characters.');
+      }
+      if (!isTime(startTime) || !isTime(endTime) || endTime <= startTime) {
+        throw new HttpsError('invalid-argument', `Choose one valid start and end time for ${date}.`);
+      }
+      assertNoInviteLinks(description, assignment);
+      seen.add(date);
+      return { date, description, assignment, startTime, endTime };
+    }).sort((a, b) => a.date.localeCompare(b.date));
+    if (Buffer.byteLength(JSON.stringify(schedule), 'utf8') > 200000) {
+      throw new HttpsError('invalid-argument', 'The schedule is too large. Shorten the descriptions or assignments.');
+    }
+    // Retain the existing summary/date fields for older screens and cleanup queries.
+    data = { ...data,
+      content: schedule.map(s => `${s.date}: ${s.description}`).join('\n').slice(0, 5000),
+      startDate: schedule[0].date, endDate: schedule.at(-1).date,
+      startTime: schedule[0].startTime, endTime: schedule.at(-1).endTime
+    };
+  }
   const title = cleanString(data.title, 121);
   if (title.length < 3 || title.length > 120) {
     throw new HttpsError("invalid-argument", "The course title must have 3 to 120 characters.");
   }
   const content = cleanString(data.content, 5001);
-  if (content.length < 20 || content.length > 5000) {
+  if ((!schedule && content.length < 20) || content.length > 5000) {
     throw new HttpsError("invalid-argument", "Describe the course content in 20 to 5000 characters.");
   }
   const feeInr = Number(data.feeInr);
@@ -2559,7 +2601,7 @@ function cleanCourse(data, now = Date.now()) {
   if (!isDate(startDate) || !isDate(endDate)) {
     throw new HttpsError("invalid-argument", "Choose a start date and an end date.");
   }
-  if (!isTime(startTime) || !isTime(endTime) || endTime <= startTime) {
+  if (!isTime(startTime) || !isTime(endTime) || (!schedule && endTime <= startTime)) {
     throw new HttpsError("invalid-argument", "Choose the session timing (the end time must be after the start time).");
   }
   if (endDate < startDate) {
@@ -2574,7 +2616,7 @@ function cleanCourse(data, now = Date.now()) {
   const linkedinUrl = cleanHttpsUrl(data.linkedinUrl, "The LinkedIn profile", { linkedin: true, required: data.requireLinkedin });
   const demoUrl = cleanHttpsUrl(data.demoUrl, "The demo video link");
   assertNoInviteLinks(title, content, demoUrl);
-  return { title, content, feeInr, startDate, endDate, startTime, endTime, linkedinUrl, demoUrl };
+  return { title, content, feeInr, startDate, endDate, startTime, endTime, linkedinUrl, demoUrl, ...(schedule ? { schedule } : {}) };
 }
 
 // A user asks to run a training.
@@ -2620,6 +2662,7 @@ const publicTrainingRequest = (data, { forStaff }) => {
   const item = {
     id: data.id,
     title: data.title,
+    ...(Array.isArray(data.schedule) ? { schedule: data.schedule } : {}),
     linkedinUrl: data.linkedinUrl || "",
     demoUrl: data.demoUrl || "",
     content: data.content,
@@ -2668,6 +2711,7 @@ function newTraining(ref, course, { trainerId, trainerName, createdBy, requestId
   return {
     id: ref.id,
     title: course.title,
+    ...(course.schedule ? { schedule: course.schedule } : {}),
     summary: course.content.slice(0, 200),
     description: course.content,
     priceInr: course.feeInr,
@@ -2720,8 +2764,8 @@ exports.decideTrainingRequest = onCall(async (request) => {
       // correct the details there (the trainer's name always comes from the request).
       // Checked again here, so a request whose start date has passed cannot go live unchanged.
       const course = cleanCourse(data.course && typeof data.course === "object" ? data.course : item, now);
-      const changed = ["title", "content", "feeInr", "startDate", "endDate", "startTime", "endTime", "linkedinUrl", "demoUrl"]
-        .filter(key => String(course[key] ?? "") !== String(item[key] ?? ""));
+      const changed = ["title", "content", "feeInr", "startDate", "endDate", "startTime", "endTime", "linkedinUrl", "demoUrl", "schedule"]
+        .filter(key => JSON.stringify(course[key] ?? '') !== JSON.stringify(item[key] ?? ''));
       approvedChanges = changed;
       const training = newTraining(trainingRef, course, {
         trainerId: item.requesterId, trainerName: item.trainerName, createdBy: actor.uid, requestId, now

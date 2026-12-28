@@ -92,6 +92,15 @@
   // A training runs every day from its start date to its end date, in its time slot, India
   // time (owner decision, 20 Dec 2026). One session per day (at most 366).
   function dailySessions(t) {
+    if (Array.isArray(t.schedule) && t.schedule.length) {
+      return [...t.schedule].sort((a, b) => a.date.localeCompare(b.date)).map((s, index) => ({
+        title: `Day ${index + 1}`, date: s.date,
+        startAt: Date.parse(`${s.date}T${s.startTime}:00+05:30`),
+        endAt: Date.parse(`${s.date}T${s.endTime}:00+05:30`),
+        startStr: s.startTime, endStr: s.endTime,
+        description: s.description || '', assignment: s.assignment || '', topics: []
+      }));
+    }
     const day = /^\d{4}-\d{2}-\d{2}$/, time = /^\d{2}:\d{2}$/;
     if (!day.test(t.startDate || '') || !day.test(t.endDate || '') || !time.test(t.startTime || '') || !time.test(t.endTime || '')) {
       return [{ title: 'Course schedule', date: t.startDate, startAt: Number(t.startAt) || 0, endAt: Number(t.endAt) || 0,
@@ -1189,7 +1198,7 @@
       if (!currentUserId) throw new Error('Not signed in.');
       return onSnapshot(
         doc(db, 'notifications', currentUserId),
-        snapshot => onCount(Math.max(0, Number(snapshot.data()?.unread) || 0)),
+        snapshot => onCount(Math.max(0, Number(snapshot.data()?.unread) || 0), Number(snapshot.data()?.latestAt) || 0),
         error => onError && onError(error)
       );
     },
