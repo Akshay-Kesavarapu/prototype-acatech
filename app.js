@@ -3516,9 +3516,9 @@ function renderPostingDetail(pane, pid) {
     </div>
 
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-      <button class="btn btn-primary" id="interview-invite-btn" ${(Number(job.applicantCount) || apps.length) < 1 || job.removed ? 'disabled' : ''}>Send interview slots</button>
-      ${!job.closed ? `<button class="btn btn-ghost" id="close-job-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">Close job</button>` : ''}
-      <button class="btn btn-danger" id="delete-job-btn" style="font-size:clamp(11.5px, 2vw, 12.5px); padding:clamp(5px, 1.2vw, 7px) clamp(10px, 2vw, 14px);">Remove job</button>
+      <button class="btn btn-sm btn-primary" id="interview-invite-btn" ${(Number(job.applicantCount) || apps.length) < 1 || job.removed ? 'disabled' : ''}>Send interview slots</button>
+      ${!job.closed ? `<button class="btn btn-sm btn-ghost" id="close-job-btn">Close job</button>` : ''}
+      <button class="btn btn-sm btn-danger" id="delete-job-btn">Remove job</button>
     </div>
 
   </div>`;

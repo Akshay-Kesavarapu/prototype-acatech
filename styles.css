@@ -610,13 +610,16 @@ textarea.input { resize: none; }
 /* ── Buttons ────────────────────────────────────────────────────────────────── */
 .btn {
   display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: clamp(6px, 1.8vw, 8px) clamp(12px, 3vw, 16px);
-  min-height: clamp(32px, 5vw, 36px);
+  padding: 6px 12px;
+  min-height: 32px;
   border-radius: var(--radius-btn);
   font-size: clamp(12px, 2vw, 13px);
+  line-height: 1.3;
   font-weight: 600;
   transition: opacity 0.15s ease, filter 0.15s ease, background 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
   cursor: pointer;
@@ -631,11 +634,11 @@ textarea.input { resize: none; }
   flex-shrink: 0;
 }
 .btn-sm {
-  padding: clamp(4px, 1vw, 5px) clamp(8px, 2vw, 12px);
+  padding: 4px 10px;
   font-size: clamp(11px, 1.8vw, 12px);
   gap: 5px;
   border-radius: 8px;
-  min-height: clamp(28px, 4.5vw, 30px);
+  min-height: 28px;
 }
 .btn-sm svg {
   width: 14px;
@@ -5093,12 +5096,16 @@ svg:not(.brand-logo):not(.hero-banner svg):not(.auth-brand-logo) {
 }
 /* "Read more" for long messages, like WhatsApp. */
 .read-more-btn {
+  display: inline;
+  width: auto;
   background: none;
   border: none;
   padding: 0;
   color: var(--primary);
-  font-weight: 700;
-  font-size: inherit;
+  font-weight: 600;
+  font-size: 12px;
+  line-height: inherit;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -5227,10 +5234,9 @@ textarea.auto-grow {
   min-height: 0;
 }
 
-/* ═══ WhatsApp-sized message bubbles (owner decision, 19 Dec 2026) ═══════════════
-   Group posts and job chat use WhatsApp's bubble: as wide as the text needs, at most
-   65% of the conversation on wide screens and 85% on phones, small rounded corners,
-   a tail on the top corner, a light shadow and no border. */
+/* Group job cards have a consistent width; private chat bubbles fit their text.
+   Both use 65% of the conversation on wide screens and 85% on phones at most,
+   small rounded corners, a tail on the top corner, a light shadow and no border. */
 .group-feed { gap: 8px; padding: 12px clamp(10px, 4vw, 60px); }
 .chat-messages { gap: 6px; padding: 12px clamp(10px, 4vw, 60px); }
 .group-feed, .chat-messages {
@@ -5258,9 +5264,11 @@ textarea.auto-grow {
   position: relative;
   overflow-wrap: anywhere;
 }
+.group-feed .bubble-card { width: 65%; }
 @media (max-width: 767px) {
   .bubble-card,
   .chat-msg { max-width: 85%; }
+  .group-feed .bubble-card { width: 85%; }
 }
 
 /* The tail: the bubble's top corner on the sender's side is square and gets a small point. */
