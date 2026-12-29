@@ -5110,6 +5110,27 @@ svg:not(.brand-logo):not(.hero-banner svg):not(.auth-brand-logo) {
 }
 
 /* Group info (tap the group name), like WhatsApp. */
+.group-header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 8px; }
+.group-tool-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 6px; border-radius: 8px; color: var(--muted); cursor: pointer; }
+.group-tool-btn:hover { background: var(--surface2); color: var(--text); }
+.group-tool-btn svg { width: 18px; height: 18px; }
+.group-tools-menu { position: relative; }
+.group-tools-menu > summary { list-style: none; }
+.group-tools-menu > summary::-webkit-details-marker { display: none; }
+.group-tools-menu > summary svg { fill: currentColor; }
+.group-tools-items { position: absolute; z-index: 50; top: 38px; right: 0; width: 220px; max-width: calc(100vw - 32px); padding: 6px; border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg); background: var(--surface); }
+.group-tools-items button { display: flex; align-items: center; gap: 12px; text-align: left; width: 100%; min-height: 36px; padding: 8px 10px; border-radius: 6px; font-size: 13px; }
+.group-tools-items button:hover { background: var(--surface2); }
+.group-tools-items button > svg, .group-tools-items button > span { width: 18px; height: 18px; flex-shrink: 0; text-align: center; }
+.group-tools-items .danger { color: var(--bad); border-top: 1px solid var(--border); margin-top: 4px; }
+.group-preference-icons { display: flex; justify-content: flex-end; gap: 6px; color: var(--muted); font-size: 13px; }
+.group-search-input { display: flex; align-items: center; gap: 8px; }
+.group-search-input .input { flex: 1; min-width: 0; }
+.group-search-results { display: grid; gap: 8px; margin: 12px 0; }
+.group-search-result { display: grid; gap: 4px; padding: 10px; text-align: left; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; min-width: 0; }
+.group-search-result:hover { background: var(--surface2); }
+.group-search-result span, .group-search-result small { color: var(--muted); font-size: 12px; }
+[data-group-search-more][hidden] { display: none; }
 .group-info-trigger {
   display: flex;
   align-items: center;

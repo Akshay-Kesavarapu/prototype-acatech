@@ -558,6 +558,18 @@
       }
     },
 
+    async setGroupPreferences(groupId, changes) {
+      try { return { ok: true, ...await callServer('setGroupPreferences', { groupId, ...changes }) }; }
+      catch (error) { return { ok: false, error: error?.message || 'Could not save group preferences.' }; }
+    },
+
+    async searchGroupJobs(groupId, query, cursor) {
+      try {
+        const result = await callServer('searchGroupJobs', { groupId, query, ...(cursor ? { cursor } : {}) });
+        return { ok: true, jobs: result.jobs || [], nextCursor: result.nextCursor || null };
+      } catch (error) { return { ok: false, error: error?.message || 'Could not search this group.' }; }
+    },
+
     // Join or leave a group (owner decision: join to read and post; staff see every group).
     async joinGroup(groupId) {
       try {

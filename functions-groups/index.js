@@ -527,7 +527,9 @@ exports.leaveGroup = onCall(async (request) => {
     if (!joined.includes(groupId)) return { success: true, joined: false };
     const groupSnapshot = await transaction.get(groupRef);
     const now = Date.now();
-    transaction.update(userRef, { joinedGroups: joined.filter(id => id !== groupId), updatedAt: now });
+    transaction.update(userRef, { joinedGroups: joined.filter(id => id !== groupId),
+      pinnedGroups: listOf(profile, 'pinnedGroups').filter(id => id !== groupId),
+      mutedGroups: listOf(profile, 'mutedGroups').filter(id => id !== groupId), updatedAt: now });
     if (groupSnapshot.exists) {
       const memberCount = Math.max(0, (Number(groupSnapshot.data().memberCount) || 0) - 1);
       transaction.update(groupRef, { memberCount, updatedAt: now });
@@ -1114,6 +1116,8 @@ exports.getGroups = onCall(async (request) => {
       memberCount: Number(group.memberCount) || 0,
       description: group.description || "",
       iconUrl: group.iconUrl || "",
+      pinned: listOf(profile, 'pinnedGroups').includes(group.id),
+      muted: listOf(profile, 'mutedGroups').includes(group.id),
       // Staff see every group; users see the posts of groups they joined.
       joined: staff || joined.has(group.id)
     })),
@@ -2100,7 +2104,8 @@ const publicNotification = (id, data) => ({
   createdAt: notificationTimestamp(data.createdAt),
   jobId: data.jobId || null,
   applicantId: data.applicantId || null,
-  trainingId: data.trainingId || null
+  trainingId: data.trainingId || null,
+  groupId: data.groupId || null
 });
 
 // The bell: the newest 50 notifications (owner decision). Older ones are deleted here, and
@@ -3459,6 +3464,7 @@ async function deleteAccountData(db, uid, profile, now) {
     refs.push(...(await ledgerRef(db, uid).get()).docs.map(doc => doc.ref), walletRef(db, uid));
     refs.push(...await children(noticesRef, "items"), noticesRef);
     refs.push(...await children(userRef, "learningHistory"));
+    refs.push(...await children(userRef, "groupActivity"));
     refs.push(...(await db.collection("trainingRequests").where("requesterId", "==", uid).get()).docs.map(doc => doc.ref));
     refs.push(...await children(db.collection("pendingIntents").doc(uid), "intents"), db.collection("pendingIntents").doc(uid));
     if (profile.referralCode) refs.push(db.collection("referralCodes").doc(profile.referralCode));
@@ -3744,6 +3750,7 @@ exports.applyReferralCode = onCall(async (request) => {
 });
 
 Object.assign(exports, require('./lib/interviews')({ onCall, notify, chatState }));
+Object.assign(exports, require('./lib/group-tools')({ onCall, cleanId, assertCanUseGroup, jobCursor }));
 
 // Pays a pending referral once: 10 coins to the new user, and 10 to the referrer while they
 // have fewer than 20 paid referrals. Returns the new user's bonus (0 if nothing was due).

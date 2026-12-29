@@ -9,6 +9,7 @@ training courses, referrals, and staff moderation.
 - `auth.js`: registration, sign-in, email verification, and session cleanup.
 - `api.js`: browser adapters for callable functions and live Firestore listeners.
 - `interviews.js`: interview setup, live slot cards, booking, and rescheduling.
+- `group-tools.js`: group menu, search, pinning, mute, and exit controls.
 - `functions/`: staff account administration.
 - `functions-accounts/`: profile synchronization.
 - `functions-groups/`: jobs, groups, applications, chat, training, notifications, and cleanup.
@@ -54,3 +55,25 @@ browser assets. This adds `createJobInterview`, `getJobInterview`, and `bookJobI
 callables; it requires no Storage rules or IAM changes. Function tests cover concurrent
 booking and rescheduling, UI tests cover date counts and compact cards, and rule emulator
 tests cover availability access and private configuration.
+
+## Group controls
+
+The group header has a separate search button and a menu ordered as Group info,
+Search, Mute notifications, Pin group, Exit group. Pinning sorts a user's groups to
+the top. Pin/mute preferences are stored privately on the account and cleared on exit.
+Staff can pin and mute, but do not exit groups because they see all groups without joining.
+
+Search checks titles, post text, skills, locations, pay and poster names. It scans 100
+posts per request, including older posts. Use Search older posts until the result says
+all posts have been searched. Matching jobs can be opened from the results.
+
+New posts and reposts produce one latest group-activity notice per joined member.
+Muted groups suppress these notices; private application/interview notices stay on.
+The job-write trigger pages through members, rechecks membership and mute settings,
+and uses private checkpoints to handle duplicate or out-of-order deliveries.
+
+Deploy `functions:groups` before publishing `index.html`, `app.js`, `api.js`,
+`group-tools.js` and `styles.css`. New functions: `setGroupPreferences`,
+`searchGroupJobs`, `notifyGroupPost`; updated: `getGroups`, `leaveGroup`,
+`getMyNotifications`, `dailyCleanup`, `adminDeleteAccount`. Existing Firestore rules
+and indexes cover this feature; no Storage changes are needed.

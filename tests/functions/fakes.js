@@ -154,7 +154,7 @@ class Query {
     return Object.assign(q, changes);
   }
   where(field, op, value) {
-    if (!["==", ">", ">=", "<", "in"].includes(op)) throw new Error(`fake Firestore does not support ${op}`);
+    if (!["==", ">", ">=", "<", "in", "array-contains"].includes(op)) throw new Error(`fake Firestore does not support ${op}`);
     return this.copy({ filters: [...this.filters, [field, op, value]] });
   }
   orderBy(field, dir = "asc") { return this.copy({ order: [...(this.order || []), { field, dir }] }); }
@@ -164,7 +164,7 @@ class Query {
   count() { return { get: async () => { const snap = await this.get(); return { data: () => ({ count: snap.docs.length }) }; } }; }
   async get() {
     let rows = this.group ? this.world.listGroup(this.group) : this.world.list(this.collectionPath);
-    const test = { "==": (a, b) => a === b, ">": (a, b) => a > b, ">=": (a, b) => a >= b, "<": (a, b) => a < b, "in": (a, b) => b.includes(a) };
+    const test = { "==": (a, b) => a === b, ">": (a, b) => a > b, ">=": (a, b) => a >= b, "<": (a, b) => a < b, "in": (a, b) => b.includes(a), "array-contains": (a, b) => Array.isArray(a) && a.includes(b) };
     for (const [field, op, value] of this.filters) {
       rows = rows.filter(r => r.data[field] !== undefined && test[op](r.data[field], value));
     }
@@ -316,6 +316,7 @@ const fakes = {
   "firebase-functions/v2/https": { onCall: (options, handler) => (typeof options === "function" ? options : handler), HttpsError },
   "firebase-functions/v2": { setGlobalOptions() {} },
   "firebase-functions/v2/storage": { onObjectFinalized: (options, handler) => handler },
+  "firebase-functions/v2/firestore": { onDocumentWritten: (options, handler) => handler },
   "firebase-functions/v2/scheduler": { onSchedule: (options, handler) => handler },
   "firebase-admin/app": { initializeApp() {} },
   "firebase-admin/firestore": {

@@ -121,6 +121,9 @@ test('users: owner only', async () => {
   await assertSucceeds(getDoc(doc(as('app1'), 'users/app1')));
   await assertFails(getDoc(doc(as('stranger'), 'users/app1')));
   await assertFails(updateDoc(doc(as('app1'), 'users/app1'), { role: 'super-admin' }));
+  await assertFails(updateDoc(doc(as('app1'), 'users/app1'), { pinnedGroups: ['g1'], mutedGroups: ['g1'] }));
+  await assertFails(setDoc(doc(as('app1'), 'users/app1/groupActivity/g1'), { key: 'fake' }));
+  await assertFails(getDoc(doc(as('app1'), 'users/app1/groupActivity/g1')));
 });
 
 test('notifications: writes go through functions, including marking read', async () => {

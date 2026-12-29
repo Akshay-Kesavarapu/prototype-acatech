@@ -1891,6 +1891,12 @@ async function openNotification(nid) {
   }
   if (slideoverOpen) toggleNotificationsSlideover();
 
+  if (n.type === 'group_post' && n.groupId) {
+    await ensureGroups({ force: true });
+    selectedGroupId = n.groupId; currentView = 'groups'; render();
+    return;
+  }
+
   // Applications and decisions change often: load the current ones first.
   if (n.jobId && n.type !== 'coins_granted') {
     const applications = await API.getApplications();
@@ -2048,7 +2054,7 @@ function renderGroupsView(main) {
       if (loaded && currentView === 'groups' && main.isConnected) redrawKeepingFocus(() => renderGroupsView(main));
     });
   }
-  const groups = STATE.groups || [];
+  const groups = [...(STATE.groups || [])].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
   const user = me();
   const staffView = isStaff(user);
 
@@ -2085,6 +2091,7 @@ function renderGroupsView(main) {
       </div>
       <div class="list-row-right">
         <span class="list-row-time">${time}</span>
+        <span class="group-preference-icons">${g.pinned ? '<span title="Pinned group" aria-label="Pinned group">📌</span>' : ''}${g.muted ? '<span title="Notifications muted" aria-label="Notifications muted">🔕</span>' : ''}</span>
       </div>
     </div>`;
   };
@@ -2282,7 +2289,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       </div>
       </button>
     </div>
-    ${isStaff(user) ? '' : `<button class="btn btn-sm btn-ghost" id="group-leave-btn" title="Leave this group">Leave</button>`}
+    ${groupMenuHtml(group, isStaff(user))}
   </div>
 
   <div class="group-feed" id="group-feed-container">
@@ -2352,28 +2359,6 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
   });
   const draftBox = document.getElementById('composer-template');
   if (draftBox && draftBox.value) fitTextBox(draftBox);
-  document.getElementById('group-leave-btn')?.addEventListener('click', () => {
-    showModal({
-      title: 'Leave group',
-      body: `Leave ${escHtml(group.name)}? You will stop seeing its posts until you join again. Your own jobs and applications stay as they are.`,
-      actions: [{
-        id: 'confirm_leave_group',
-        label: 'Leave',
-        cls: 'btn-danger',
-        fn: async () => {
-          const res = await API.leaveGroup(gid);
-          if (!res.ok) { toast(res.error, 'error'); return; }
-          group.joined = false;
-          group.memberCount = Math.max(0, (Number(group.memberCount) || 1) - 1);
-          delete listCache.groupFeeds[gid];
-          saveListCache();
-          toast(`You left ${group.name}`, 'info');
-          const main = document.getElementById('main-content');
-          if (main && currentView === 'groups') renderGroupsView(main);
-        }
-      }]
-    });
-  });
   
   
   document.getElementById('group-feed-back')?.addEventListener('click', () => {
@@ -2412,6 +2397,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     drawComposerAttachment(gid);
   });
   document.getElementById('group-info-btn')?.addEventListener('click', () => showGroupInfo(gid));
+  wireGroupTools(pane, gid);
 
   document.getElementById('composer-send-btn')?.addEventListener('click', async (e) => {
     const sendBtn = e.currentTarget;
