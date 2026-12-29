@@ -399,7 +399,7 @@ async function runSyncStateFromApi() {
 
   const [trainings] = await Promise.all([
     API.getTrainings(),
-    ensureJobsPage(),
+    isStaff(me()) ? ensureJobsPage() : false,
     ensureGroups(),
     ensureMyJobs()
   ]);
@@ -519,7 +519,7 @@ let selectedTrainingId = null;
 let trainingsFilter = 'all'; // all | upcoming | free | enrolled
 let trainingsSearch = '';
 let trainingsLoading = false;
-let jobsSegment = 'browse'; // browse | applied | posted
+let jobsSegment = 'dms'; // dms | applied | posted
 let learningFilter = 'upcoming'; // upcoming | completed
 let editingTrainingId = null;
 let approvingTrainingRequest = null; // the request staff are approving in the New training form
@@ -550,6 +550,7 @@ function resetToSeed() {
 // After sign-out: forget the previous person's data and screens, so the next account that
 // signs in on this tab starts clean.
 function resetSessionState() {
+  if (typeof stopDmInbox === 'function') stopDmInbox();
   resetToSeed();
   if (typeof clearInterviewDrafts === 'function') clearInterviewDrafts();
   syncInFlight = null;
@@ -557,7 +558,7 @@ function resetSessionState() {
   currentView = 'groups'; staffSubTab = 'overview'; superAdminInApp = false;
   selectedGroupId = null; selectedJobId = null; selectedPostingId = null; selectedAppId = null;
   chatContext = null; selectedTrainingId = null; staffSelectedGroupId = null; staffSelectedJobId = null;
-  jobSearch = ''; jobFilter = 'all'; staffJobSearch = ''; trainingsSearch = ''; jobsSegment = 'browse';
+  jobSearch = ''; jobFilter = 'all'; staffJobSearch = ''; trainingsSearch = ''; jobsSegment = 'dms';
   notifState.items = []; notifState.unread = 0; slideoverOpen = false;
   Object.keys(composerDrafts).forEach(key => delete composerDrafts[key]);
   Object.keys(chatDrafts).forEach(key => delete chatDrafts[key]);
@@ -1221,7 +1222,7 @@ function handleHashRoute() {
       selectedJobId = null;
       selectedAppId = null;
       selectedPostingId = null;
-      if (param && ['browse', 'applied', 'posted'].includes(param)) {
+      if (param && ['dms', 'applied', 'posted'].includes(param)) {
         jobsSegment = param;
       }
     } else if ((route === 'me' && param === 'profile') || route === 'profile') {
@@ -3852,6 +3853,7 @@ function mergeChatMessages(list) {
 }
 
 function drawChatMessages(userId, emptyText) {
+  if (typeof syncDmChatMenu === 'function') syncDmChatMenu();
   const container = document.getElementById('chat-messages-container');
   if (!container || !container.isConnected) { stopChatLive(); return; }
   const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 60;
@@ -3900,6 +3902,10 @@ function startChatLive(key, jobId, applicantId, onChange) {
     if (!isCurrent()) return;
     const res = await API.getJobMessages(jobId, applicantId);
     if (!isCurrent() || !res.ok) return;
+    if (Number(res.chat?.deletedBefore) > Number(chatLive.deletedBefore || 0)) {
+      chatLive.messages = []; chatLive.nextBefore = null; chatLive.historyInitialized = false;
+    }
+    chatLive.deletedBefore = Number(res.chat?.deletedBefore) || 0;
     mergeChatMessages(res.messages);
     if (!chatLive.historyInitialized) {
       chatLive.nextBefore = res.nextBefore;
@@ -3919,8 +3925,10 @@ function startChatLive(key, jobId, applicantId, onChange) {
   chatLive.statePoll = setInterval(() => { if (!chatLive.poll) poll(); }, 30000);
 
   API.watchJobMessages(jobId, applicantId,
-    messages => {
+    (messages, metadata) => {
       if (!isCurrent()) return;
+      if (Number(metadata?.deletedBefore) > Number(chatLive.deletedBefore || 0)) chatLive.messages = [];
+      if (metadata) chatLive.deletedBefore = metadata.deletedBefore;
       chatLive.gotLive = true;
       mergeChatMessages(messages);
       onChange();
@@ -4002,9 +4010,11 @@ function renderChatView(main) {
       <div class="chat-menu-wrap">
         <button class="btn-icon" id="chat-menu-btn" aria-label="More options" title="More options" aria-haspopup="true">${ICONS.more}</button>
         <div class="chat-menu" id="chat-menu" hidden role="menu">
+          <button role="menuitem" id="chat-menu-pin">Pin chat</button>
           <button role="menuitem" id="chat-menu-mute">${isMutedPerson(otherUserId) ? 'Unmute notifications' : 'Mute notifications'}</button>
           <button role="menuitem" id="chat-menu-block">${isBlockedPerson(otherUserId) ? 'Unblock' : 'Block'}</button>
           <button role="menuitem" id="chat-menu-report" class="danger">Report</button>
+          <button role="menuitem" id="chat-menu-delete" class="danger">Delete my chat</button>
         </div>
       </div>
     </div>
@@ -4041,13 +4051,20 @@ function renderChatView(main) {
   window.__chatMenuCloser = () => { if (menu && menu.isConnected) menu.hidden = true; };
   document.addEventListener('click', window.__chatMenuCloser);
   const reopenChat = () => { chatLive.chat = null; stopChatLive(); renderChatView(main); };
+  document.getElementById('chat-menu-pin')?.addEventListener('click', async () => {
+    const result = await API.setJobChatPreference(jobId, app.applicantId, { pinned: !chatLive.chat?.pinned });
+    if (!result.ok) { toast(result.error, 'error'); return; }
+    reopenChat();
+  });
+  document.getElementById('chat-menu-delete')?.addEventListener('click', () => deleteMyChat(jobId, app.applicantId, () => {
+    chatContext = null; currentView = 'jobs'; jobsSegment = 'dms'; render();
+  }));
   document.getElementById('chat-menu-mute')?.addEventListener('click', async () => {
-    const muting = !isMutedPerson(otherUserId);
-    const res = await API.setMuted(otherUserId, muting);
+    const muting = !chatLive.chat?.muted;
+    const res = await API.setJobChatPreference(jobId, app.applicantId, { muted: muting });
     if (!res.ok) { toast(res.error, 'error'); return; }
-    setPersonFlag(otherUserId, 'muted', muting, otherHandle);
-    toast(muting ? 'Notifications from this person are muted' : 'Notifications unmuted', 'info');
-    renderChatView(main);
+    toast(muting ? 'Chat notifications muted' : 'Chat notifications unmuted', 'info');
+    reopenChat();
   });
   const toggleBlock = () => {
     const blocking = !isBlockedPerson(otherUserId);
@@ -4075,7 +4092,8 @@ function renderChatView(main) {
   });
 
   document.getElementById('chat-back-btn')?.addEventListener('click', () => {
-    currentView = isPoster ? 'postings' : 'applications';
+    currentView = chatContext?.returnToDMs ? 'jobs' : isPoster ? 'postings' : 'applications';
+    if (chatContext?.returnToDMs) jobsSegment = 'dms';
     chatContext = null;
     render();
   });
@@ -6056,9 +6074,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 // ── 1. JOBS CONTAINER (Browse | Applied | Posted) ────────────────────────────
 function renderJobsContainerView(main) {
+  if (typeof stopDmInbox === 'function') stopDmInbox();
   const user = me();
   // Staff never apply, so they have no "Applied" tab.
-  if (isStaff(user) && jobsSegment === 'applied') jobsSegment = 'browse';
+  if (isStaff(user) && jobsSegment === 'applied') jobsSegment = 'dms';
   const unreadMsgCount = (STATE.applications || [])
     .filter(a => {
       const job = (STATE.jobs || []).find(j => j.id === a.jobId);
@@ -6071,8 +6090,8 @@ function renderJobsContainerView(main) {
     <div style="flex:1; display:flex; flex-direction:column; min-width:0; height:100%; overflow:hidden;">
       <div class="jobs-segmented-wrap">
         <div class="jobs-segmented-nav" role="tablist">
-          <button class="jobs-segment-btn ${jobsSegment === 'browse' ? 'active' : ''}" data-segment="browse" role="tab" aria-selected="${jobsSegment === 'browse'}">
-            Browse
+          <button class="jobs-segment-btn ${jobsSegment === 'dms' ? 'active' : ''}" data-segment="dms" role="tab" aria-selected="${jobsSegment === 'dms'}">
+            DMs
           </button>
           ${!isStaff(user) ? `<button class="jobs-segment-btn ${jobsSegment === 'applied' ? 'active' : ''}" data-segment="applied" role="tab" aria-selected="${jobsSegment === 'applied'}">
             Applied ${appliedCount > 0 ? `<span class="jobs-segment-badge">${appliedCount}</span>` : ''}
@@ -6087,12 +6106,12 @@ function renderJobsContainerView(main) {
   `;
 
   const mount = document.getElementById('jobs-segment-mount');
-  if (jobsSegment !== 'browse') {
+  if (jobsSegment !== 'dms') {
     Promise.all([ensureApplications(), jobsSegment === 'posted' ? ensureMyJobs() : false]).then(([a, j]) => {
       if ((a || j) && currentView === 'jobs' && main.isConnected) redrawKeepingFocus(() => render());
     });
   }
-  if (jobsSegment === 'browse') renderJobsView(mount);
+  if (jobsSegment === 'dms') renderDmsInbox(mount);
   else if (jobsSegment === 'applied') renderMyApplicationsView(mount);
   else if (jobsSegment === 'posted') renderMyPostingsView(mount);
 
@@ -8303,7 +8322,7 @@ setInterval(async () => {
       const gid = view === 'staff' ? staffSelectedGroupId : selectedGroupId;
       if (gid) changes.push(await ensureGroupFeed(gid, { force: true }));
     } else if (staffView === 'jobs') {
-      changes.push(await ensureJobsPage({ force: true }));
+      if (jobsSegment !== 'dms') changes.push(await ensureMyJobs());
       changes.push(await ensureApplications({ force: true }));
       if (jobsSegment === 'posted') changes.push(await ensureMyJobs({ force: true }));
     } else if (['postings', 'applications', 'chat'].includes(staffView)) {

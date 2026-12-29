@@ -7,6 +7,7 @@ const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue, FieldPath } = require("firebase-admin/firestore");
 const { getStorage } = require("firebase-admin/storage");
 const { getAuth } = require("firebase-admin/auth");
+const { prepareInbox, writeInbox, inboxRef } = require('./lib/dms');
 
 const {
   STAFF_ROLES,
@@ -1876,6 +1877,8 @@ exports.sendJobMessage = onCall(async (request) => {
     const threadSnapshot = await transaction.get(threadRef);
     const otherId = uid === applicantId ? job.posterId : applicantId;
     const otherProfile = await readProfile(transaction, db, otherId);
+    const prepared = await prepareInbox(transaction, db, jobId, applicantId, job.posterId);
+    const now = prepared.sentAt;
 
     const state = chatState(job, application, blockBetween(senderProfile, uid, otherProfile, otherId));
     if (!state.open) {
@@ -1891,7 +1894,7 @@ exports.sendJobMessage = onCall(async (request) => {
 
     const recipientId = otherId;
     const recipientMutedMe = listOf(otherProfile, "muted").includes(uid);
-    const chatNote = recipientMutedMe
+    const chatNote = (recipientMutedMe || prepared.copies.find(copy => copy.uid === recipientId)?.snapshot.data()?.muted)
       ? null : await prepareChatNotification(transaction, db, recipientId, jobId, applicantId);
 
     const messageRef = threadRef.collection("messages").doc();
@@ -1904,9 +1907,11 @@ exports.sendJobMessage = onCall(async (request) => {
       posterId: job.posterId,
       lastMessageAt: now,
       lastSenderId: uid,
+      lastMessageText: text.slice(0, 180),
       [lastSentKey]: now
     }, { merge: true });
 
+    writeInbox(transaction, prepared, jobId, applicantId, job, application, text, now);
     const jobTitle = job.title || application.jobTitle || "a job";
     if (chatNote) writeChatNotification(transaction, db, recipientId, chatNote, count => ({
       title: "New messages",
@@ -1941,6 +1946,8 @@ exports.getJobMessages = onCall(async (request) => {
   const otherId = uid === applicantId ? job.posterId : applicantId;
   const otherProfile = await readProfile({ get: ref => ref.get() }, db, otherId);
   const state = chatState(job, application, blockBetween(viewerProfile, uid, otherProfile, otherId));
+  const copy = (await inboxRef(db, uid, jobId, applicantId).get()).data() || {};
+  const deletedBefore = Number(copy.deletedBefore) || 0;
 
   // Opening the chat clears its "new messages" notification for the reader.
   const noteRef = db.collection("notifications").doc(uid).collection("items").doc(`chat_${jobId}_${applicantId}`);
@@ -1958,6 +1965,7 @@ exports.getJobMessages = onCall(async (request) => {
   if (state.reason !== "deleted") {
     const direction = after > 0 ? "asc" : "desc";
     let query = threadRef.collection("messages").orderBy("sentAt", direction).orderBy(FieldPath.documentId(), direction);
+    if (deletedBefore) query = query.where('sentAt', '>', deletedBefore);
     if (after > 0) query = query.startAfter(after);
     else if (before && Number.isFinite(before.at) && typeof before.id === "string") {
       query = query.startAfter(before.at, before.id);
@@ -1984,7 +1992,8 @@ exports.getJobMessages = onCall(async (request) => {
     chat: {
       open: state.open,
       reason: state.reason,
-      deleteAfter: Number(application.chatDeleteAfter) || null
+      deleteAfter: Number(application.chatDeleteAfter) || null,
+      deletedBefore, pinned: copy.pinned === true, muted: copy.muted === true
     }
   };
 });
@@ -3469,6 +3478,7 @@ async function deleteAccountData(db, uid, profile, now) {
     refs.push(...await children(noticesRef, "items"), noticesRef);
     refs.push(...await children(userRef, "learningHistory"));
     refs.push(...await children(userRef, "groupActivity"));
+    refs.push(...await children(userRef, "jobChats"), ...await children(userRef, "dmState"));
     refs.push(...(await db.collection("trainingRequests").where("requesterId", "==", uid).get()).docs.map(doc => doc.ref));
     refs.push(...await children(db.collection("pendingIntents").doc(uid), "intents"), db.collection("pendingIntents").doc(uid));
     if (profile.referralCode) refs.push(db.collection("referralCodes").doc(profile.referralCode));
@@ -3755,6 +3765,7 @@ exports.applyReferralCode = onCall(async (request) => {
 
 Object.assign(exports, require('./lib/interviews')({ onCall, notify, chatState }));
 Object.assign(exports, require('./lib/group-tools')({ onCall, cleanId, assertCanUseGroup, jobCursor }));
+Object.assign(exports, require('./lib/dms')({ onCall, cleanId, loadThread, publicApplication }));
 
 // Pays a pending referral once: 10 coins to the new user, and 10 to the referrer while they
 // have fewer than 20 paid referrals. Returns the new user's bonus (0 if nothing was due).

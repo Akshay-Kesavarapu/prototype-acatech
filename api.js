@@ -1190,22 +1190,47 @@
       }
     },
 
+    async getMyJobChats(cursor) {
+      try { return { ok: true, ...await callServer('getMyJobChats', cursor ? { cursor } : {}) }; }
+      catch (error) { return { ok: false, error: error?.message || 'Could not load DMs.' }; }
+    },
+    async getJobChat(jobId, applicantId) {
+      try { const data = await callServer('getJobChat', { jobId, applicantId }); return { ok: true, job: data.job, application: toUiApplication(data.application) }; }
+      catch (error) { return { ok: false, error: error?.message || 'Could not open this chat.' }; }
+    },
+    async setJobChatPreference(jobId, applicantId, changes) {
+      try { return { ok: true, ...await callServer('setJobChatPreference', { jobId, applicantId, ...changes }) }; }
+      catch (error) { return { ok: false, error: error?.message || 'Could not save chat settings.' }; }
+    },
+    async deleteJobChat(jobId, applicantId) {
+      try { return { ok: true, ...await callServer('deleteJobChat', { jobId, applicantId, confirm: true }) }; }
+      catch (error) { return { ok: false, error: error?.message || 'Could not delete your chat.' }; }
+    },
+
     // Live messages: calls onMessages(list) on every change, onError(error) if the live
     // connection fails (for example when an ad blocker blocks Firestore).
     // Returns a function that stops listening.
     async watchJobMessages(jobId, applicantId, onMessages, onError) {
-      const { db, collection, query, orderBy, limit, onSnapshot } = await getFirebaseDataModules();
+      const { db, doc, collection, query, where, orderBy, limit, onSnapshot } = await getFirebaseDataModules();
       const messagesRef = collection(db, 'jobs', jobId, 'threads', applicantId, 'messages');
-      return onSnapshot(
-        query(messagesRef, orderBy('sentAt', 'desc'), limit(500)),
+      let stopMessages = null;
+      const chatKey = `${jobId.length}_${jobId}_${applicantId}`;
+      const stopPreferences = onSnapshot(doc(db, 'users', currentUserId, 'jobChats', chatKey), preferences => {
+        if (stopMessages) stopMessages();
+        const deletedBefore = Number(preferences.data()?.deletedBefore) || 0;
+        const clauses = [orderBy('sentAt', 'desc'), limit(500)];
+        if (deletedBefore) clauses.push(where('sentAt', '>', deletedBefore));
+        stopMessages = onSnapshot(query(messagesRef, ...clauses),
         snapshot => onMessages(snapshot.docs.map(doc => {
           const d = doc.data();
           return { id: doc.id, senderId: d.senderId, text: d.text, sentAt: Number(d.sentAt) || 0, jobId, jobTitle: d.jobTitle || '',
             ...(d.kind === 'interview_invitation' ? { kind: d.kind } : {}),
             ...(d.kind === 'interview_confirmation' ? { kind: d.kind, interview: d.interview } : {}) };
-        })),
+        }), { deletedBefore }),
         error => onError && onError(error)
-      );
+        );
+      }, error => onError && onError(error));
+      return () => { stopPreferences(); if (stopMessages) stopMessages(); };
     },
 
     // ── Notifications (the bell) ──

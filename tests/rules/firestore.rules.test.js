@@ -126,6 +126,22 @@ test('users: owner only', async () => {
   await assertFails(getDoc(doc(as('app1'), 'users/app1/groupActivity/g1')));
 });
 
+test('private DM deletion blocks old reads and broad queries; only new messages and the other participant remain readable', async () => {
+  await env.withSecurityRulesDisabled(async ctx => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'jobs/open1/threads/app1/messages/m1'), { text: 'old', sentAt: 10 });
+    await setDoc(doc(db, 'jobs/open1/threads/app1/messages/m2'), { text: 'new', sentAt: 30 });
+    await setDoc(doc(db, 'users/app1/jobChats/5_open1_app1'), { deletedBefore: 20 });
+  });
+  await assertFails(getDoc(doc(as('app1'), 'jobs/open1/threads/app1/messages/m1')));
+  await assertSucceeds(getDoc(doc(as('app1'), 'jobs/open1/threads/app1/messages/m2')));
+  await assertSucceeds(getDoc(doc(as('poster'), 'jobs/open1/threads/app1/messages/m1')));
+  await assertFails(getDocs(collection(as('app1'), 'jobs/open1/threads/app1/messages')));
+  await assertSucceeds(getDocs(query(collection(as('app1'), 'jobs/open1/threads/app1/messages'), where('sentAt', '>', 20))));
+  await assertFails(setDoc(doc(as('app1'), 'users/app1/jobChats/5_open1_app1'), { deletedBefore: 0 }));
+  await assertFails(getDoc(doc(as('poster'), 'users/app1/jobChats/5_open1_app1')));
+});
+
 test('notifications: writes go through functions, including marking read', async () => {
   await assertFails(updateDoc(doc(as('poster'), 'notifications/poster/items/n1'), { read: true }));
   await assertFails(updateDoc(doc(as('poster'), 'notifications/poster/items/n1'), { title: 'hacked' }));

@@ -1,6 +1,7 @@
 const { HttpsError } = require('firebase-functions/v2/https');
 const { getFirestore } = require('firebase-admin/firestore');
 const { requireVerified, loadActiveProfile } = require('./guards');
+const { prepareInbox, writeInbox } = require('./dms');
 
 const HALF_HOUR = 30 * 60000;
 const id = (value, max = 257) => {
@@ -48,11 +49,12 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
     const job = db.collection('jobs').doc(jobId);
     return { job, plan: job.collection('interviewSlots').doc('current'), config: job.collection('interviewPrivate').doc('config') };
   };
-  const message = (transaction, jobRef, applicantId, fields, now) => {
+  const message = (transaction, jobRef, applicantId, fields, now, prepared, job, application) => {
     const thread = jobRef.collection('threads').doc(applicantId);
     const ref = thread.collection('messages').doc();
     transaction.create(ref, { id: ref.id, jobId: jobRef.id, sentAt: now, ...fields });
-    transaction.set(thread, { jobId: jobRef.id, applicantId, lastMessageAt: now, lastSenderId: fields.senderId }, { merge: true });
+    transaction.set(thread, { jobId: jobRef.id, applicantId, posterId: job.posterId, lastMessageAt: now, lastMessageText: fields.text, lastSenderId: fields.senderId }, { merge: true });
+    writeInbox(transaction, prepared, jobRef.id, applicantId, job, application, fields.text, now);
   };
 
   const createJobInterview = onCall(async request => {
@@ -90,10 +92,11 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
         const applicantProfile = await transaction.get(db.collection('users').doc(doc.id));
         if (!job.exists || job.data().removed || job.data().posterId !== uid) throw new HttpsError('failed-precondition', 'The job is no longer available.');
         if (!application.exists || application.data().status !== 'accepted' || application.data().interviewInvited === true) return false;
-        const now = Date.now();
+        const prepared = await prepareInbox(transaction, db, jobId, doc.id, uid);
+        const now = prepared.sentAt;
         transaction.update(doc.ref, { interviewInvited: true });
-        message(transaction, r.job, doc.id, { senderId: uid, jobTitle: job.data().title || 'Job posting', kind: 'interview_invitation', text: 'Choose a 30-minute interview slot.' }, now);
-        notify(transaction, db, doc.id, { type: 'chat_message', title: 'Interview invitation', message: `Choose an interview time for ${job.data().title || 'your accepted application'}.`, jobId, applicantId: doc.id, fromUid: uid }, applicantProfile.data() || {});
+        message(transaction, r.job, doc.id, { senderId: uid, jobTitle: job.data().title || 'Job posting', kind: 'interview_invitation', text: 'Choose a 30-minute interview slot.' }, now, prepared, job.data(), application.data());
+        if (!prepared.copies.find(copy => copy.uid === doc.id)?.snapshot.data()?.muted) notify(transaction, db, doc.id, { type: 'chat_message', title: 'Interview invitation', message: `Choose an interview time for ${job.data().title || 'your accepted application'}.`, jobId, applicantId: doc.id, fromUid: uid }, applicantProfile.data() || {});
         return true;
       })));
       invited += results.filter(Boolean).length;
@@ -143,7 +146,8 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
       const slot = plan.data()?.slots?.[slotId];
       if (!slot || slot.booked || slot.startAt <= Date.now()) throw new HttpsError('failed-precondition', 'This slot is no longer available. Choose another time.', { reason: 'SLOT_UNAVAILABLE' });
       if (!config.exists) throw new HttpsError('failed-precondition', 'The interview link is unavailable.');
-      const bookedAt = Date.now();
+      const prepared = await prepareInbox(transaction, db, jobId, uid, job.data().posterId);
+      const bookedAt = prepared.sentAt;
       const reserved = { slotId, date: slot.date, startTime: slot.startTime, endTime: slot.endTime, startAt: slot.startAt, endAt: slot.endAt, bookedAt, rescheduled: booking.exists };
       // Shared dictionary + one booking document per applicant; both commit atomically.
       const slots = { ...plan.data().slots };
@@ -151,8 +155,8 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
       slots[slotId] = { ...slot, booked: true };
       transaction.update(r.plan, { slots, updatedAt: bookedAt });
       transaction.set(bookingRef, reserved);
-      message(transaction, r.job, uid, { senderId: job.data().posterId, jobTitle: job.data().title || 'Job posting', kind: 'interview_confirmation', text: booking.exists ? 'Interview rescheduled' : 'Interview booked', interview: { ...reserved, link: config.data().link } }, bookedAt);
-      notify(transaction, db, job.data().posterId, { type: 'chat_message', title: booking.exists ? 'Interview rescheduled' : 'Interview booked', message: `${application.data().applicantName || 'An applicant'} booked ${slot.date}, ${slot.startTime} IST.`, jobId, applicantId: uid });
+      message(transaction, r.job, uid, { senderId: job.data().posterId, jobTitle: job.data().title || 'Job posting', kind: 'interview_confirmation', text: booking.exists ? 'Interview rescheduled' : 'Interview booked', interview: { ...reserved, link: config.data().link } }, bookedAt, prepared, job.data(), application.data());
+      if (!prepared.copies.find(copy => copy.uid === job.data().posterId)?.snapshot.data()?.muted) notify(transaction, db, job.data().posterId, { type: 'chat_message', title: booking.exists ? 'Interview rescheduled' : 'Interview booked', message: `${application.data().applicantName || 'An applicant'} booked ${slot.date}, ${slot.startTime} IST.`, jobId, applicantId: uid });
       return { success: true, booking: { ...reserved, link: config.data().link } };
     });
   });

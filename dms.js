@@ -1,0 +1,83 @@
+let dmInboxStop = null;
+function stopDmInbox() { if (dmInboxStop) dmInboxStop(); dmInboxStop = null; }
+function syncDmChatMenu() {
+  const state = chatLive.chat;
+  if (!state) return;
+  const pin = document.getElementById('chat-menu-pin'), mute = document.getElementById('chat-menu-mute');
+  if (pin) pin.textContent = state.pinned ? 'Unpin chat' : 'Pin chat';
+  if (mute) mute.textContent = state.muted ? 'Unmute notifications' : 'Mute notifications';
+}
+function deleteMyChat(jobId, applicantId, done) {
+  showModal({ title: 'Permanently delete your chat?', body: 'This permanently removes your current message history from your account. The other person keeps their copy. New messages will bring the chat back with only new messages.',
+    actions: [{ id: 'delete', label: 'Delete my chat', cls: 'btn-danger', fn: async () => {
+      const session = STATE, result = await API.deleteJobChat(jobId, applicantId);
+      if (STATE !== session) return;
+      if (!result.ok) { toast(result.error, 'error'); return false; }
+      delete chatDrafts[`${jobId}_${applicantId}`];
+      if (chatLive.jobId === jobId && chatLive.applicantId === applicantId) stopChatLive();
+      done(); toast('Your chat history was deleted.', 'success');
+    } }, { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }]
+  });
+}
+function renderDmsInbox(mount) {
+  stopDmInbox();
+  const session = STATE;
+  let chats = [], cursor = null, busy = false, indexing = true;
+  const current = () => STATE === session && mount.isConnected && currentView === 'jobs' && jobsSegment === 'dms';
+  mount.innerHTML = '<section class="dm-inbox"><h2>Direct Messages</h2><p class="text-xs text-muted">Your job-related conversations, newest messages first.</p><div class="dm-status" role="status">Loading chats…</div><div class="dm-list"></div><button class="btn btn-sm btn-ghost" data-dm-more hidden>Load older chats</button></section>';
+  const status = mount.querySelector('.dm-status'), list = mount.querySelector('.dm-list'), more = mount.querySelector('[data-dm-more]');
+  const refresh = async (append = false, background = false) => {
+    if (!current() || busy) return;
+    busy = true; more.disabled = true;
+    const previousCount = chats.length;
+    const result = await API.getMyJobChats(append ? cursor : null);
+    if (!current()) return;
+    if (background && (mount.querySelector('details[open]') || document.querySelector('.modal-overlay'))) { busy = false; more.disabled = false; return; }
+    while (!append && result.ok && result.nextCursor && !result.indexing && result.chats.length < previousCount) {
+      const older = await API.getMyJobChats(result.nextCursor);
+      if (!current()) return;
+      if (!older.ok) break;
+      result.chats.push(...older.chats); result.nextCursor = older.nextCursor;
+    }
+    busy = false; more.disabled = false;
+    if (!result.ok) { status.textContent = result.error; return; }
+    chats = append ? [...chats, ...result.chats.filter(row => !chats.some(old => old.id === row.id))] : result.chats;
+    cursor = result.nextCursor; indexing = result.indexing;
+    status.textContent = indexing ? 'Finding your existing conversations…' : chats.length ? '' : 'No job chats yet. Open Chat from an application, or wait for an interview invitation.';
+    more.hidden = !cursor || indexing;
+    list.innerHTML = chats.map(row => `<article class="dm-row"><button class="dm-open" data-dm-open="${escHtml(row.id)}"><strong>${escHtml(row.otherName)}</strong><span>${jobLabelHtml({ title: row.jobTitle, id: row.jobId })}</span><small>${escHtml(row.preview || '')}</small><small>${row.pinned ? '📌 Pinned · ' : ''}${row.muted ? 'Muted · ' : ''}${row.blocked ? 'Blocked · ' : ''}${escHtml(timeAgo(row.lastMessageAt))}</small></button><details class="group-tools-menu"><summary class="group-tool-btn" aria-label="Chat options for ${escHtml(row.jobTitle)}">⋮</summary><div class="group-tools-items">${[['pin', row.pinned ? 'Unpin chat' : 'Pin chat'], ['mute', row.muted ? 'Unmute notifications' : 'Mute notifications'], ['block', row.blocked ? 'Unblock person' : 'Block person'], ['delete', 'Delete my chat']].map(([action,label]) => `<button type="button" data-dm-action="${action}" data-dm-id="${escHtml(row.id)}" ${action === 'delete' ? 'class="danger"' : ''}>${label}</button>`).join('')}</div></details></article>`).join('');
+    list.querySelectorAll('[data-dm-open]').forEach(button => button.addEventListener('click', async () => {
+      const row = chats.find(item => item.id === button.dataset.dmOpen);
+      button.disabled = true;
+      const response = await API.getJobChat(row.jobId, row.applicantId);
+      if (!current()) return;
+      button.disabled = false;
+      if (!response.ok) { toast(response.error, 'error'); return; }
+      rememberJobs([response.job]);
+      STATE.applications = [...(STATE.applications || []).filter(item => item.id !== response.application.id), response.application];
+      chatContext = { jobId: row.jobId, applicationId: response.application.id, returnToDMs: true }; currentView = 'chat'; render();
+    }));
+    list.querySelectorAll('[data-dm-action]').forEach(button => button.addEventListener('click', async () => {
+      const row = chats.find(item => item.id === button.dataset.dmId), action = button.dataset.dmAction;
+      button.closest('details').open = false;
+      if (action === 'delete') return deleteMyChat(row.jobId, row.applicantId, () => refresh());
+      const save = async () => {
+        const response = action === 'block' ? await API.setBlocked(row.otherId, !row.blocked) : await API.setJobChatPreference(row.jobId, row.applicantId, action === 'pin' ? { pinned: !row.pinned } : { muted: !row.muted });
+        if (!current()) return;
+        if (!response.ok) { toast(response.error, 'error'); return false; }
+        if (action === 'block') myPeopleList.uid = null;
+        await refresh();
+      };
+      if (action === 'block' && !row.blocked) showModal({ title: `Block ${escHtml(row.otherName)}?`, body: 'All job chats with this person become read-only until you unblock them.', actions: [{ id: 'block', label: 'Block', cls: 'btn-danger', fn: save }, { id: 'cancel', label: 'Cancel' }] });
+      else await save();
+    }));
+    if (indexing) setTimeout(() => refresh(), 50);
+  };
+  more.addEventListener('click', () => refresh(true));
+  refresh();
+  const timer = setInterval(() => {
+    if (!current()) clearInterval(timer);
+    else if (!mount.querySelector('details[open]') && !document.querySelector('.modal-overlay')) refresh(false, true);
+  }, 5000);
+  dmInboxStop = () => clearInterval(timer);
+}

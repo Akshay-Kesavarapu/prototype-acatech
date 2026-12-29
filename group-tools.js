@@ -117,7 +117,12 @@ function showGroupSearch(gid) {
     status.textContent = `${jobs.length} result${jobs.length === 1 ? '' : 's'}${cursor ? ' so far. Search older posts for more.' : '. All posts searched.'}`;
     results.querySelectorAll('[data-group-result]').forEach(button => button.addEventListener('click', () => {
       const job = jobs.find(item => item.id === button.dataset.groupResult);
-      rememberJobs([job]); root.remove(); selectedJobId = job.id; jobsSegment = 'browse'; currentView = 'jobs'; render();
+      rememberJobs([job]); root.remove();
+      showModal({ title: 'Group job post', body: '<div id="group-job-detail"></div>', actions: [{ id: 'close', label: 'Close' }] });
+      const detail = document.getElementById('group-job-detail');
+      renderJobDetail(detail, job.id);
+      const back = detail.querySelector('#job-detail-back');
+      if (back) back.hidden = true;
     }));
   };
   root.querySelector('form').addEventListener('submit', event => { event.preventDefault(); search(false); });

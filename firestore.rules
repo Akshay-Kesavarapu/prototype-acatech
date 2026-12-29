@@ -31,6 +31,10 @@ service cloud.firestore {
       allow read: if owner(uid);
       allow write: if false;
     }
+    match /users/{uid}/jobChats/{chatId} {
+      allow read: if owner(uid);
+      allow write: if false;
+    }
 
     // What other people may see: handle, display name, avatar. Nothing personal.
     match /profiles/{uid} {
@@ -79,7 +83,10 @@ service cloud.firestore {
         allow read: if verified()
           && (request.auth.uid == applicantId
               || get(/databases/$(database)/documents/jobs/$(jobId)/applications/$(applicantId))
-                   .data.posterId == request.auth.uid);
+                   .data.posterId == request.auth.uid)
+          && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)/jobChats/$(string(jobId.size()) + '_' + jobId + '_' + applicantId))
+            || get(/databases/$(database)/documents/users/$(request.auth.uid)/jobChats/$(string(jobId.size()) + '_' + jobId + '_' + applicantId)).data.get('deletedBefore', 0) == 0
+            || resource.data.sentAt > get(/databases/$(database)/documents/users/$(request.auth.uid)/jobChats/$(string(jobId.size()) + '_' + jobId + '_' + applicantId)).data.get('deletedBefore', 0));
         allow write: if false;
       }
     }

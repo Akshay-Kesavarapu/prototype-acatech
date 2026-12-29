@@ -10,6 +10,7 @@ training courses, referrals, and staff moderation.
 - `api.js`: browser adapters for callable functions and live Firestore listeners.
 - `interviews.js`: interview setup, live slot cards, booking, and rescheduling.
 - `group-tools.js`: group menu, search, pinning, mute, and exit controls.
+- `dms.js`: server-loaded job chat inbox and chat controls.
 - `functions/`: staff account administration.
 - `functions-accounts/`: profile synchronization.
 - `functions-groups/`: jobs, groups, applications, chat, training, notifications, and cleanup.
@@ -86,3 +87,27 @@ Existing jobs use their existing document IDs without changing their identity. J
 search accepts IDs as well as text. Normal and interview chat messages retain job ID
 and title context on the server. Deploy `functions:groups` (including `getGroupInfo`,
 `createJob`, `sendJobMessage` and interview functions) before publishing the updated UI.
+
+## Job DMs
+
+The user Jobs screen contains DMs, Applied and Posted. Browse is no longer exposed;
+users discover/apply through groups, including group search results. Staff job moderation
+continues to use its existing job list. DMs include only existing job conversations.
+The server returns pinned chats first, then latest-message order, with cursor pagination.
+Existing threads are indexed in batches of 100 applications, without a 500-item cutoff.
+The UI checks for new inbox activity every five seconds, pausing while a menu/dialog is open.
+
+Pin and mute preferences belong to one participant and one job conversation. Blocking
+still blocks the person across job conversations. "Delete my chat" permanently removes
+access to that participant's existing history via a server deletion cutoff; the other
+participant and existing moderation records retain their copies. New messages bring the
+chat back, and only messages after the cutoff are readable. Firestore rules enforce the
+cutoff for direct reads/queries as well as callable reads. Deletion does not withdraw an
+application or cancel an interview booking.
+
+Deploy Firestore rules and indexes, then `functions:groups`, before publishing the UI:
+`firebase deploy --only firestore:rules,firestore:indexes` then
+`firebase deploy --only functions:groups`. Wait for the `jobChats` index to finish building.
+New callables: `getMyJobChats`, `getJobChat`, `setJobChatPreference`, `deleteJobChat`.
+Updated chat/interview functions write both inboxes atomically. Publish `dms.js` along
+with `index.html`, `app.js`, `api.js`, `group-tools.js` and `styles.css`.
