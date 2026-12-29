@@ -51,7 +51,7 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
   const message = (transaction, jobRef, applicantId, fields, now) => {
     const thread = jobRef.collection('threads').doc(applicantId);
     const ref = thread.collection('messages').doc();
-    transaction.create(ref, { id: ref.id, sentAt: now, ...fields });
+    transaction.create(ref, { id: ref.id, jobId: jobRef.id, sentAt: now, ...fields });
     transaction.set(thread, { jobId: jobRef.id, applicantId, lastMessageAt: now, lastSenderId: fields.senderId }, { merge: true });
   };
 
@@ -92,7 +92,7 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
         if (!application.exists || application.data().status !== 'accepted' || application.data().interviewInvited === true) return false;
         const now = Date.now();
         transaction.update(doc.ref, { interviewInvited: true });
-        message(transaction, r.job, doc.id, { senderId: uid, kind: 'interview_invitation', text: 'Choose a 30-minute interview slot.' }, now);
+        message(transaction, r.job, doc.id, { senderId: uid, jobTitle: job.data().title || 'Job posting', kind: 'interview_invitation', text: 'Choose a 30-minute interview slot.' }, now);
         notify(transaction, db, doc.id, { type: 'chat_message', title: 'Interview invitation', message: `Choose an interview time for ${job.data().title || 'your accepted application'}.`, jobId, applicantId: doc.id, fromUid: uid }, applicantProfile.data() || {});
         return true;
       })));
@@ -151,7 +151,7 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
       slots[slotId] = { ...slot, booked: true };
       transaction.update(r.plan, { slots, updatedAt: bookedAt });
       transaction.set(bookingRef, reserved);
-      message(transaction, r.job, uid, { senderId: job.data().posterId, kind: 'interview_confirmation', text: booking.exists ? 'Interview rescheduled' : 'Interview booked', interview: { ...reserved, link: config.data().link } }, bookedAt);
+      message(transaction, r.job, uid, { senderId: job.data().posterId, jobTitle: job.data().title || 'Job posting', kind: 'interview_confirmation', text: booking.exists ? 'Interview rescheduled' : 'Interview booked', interview: { ...reserved, link: config.data().link } }, bookedAt);
       notify(transaction, db, job.data().posterId, { type: 'chat_message', title: booking.exists ? 'Interview rescheduled' : 'Interview booked', message: `${application.data().applicantName || 'An applicant'} booked ${slot.date}, ${slot.startTime} IST.`, jobId, applicantId: uid });
       return { success: true, booking: { ...reserved, link: config.data().link } };
     });

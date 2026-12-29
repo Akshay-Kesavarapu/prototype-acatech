@@ -563,6 +563,11 @@
       catch (error) { return { ok: false, error: error?.message || 'Could not save group preferences.' }; }
     },
 
+    async getGroupInfo(groupId) {
+      try { return { ok: true, ...await callServer('getGroupInfo', { groupId }) }; }
+      catch (error) { return { ok: false, error: error?.message || 'Could not load group info.' }; }
+    },
+
     async searchGroupJobs(groupId, query, cursor) {
       try {
         const result = await callServer('searchGroupJobs', { groupId, query, ...(cursor ? { cursor } : {}) });
@@ -1195,7 +1200,7 @@
         query(messagesRef, orderBy('sentAt', 'desc'), limit(500)),
         snapshot => onMessages(snapshot.docs.map(doc => {
           const d = doc.data();
-          return { id: doc.id, senderId: d.senderId, text: d.text, sentAt: Number(d.sentAt) || 0,
+          return { id: doc.id, senderId: d.senderId, text: d.text, sentAt: Number(d.sentAt) || 0, jobId, jobTitle: d.jobTitle || '',
             ...(d.kind === 'interview_invitation' ? { kind: d.kind } : {}),
             ...(d.kind === 'interview_confirmation' ? { kind: d.kind, interview: d.interview } : {}) };
         })),

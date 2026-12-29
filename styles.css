@@ -5125,6 +5125,11 @@ svg:not(.brand-logo):not(.hero-banner svg):not(.auth-brand-logo) {
 .group-tools-items .danger { color: var(--bad); border-top: 1px solid var(--border); margin-top: 4px; }
 .group-preference-icons { display: flex; justify-content: flex-end; gap: 6px; color: var(--muted); font-size: 13px; }
 .group-search-input { display: flex; align-items: center; gap: 8px; }
+.job-id { display: inline; font-size: 11px; font-weight: 500; color: var(--muted); overflow-wrap: anywhere; white-space: normal; }
+.list-row-title:has(.job-id), .detail-title:has(.job-id), .repost-pick-title:has(.job-id) { white-space: normal; overflow: visible; text-overflow: clip; }
+.job-chat-heading { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.group-mute-options { display: grid; gap: 14px; padding: 8px 0; }
+.group-mute-options label { display: flex; align-items: center; gap: 8px; }
 .group-search-input .input { flex: 1; min-width: 0; }
 .group-search-results { display: grid; gap: 8px; margin: 12px 0; }
 .group-search-result { display: grid; gap: 4px; padding: 10px; text-align: left; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; min-width: 0; }

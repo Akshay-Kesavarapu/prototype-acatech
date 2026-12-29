@@ -3,13 +3,24 @@ const { onDocumentWritten } = require('firebase-functions/v2/firestore');
 const { getFirestore, FieldPath, FieldValue } = require('firebase-admin/firestore');
 const { requireVerified, loadActiveProfile } = require('./guards');
 const list = (profile, key) => Array.isArray(profile?.[key]) ? profile[key] : [];
+const muted = (profile, id) => list(profile, 'mutedGroups').includes(id) && (!profile.groupMuteUntil?.[id] || profile.groupMuteUntil[id] > Date.now());
 
 module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
+  getGroupInfo: onCall(async request => {
+    const uid = requireVerified(request), profile = await loadActiveProfile(uid);
+    const groupId = cleanId(request.data?.groupId, 'group');
+    assertCanUseGroup(request, profile, groupId);
+    const snapshot = await getFirestore().collection('groups').doc(groupId).get();
+    if (!snapshot.exists) throw new HttpsError('not-found', 'This group could not be found.');
+    return { success: true, group: { ...snapshot.data(), id: snapshot.id, joined: true,
+      pinned: list(profile, 'pinnedGroups').includes(groupId), muted: muted(profile, groupId), muteUntil: profile.groupMuteUntil?.[groupId] || 0 } };
+  }),
   setGroupPreferences: onCall(async request => {
     const uid = requireVerified(request), data = request.data || {};
     const groupId = cleanId(data.groupId, 'group');
     const keys = ['pinned', 'muted'].filter(key => data[key] !== undefined);
     if (!keys.length || keys.some(key => typeof data[key] !== 'boolean')) throw new HttpsError('invalid-argument', 'Choose a valid group preference.');
+    if (data.muteFor !== undefined && !['8h', '1w', 'always'].includes(data.muteFor)) throw new HttpsError('invalid-argument', 'Choose a valid mute duration.');
     const db = getFirestore();
     return db.runTransaction(async tx => {
       const profile = await loadActiveProfile(uid, tx);
@@ -17,6 +28,12 @@ module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
       const group = await tx.get(db.collection('groups').doc(groupId));
       if (!group.exists) throw new HttpsError('not-found', 'This group could not be found.');
       const changes = {};
+      if (data.muted !== undefined) {
+        const until = { ...(profile.groupMuteUntil || {}) };
+        if (data.muted) until[groupId] = data.muteFor === '8h' ? Date.now() + 8 * 3600000 : data.muteFor === '1w' ? Date.now() + 7 * 86400000 : 0;
+        else delete until[groupId];
+        changes.groupMuteUntil = until;
+      }
       for (const key of keys) {
         const field = `${key}Groups`, values = list(profile, field).filter(id => id !== groupId);
         if (data[key]) values.push(groupId);
@@ -24,7 +41,8 @@ module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
         changes[field] = values;
       }
       tx.update(db.collection('users').doc(uid), changes);
-      return { success: true, pinned: (changes.pinnedGroups || list(profile, 'pinnedGroups')).includes(groupId), muted: (changes.mutedGroups || list(profile, 'mutedGroups')).includes(groupId) };
+      const updated = { ...profile, ...changes };
+      return { success: true, pinned: list(updated, 'pinnedGroups').includes(groupId), muted: muted(updated, groupId), muteUntil: updated.groupMuteUntil?.[groupId] || 0 };
     });
   }),
 
@@ -44,7 +62,7 @@ module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
     const snapshot = await query.limit(101).get();
     const scanned = snapshot.docs.slice(0, 100), terms = text.trim().toLocaleLowerCase().split(/\s+/);
     const jobs = scanned.map(doc => ({ ...doc.data(), id: doc.id })).filter(job => {
-      const value = [job.title, job.template, job.location, job.pay, job.posterName, ...(job.skills || [])].join(' ').toLocaleLowerCase();
+      const value = [job.id, job.title, job.template, job.location, job.pay, job.posterName, ...(job.skills || [])].join(' ').toLocaleLowerCase();
       return terms.every(term => value.includes(term));
     });
     const last = scanned.at(-1);
@@ -77,10 +95,10 @@ module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
         if (!user.exists || (profile.status && profile.status !== 'active') || !list(profile, 'joinedGroups').includes(post.groupId) ||
             !livePost.exists || livePost.data().removed || previous.data()?.key >= key) return;
         tx.set(checkpoint, { key });
-        if (member.id === post.posterId || list(profile, 'mutedGroups').includes(post.groupId)) return;
+        if (member.id === post.posterId || muted(profile, post.groupId)) return;
         const now = Date.now();
         tx.set(notice, { id: notice.id, userId: member.id, type: 'group_post', groupId: post.groupId, jobId: event.params.jobId,
-          title: group.data().name || 'Group activity', message: post.title || 'New job post', read: false, createdAt: now });
+          title: group.data().name || 'Group activity', message: `${post.title || 'New job post'} · Job ID: ${event.params.jobId}`, read: false, createdAt: now });
         tx.set(db.collection('notifications').doc(member.id), {
           unread: FieldValue.increment(existing.exists && existing.data().read !== true ? 0 : 1), latestAt: now
         }, { merge: true });

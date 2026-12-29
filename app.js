@@ -258,7 +258,7 @@ async function openRepostPicker(gid) {
     return `
       <div class="repost-pick-row">
         <div style="min-width:0;flex:1;">
-          <div class="repost-pick-title">${escHtml(j.title)}</div>
+          <div class="repost-pick-title">${jobLabelHtml(j)}</div>
           <div class="text-xs text-muted">Last posted ${timeAgo(j.createdAt)}${j.closed ? ' · closed (reposting reopens it)' : ''}</div>
         </div>
         ${wait > 0
@@ -801,6 +801,12 @@ function matchesSearch(query, texts) {
   if (!words.length) return true;
   const hay = texts.filter(Boolean).join(' \n ').toLowerCase();
   return words.every(w => hay.includes(w));
+}
+
+function jobLabelHtml(job, fallbackId = '') {
+  const title = job?.title || job?.jobTitle || 'Job posting';
+  const id = job?.jobId || fallbackId || (job?.jobTitle ? '' : job?.id) || '';
+  return `${escHtml(title)}${id ? ` <span class="job-id">Job ID: ${escHtml(id)}</span>` : ''}`;
 }
 
 function escHtml(str) {
@@ -1954,9 +1960,14 @@ function groupAvatarHtml(group, size) {
 }
 
 // Tapping the group name shows its info, like WhatsApp: icon, description, members, created.
-function showGroupInfo(gid) {
+async function showGroupInfo(gid) {
+  const session = STATE;
+  const response = await API.getGroupInfo(gid);
+  if (STATE !== session) return;
+  if (!response.ok) { toast(response.error, 'error'); return; }
   const group = (STATE.groups || []).find(g => g.id === gid);
   if (!group) return;
+  Object.assign(group, response.group);
   const members = Number(group.memberCount) || 0;
   const created = group.createdAt
     ? new Date(group.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -2253,7 +2264,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
           <span class="bubble-handle">${escHtml(posterHandle)}</span>
           <span class="bubble-time">${timeAgo(at)}</span>
         </div>
-        <div class="bubble-title">${escHtml(j.title)}</div>
+        <div class="bubble-title">${jobLabelHtml(j)}</div>
         ${contentHtml}
         ${jobAttachmentHtml(j)}
         ${onBehalfContactHtml(j)}
@@ -2862,7 +2873,7 @@ function applyToJob(jid, options = {}) {
         ).join('');
 
     showModal({
-      title: 'Apply to ' + escHtml(job.title),
+      title: 'Apply to ' + jobLabelHtml(job),
 
       body: `
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
@@ -3154,7 +3165,7 @@ function renderJobsView(main) {
     return `
     <div class="list-row ${isSelected ? 'selected' : ''}" data-jid="${j.id}">
       <div class="list-row-content">
-        <div class="list-row-title">${escHtml(j.title)}</div>
+        <div class="list-row-title">${jobLabelHtml(j)}</div>
         <div class="list-row-meta">${escHtml(j.location || 'Remote')} · ${timeAgo(j.createdAt)}</div>
       </div>
       <div class="list-row-right">
@@ -3269,7 +3280,7 @@ function renderJobDetail(pane, jid) {
       <button class="chat-inline-back-btn" id="job-detail-back" aria-label="Back to jobs list" title="Back to jobs list">
         ${ICONS.back}
       </button>
-      <div class="detail-title" style="margin:0;">${escHtml(job.title)}</div>
+      <div class="detail-title" style="margin:0;">${jobLabelHtml(job)}</div>
     </div>
     <div class="detail-meta">
       ${escHtml(group?.name || 'Group')} · Posted ${timeAgo(job.createdAt)}${job.onBehalf ? ' · Posted on behalf of someone' : ` · ${spotsText(job)}`}
@@ -3377,7 +3388,7 @@ function renderMyPostingsView(main) {
     <div class="list-row ${isSelected ? 'selected' : ''}" data-pid="${j.id}">
       <span class="status-dot ${isTech ? 'dot-primary' : 'dot-jade'}"></span>
       <div class="list-row-content">
-        <div class="list-row-title">${escHtml(j.title)}</div>
+        <div class="list-row-title">${jobLabelHtml(j)}</div>
         <div class="list-row-meta">${spotsText(j)}</div>
       </div>
       <div class="list-row-right">
@@ -3487,7 +3498,7 @@ function renderPostingDetail(pane, pid) {
       <button class="chat-inline-back-btn" id="posting-detail-back" aria-label="Back to postings list" title="Back to postings list">
         ${ICONS.back}
       </button>
-      <div class="detail-title" style="margin:0;">${escHtml(job.title)}</div>
+      <div class="detail-title" style="margin:0;">${jobLabelHtml(job)}</div>
     </div>
     <div class="detail-meta">${spotsText(job)}</div>
     <div class="countdown ${isLowActivity ? 'warn' : ''}" style="margin-top:4px">
@@ -3641,7 +3652,7 @@ function renderMyApplicationsView(main) {
     return `
     <div class="list-row ${isSelected ? 'selected' : ''} ${(isRejected || isWithdrawn) ? 'dimmed' : ''}" data-aid="${a.id}">
       <div class="list-row-content">
-        <div class="list-row-title">${escHtml(job?.title || a.jobTitle || 'Job posting')}</div>
+        <div class="list-row-title">${jobLabelHtml(job || a, a.jobId)}</div>
         <div class="list-row-meta">Applied ${timeAgo(a.appliedAt)}</div>
       </div>
       <div class="list-row-right">
@@ -3697,7 +3708,7 @@ function renderApplicationDetail(pane, aid) {
       <button class="chat-inline-back-btn" id="app-detail-back" aria-label="Back to applications" title="Back to applications">
         ${ICONS.back}
       </button>
-      <div class="detail-title" style="margin:0;">${escHtml(job?.title || app.jobTitle || 'Job posting')}</div>
+      <div class="detail-title" style="margin:0;">${jobLabelHtml(job || app, app.jobId)}</div>
     </div>
     <div class="detail-meta">Applied ${timeAgo(app.appliedAt)}</div>
   </div>
@@ -3984,9 +3995,9 @@ function renderChatView(main) {
       <div class="avatar avatar-primary" style="width:34px;height:34px">
         ${escHtml(otherHandle.slice(0, 2).toUpperCase())}
       </div>
-      <div>
+      <div class="job-chat-heading">
         <div style="font-weight:700">${escHtml(otherHandle)}</div>
-        <div class="text-xs text-muted">Re: ${escHtml(job.title)}</div>
+        <div class="text-xs text-muted">Re: ${jobLabelHtml(job)}</div>
       </div>
       <div class="chat-menu-wrap">
         <button class="btn-icon" id="chat-menu-btn" aria-label="More options" title="More options" aria-haspopup="true">${ICONS.more}</button>
@@ -4299,7 +4310,7 @@ async function deleteDriveFile(fid, main) {
 
   const askToWithdraw = (inUse) => {
     const list = inUse.map(a =>
-      `<li><b>${escHtml(a.jobTitle || 'A job')}</b> (${a.status === 'accepted' ? 'accepted' : 'under review'})</li>`).join('');
+      `<li><b>${jobLabelHtml(a, a.jobId)}</b> (${a.status === 'accepted' ? 'accepted' : 'under review'})</li>`).join('');
     showModal({
       title: 'This resume is in use',
       body: `
@@ -4525,7 +4536,7 @@ function renderStaffGroupsView(mount) {
               <button class="staff-remove-badge staff-post-rm-btn" data-jid="${j.id}">Remove</button>
             </div>
           </div>
-          <div class="bubble-title">${escHtml(j.title)}</div>
+          <div class="bubble-title">${jobLabelHtml(j)}</div>
           ${contentHtml}
           <!-- Read-only footer: NO apply link! -->
           <div class="bubble-footer">
@@ -4827,7 +4838,7 @@ function renderStaffJobsView(mount) {
             : filtered.length === 0 ? '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px">No jobs found</td></tr>' : ''}
           ${filtered.map(j => `
           <tr class="staff-job-tr ${j.id === staffSelectedJobId ? 'selected' : ''}" data-jid="${j.id}" style="cursor:pointer">
-            <td style="font-weight:600;color:var(--text)">${escHtml(j.title)}</td>
+            <td style="font-weight:600;color:var(--text)">${jobLabelHtml(j)}</td>
             <td><span class="chip">${escHtml((STATE.groups || []).find(group => group.id === j.groupId)?.name || '—')}</span></td>
             <td style="color:var(--muted)">${escHtml(j.location || 'Remote')}</td>
             <td style="color:var(--muted);font-size:12px">${timeAgo(j.createdAt)}</td>
@@ -4973,7 +4984,7 @@ async function renderStaffReportsView(mount) {
               <div class="report-card-top">
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                   <span class="report-badge ${r.status === 'open' ? 'open' : 'resolved'}">${r.status === 'open' ? 'Open' : escHtml(OUTCOME_LABEL[r.outcome] || 'Closed')}</span>
-                  <span style="font-weight:700; color:var(--text); font-size:14px;">${r.targetType === 'chat' ? 'Chat' : 'Job post'}: ${escHtml(r.jobTitle || 'Untitled job')}</span>
+                  <span style="font-weight:700; color:var(--text); font-size:14px;">${r.targetType === 'chat' ? 'Chat' : 'Job post'}: ${jobLabelHtml(r, r.jobId)}</span>
                 </div>
                 <div style="font-size:11px; color:var(--muted);">${new Date(r.createdAt).toLocaleString('en-IN')}</div>
               </div>
@@ -5011,7 +5022,7 @@ async function renderStaffReportsView(mount) {
       const group = (STATE.groups || []).find(g => g.id === j.groupId);
       const text = j.template || j.description;
       showModal({
-        title: `Reported job: ${escHtml(j.title)}`,
+        title: `Reported job: ${jobLabelHtml(j)}`,
         body: `
           <div class="text-xs text-muted" style="margin-bottom:8px">${escHtml(group?.name || 'No group')} · Posted ${j.createdAt ? timeAgo(j.createdAt) : ''} by ${escHtml(j.posterName || 'unknown')}${j.removed ? ' · <strong>removed</strong>' : j.closed ? ' · closed' : ''}</div>
           ${text ? `<div class="bubble-template-text" style="margin-bottom:10px">${readMoreHtml(text)}</div>` : ''}
@@ -5038,7 +5049,7 @@ async function renderStaffReportsView(mount) {
         <div class="reported-msg-text">${readMoreHtml(m.text)}</div>
       </div>`).join('') : '<div class="text-sm text-muted">This chat has no messages.</div>';
     showModal({
-      title: `Reported chat: ${escHtml(chat.jobTitle || 'job')}`,
+      title: `Reported chat: ${jobLabelHtml(chat, chat.jobId)}`,
       body: `<div class="text-xs text-muted" style="margin-bottom:8px;">Read-only. Your viewing is recorded in the audit log.</div><div class="reported-chat">${rows}</div>`,
       actions: [{ id: 'close', label: 'Close', cls: 'btn-ghost' }]
     });
@@ -5050,7 +5061,7 @@ async function renderStaffReportsView(mount) {
       title: 'Close report',
       body: `
         <div style="display:flex;flex-direction:column;gap:12px;">
-          <div class="text-sm">${isChat ? 'Chat' : 'Job post'}: <strong>${escHtml(report.jobTitle || '')}</strong> · ${escHtml(report.category)}</div>
+          <div class="text-sm">${isChat ? 'Chat' : 'Job post'}: <strong>${jobLabelHtml(report, report.jobId)}</strong> · ${escHtml(report.category)}</div>
           <div>
             <label class="auth-label">${isChat ? 'What happens to the chat?' : 'What happens to the job?'}</label>
             ${isChat ? `

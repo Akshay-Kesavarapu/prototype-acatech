@@ -24,20 +24,36 @@ function wireGroupTools(pane, gid) {
     if (action === 'info') return showGroupInfo(gid);
     if (action === 'search') return showGroupSearch(gid);
     if (action === 'exit') return showExitGroup(gid);
+    if (action === 'muted' && !group.muted) return showGroupMuteOptions(gid);
     if (pane.dataset.groupPreferenceBusy === '1') return;
     pane.dataset.groupPreferenceBusy = '1';
-    const session = STATE;
-    const result = await API.setGroupPreferences(gid, { [action]: !group[action] });
+    await changeGroupPreference(gid, { [action]: !group[action] });
     delete pane.dataset.groupPreferenceBusy;
-    if (STATE !== session) return;
-    if (!result.ok) { toast(result.error, 'error'); return; }
-    const liveGroup = (STATE.groups || []).find(item => item.id === gid);
-    if (liveGroup) { liveGroup.pinned = result.pinned; liveGroup.muted = result.muted; }
-    saveListCache();
-    const main = document.getElementById('main-content');
-    if (main && currentView === 'groups') renderGroupsView(main);
-    toast(action === 'pinned' ? result.pinned ? 'Group pinned' : 'Group unpinned' : result.muted ? 'Group notifications muted. Private chats stay on.' : 'Group notifications unmuted', 'success');
   }));
+}
+
+async function changeGroupPreference(gid, changes) {
+  const session = STATE;
+  const result = await API.setGroupPreferences(gid, changes);
+  if (STATE !== session) return false;
+  if (!result.ok) { toast(result.error, 'error'); return false; }
+  const group = (STATE.groups || []).find(item => item.id === gid);
+  if (group) Object.assign(group, { pinned: result.pinned, muted: result.muted, muteUntil: result.muteUntil });
+  saveListCache();
+  const main = document.getElementById('main-content');
+  if (main && currentView === 'groups') renderGroupsView(main);
+  toast(changes.pinned !== undefined ? result.pinned ? 'Group pinned' : 'Group unpinned' : result.muted ? 'Group notifications muted. Private chats stay on.' : 'Group notifications unmuted', 'success');
+  return true;
+}
+
+function showGroupMuteOptions(gid) {
+  showModal({ title: 'Mute notifications',
+    body: `<p>Mute group activity. Private chats stay on.</p><div class="group-mute-options">${[['8h', '8 hours'], ['1w', '1 week'], ['always', 'Always']].map(([value,label]) => `<label><input type="radio" name="group-mute-duration" value="${value}" ${value === '8h' ? 'checked' : ''}> ${label}</label>`).join('')}</div>`,
+    actions: [{ id: 'mute', label: 'Mute', cls: 'btn-primary', fn: () => {
+      const root = [...document.querySelectorAll('.modal-overlay')].at(-1);
+      return changeGroupPreference(gid, { muted: true, muteFor: root.querySelector('[name="group-mute-duration"]:checked').value });
+    } }, { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }]
+  });
 }
 
 document.addEventListener('click', event => {
@@ -57,8 +73,10 @@ function showExitGroup(gid) {
       const result = await API.leaveGroup(gid);
       if (STATE !== session) return;
       if (!result.ok) { toast(result.error, 'error'); return false; }
-      group.joined = false; group.pinned = false; group.muted = false;
-      group.memberCount = Math.max(0, (Number(group.memberCount) || 1) - 1);
+      const fresh = await API.getGroups();
+      if (STATE !== session) return;
+      if (Array.isArray(fresh)) STATE.groups = fresh;
+      else { toast('Group exited. Refresh to load the updated group list.', 'info'); listCache.groupsAt = 0; }
       delete listCache.groupFeeds[gid];
       saveListCache();
       const main = document.getElementById('main-content');
@@ -94,7 +112,7 @@ function showGroupSearch(gid) {
     cursor = response.nextCursor;
     const ids = new Set(jobs.map(job => job.id));
     jobs.push(...response.jobs.filter(job => !ids.has(job.id)));
-    results.innerHTML = jobs.map(job => `<button type="button" class="group-search-result" data-group-result="${escHtml(job.id)}"><strong>${escHtml(job.title)}</strong><span>${escHtml((job.template || [job.location, ...(job.skills || [])].join(' ')).slice(0, 200))}</span><small>${escHtml(timeAgo(job.createdAt))} · Open job</small></button>`).join('');
+    results.innerHTML = jobs.map(job => `<button type="button" class="group-search-result" data-group-result="${escHtml(job.id)}"><strong>${jobLabelHtml(job)}</strong><span>${escHtml((job.template || [job.location, ...(job.skills || [])].join(' ')).slice(0, 200))}</span><small>${escHtml(timeAgo(job.createdAt))} · Open job</small></button>`).join('');
     more.hidden = !cursor;
     status.textContent = `${jobs.length} result${jobs.length === 1 ? '' : 's'}${cursor ? ' so far. Search older posts for more.' : '. All posts searched.'}`;
     results.querySelectorAll('[data-group-result]').forEach(button => button.addEventListener('click', () => {

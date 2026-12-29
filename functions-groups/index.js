@@ -527,9 +527,11 @@ exports.leaveGroup = onCall(async (request) => {
     if (!joined.includes(groupId)) return { success: true, joined: false };
     const groupSnapshot = await transaction.get(groupRef);
     const now = Date.now();
+    const groupMuteUntil = { ...(profile.groupMuteUntil || {}) };
+    delete groupMuteUntil[groupId];
     transaction.update(userRef, { joinedGroups: joined.filter(id => id !== groupId),
       pinnedGroups: listOf(profile, 'pinnedGroups').filter(id => id !== groupId),
-      mutedGroups: listOf(profile, 'mutedGroups').filter(id => id !== groupId), updatedAt: now });
+      mutedGroups: listOf(profile, 'mutedGroups').filter(id => id !== groupId), groupMuteUntil, updatedAt: now });
     if (groupSnapshot.exists) {
       const memberCount = Math.max(0, (Number(groupSnapshot.data().memberCount) || 0) - 1);
       transaction.update(groupRef, { memberCount, updatedAt: now });
@@ -848,6 +850,7 @@ exports.createJob = onCall(async (request) => {
 
     const newJob = {
       id: jobRef.id,
+      jobId: jobRef.id,
       posterId: uid,
       // Owner decision (20 Dec 2026): posts show the poster's real name. Kept up to date by
       // syncMyAccount when the person changes their name.
@@ -1117,7 +1120,8 @@ exports.getGroups = onCall(async (request) => {
       description: group.description || "",
       iconUrl: group.iconUrl || "",
       pinned: listOf(profile, 'pinnedGroups').includes(group.id),
-      muted: listOf(profile, 'mutedGroups').includes(group.id),
+      muted: listOf(profile, 'mutedGroups').includes(group.id) && (!profile.groupMuteUntil?.[group.id] || profile.groupMuteUntil[group.id] > Date.now()),
+      muteUntil: profile.groupMuteUntil?.[group.id] || 0,
       // Staff see every group; users see the posts of groups they joined.
       joined: staff || joined.has(group.id)
     })),
@@ -1891,7 +1895,7 @@ exports.sendJobMessage = onCall(async (request) => {
       ? null : await prepareChatNotification(transaction, db, recipientId, jobId, applicantId);
 
     const messageRef = threadRef.collection("messages").doc();
-    const newMessage = { id: messageRef.id, senderId: uid, text, sentAt: now };
+    const newMessage = { id: messageRef.id, senderId: uid, text, sentAt: now, jobId, jobTitle: job.title || application.jobTitle || 'Job posting' };
 
     transaction.create(messageRef, { ...newMessage, createdAt: FieldValue.serverTimestamp() });
     transaction.set(threadRef, {
@@ -1966,7 +1970,7 @@ exports.getJobMessages = onCall(async (request) => {
     }
     messages = docs.map(doc => {
       const data = doc.data();
-      return { id: doc.id, senderId: data.senderId, text: data.text, sentAt: Number(data.sentAt) || 0,
+      return { id: doc.id, senderId: data.senderId, text: data.text, sentAt: Number(data.sentAt) || 0, jobId, jobTitle: job.title || application.jobTitle || 'Job posting',
         ...(data.kind === 'interview_invitation' ? { kind: data.kind } : {}),
         ...(data.kind === 'interview_confirmation' ? { kind: data.kind, interview: data.interview } : {}) };
     });

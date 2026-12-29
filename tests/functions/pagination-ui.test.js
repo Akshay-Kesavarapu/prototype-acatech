@@ -18,6 +18,7 @@ test('Jobs keeps a ten-job paging control outside the scrolling list', () => {
     ICONS: {}, document: { getElementById: () => null }
   });
   vm.runInContext(code, context);
+  vm.runInContext(source.slice(source.indexOf('function jobLabelHtml('), source.indexOf('function escHtml(')), context);
   context.renderJobsView(main);
   assert.equal((main.innerHTML.match(/class="list-row /g) || []).length, 10);
   assert.match(main.innerHTML, /aria-label="Next jobs page"/);

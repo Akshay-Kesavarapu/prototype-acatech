@@ -72,7 +72,7 @@ test('group post alerts honour mute, membership and status; retry and old events
   assert.equal(notices.notifications[0].groupId, 'g');
   await fns.notifyGroupPost(await postEvent('two', { createdAt: 2000, title: 'Java trainer' }));
   await fns.notifyGroupPost(event);
-  assert.equal(world.get('notifications/member/items/group_g').message, 'Java trainer');
+  assert.equal(world.get('notifications/member/items/group_g').message, 'Java trainer · Job ID: two');
   assert.equal(world.get('notifications/member').unread, 1);
   await fns.markNotificationsRead(call({ all: true }));
   await fns.notifyGroupPost(await postEvent('three', { createdAt: 3000, title: 'Python trainer' }));
@@ -88,7 +88,7 @@ test('group alert fanout pages past 100 members and ignores content-only edits',
   await fns.notifyGroupPost(await postEvent('one', { createdAt: 1000, title: 'AWS trainer' }));
   assert.equal(world.get('notifications/joined100').unread, 1);
   await fns.notifyGroupPost(await postEvent('one', { createdAt: 1000, title: 'Edited' }, { createdAt: 1000 }));
-  assert.equal(world.get('notifications/joined100/items/group_g').message, 'AWS trainer');
+  assert.equal(world.get('notifications/joined100/items/group_g').message, 'AWS trainer · Job ID: one');
 });
 
 test('group menu follows screenshot order and search has a separate header control', () => {
@@ -100,4 +100,40 @@ test('group menu follows screenshot order and search has a separate header contr
   assert.match(html, /data-group-search aria-label="Search this group"/);
   assert.doesNotMatch(context.groupMenuHtml({}, true), /data-group-action="exit"/);
   assert.match(context.groupMenuHtml({ pinned: true, muted: true }, false), /Unmute notifications/);
+});
+
+test('timed group mute expires on the server and group info is read from the server', async () => {
+  const start = Date.now();
+  const result = await fns.setGroupPreferences(call({ groupId: 'g', muted: true, muteFor: '8h' }));
+  assert.ok(result.muteUntil >= start + 8 * 3600000);
+  assert.equal((await fns.getGroupInfo(call({ groupId: 'g' }))).group.muted, true);
+  world.seed('users/member', { ...world.get('users/member'), groupMuteUntil: { g: start - 1 } });
+  assert.equal((await fns.getGroupInfo(call({ groupId: 'g' }))).group.muted, false);
+  await fns.notifyGroupPost(await postEvent('expired', { createdAt: 10000, title: 'New job' }));
+  assert.equal(world.get('notifications/member').unread, 1);
+  await expectCode(fns.getGroupInfo(asUser('outsider', { data: { groupId: 'g' } })), 'permission-denied');
+  await expectCode(fns.setGroupPreferences(call({ groupId: 'g', muted: true, muteFor: 'forever-ish' })), 'invalid-argument');
+});
+
+test('same-title jobs get distinct server IDs and client IDs cannot replace them', async () => {
+  addUser('staff', { role: 'admin' });
+  const create = requestId => fns.createJob(asUser('staff', { role: 'admin', data: { requestId, title: 'AWS DevOps', groupId: 'g', spotsTotal: 0, jobId: 'client-chosen' } }));
+  const first = await create('first_request'), second = await create('second_request');
+  assert.notEqual(first.job.id, second.job.id);
+  assert.equal(first.job.jobId, first.job.id);
+  assert.equal(world.get(`jobs/${first.job.id}`).jobId, first.job.id);
+  assert.equal((await create('first_request')).job.id, first.job.id);
+  const found = await fns.searchGroupJobs(asUser('staff', { role: 'admin', data: { groupId: 'g', query: first.job.id } }));
+  assert.deepEqual(found.jobs.map(job => job.id), [first.job.id]);
+});
+
+test('job labels distinguish equal titles, support existing jobs, and failed preference saves do not change the UI', async () => {
+  const source = fs.readFileSync('app.js', 'utf8');
+  const context = vm.createContext({ escHtml: String, document: { addEventListener() {} }, STATE: { groups: [{ id: 'g', pinned: false }] }, API: { setGroupPreferences: async () => ({ ok: false, error: 'Denied' }) }, toast() {} });
+  vm.runInContext(source.slice(source.indexOf('function jobLabelHtml('), source.indexOf('function escHtml(')), context);
+  assert.match(context.jobLabelHtml({ title: 'AWS', id: 'existing-id' }), /AWS.*Job ID: existing-id/);
+  assert.notEqual(context.jobLabelHtml({ title: 'AWS', id: 'first' }), context.jobLabelHtml({ title: 'AWS', id: 'second' }));
+  vm.runInContext(fs.readFileSync('group-tools.js', 'utf8'), context);
+  assert.equal(await context.changeGroupPreference('g', { pinned: true }), false);
+  assert.equal(context.STATE.groups[0].pinned, false);
 });

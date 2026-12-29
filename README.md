@@ -62,6 +62,8 @@ The group header has a separate search button and a menu ordered as Group info,
 Search, Mute notifications, Pin group, Exit group. Pinning sorts a user's groups to
 the top. Pin/mute preferences are stored privately on the account and cleared on exit.
 Staff can pin and mute, but do not exit groups because they see all groups without joining.
+Mute supports 8 hours, 1 week and Always; the server checks expiry when delivering an
+alert or returning group preferences. Group info is fetched through `getGroupInfo`.
 
 Search checks titles, post text, skills, locations, pay and poster names. It scans 100
 posts per request, including older posts. Use Search older posts until the result says
@@ -74,6 +76,13 @@ and uses private checkpoints to handle duplicate or out-of-order deliveries.
 
 Deploy `functions:groups` before publishing `index.html`, `app.js`, `api.js`,
 `group-tools.js` and `styles.css`. New functions: `setGroupPreferences`,
-`searchGroupJobs`, `notifyGroupPost`; updated: `getGroups`, `leaveGroup`,
+`searchGroupJobs`, `notifyGroupPost`, `getGroupInfo`; updated: `getGroups`, `leaveGroup`,
 `getMyNotifications`, `dailyCleanup`, `adminDeleteAccount`. Existing Firestore rules
 and indexes cover this feature; no Storage changes are needed.
+
+New jobs store `jobId` equal to their server document ID. Titles are displayed with the
+full ID in group posts, job lists/details, applications, search and private chat headers.
+Existing jobs use their existing document IDs without changing their identity. Job
+search accepts IDs as well as text. Normal and interview chat messages retain job ID
+and title context on the server. Deploy `functions:groups` (including `getGroupInfo`,
+`createJob`, `sendJobMessage` and interview functions) before publishing the updated UI.
