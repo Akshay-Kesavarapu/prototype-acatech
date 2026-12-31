@@ -83,7 +83,7 @@ test("repost: only the newest 50 posting times are kept", async () => {
 test("repost: a closed job reopens and waiting applicants' chats open again", async () => {
   const jobId = await setup();
   await at(T0 + 2 * HOUR, () => fns.closeJob(asUser("poster", { data: { jobId } })));
-  assert.ok(world.get(`jobs/${jobId}/applications/a1`).chatDeleteAfter);
+  assert.equal(world.get(`jobs/${jobId}/applications/a1`).chatDeleteAfter, null);
 
   const res = await repost(jobId, T0 + 2 * DAY);
   assert.equal(res.reopened, true);

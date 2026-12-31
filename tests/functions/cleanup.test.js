@@ -73,9 +73,9 @@ test("read-only chats are deleted after 5 days, except reported ones and chats t
   seedApplication("j1", "a1", { status: "rejected", chatReadOnlyAt: Date.now() - 6 * DAY, chatDeleteAfter: Date.now() - DAY });
   seedApplication("j1", "a2", { status: "rejected", chatDeleteAfter: Date.now() - DAY, openReports: 1 });
   seedApplication("j1", "a3", { status: "applied", chatDeleteAfter: Date.now() - DAY }); // job reopened
-  seedApplication("j1", "l1", { status: "rejected", chatDeleteAfter: Date.now() + DAY }); // not yet
+  seedApplication("j1", "l1", { status: "rejected", chatReadOnlyAt: Date.now() - DAY, chatDeleteAfter: Date.now() + DAY }); // not yet
 
-  const summary = await run();
+  const summary = await fns.cleanupExpiredContent({});
   assert.equal(summary.chatsDeleted, 1);
   assert.equal(world.get("jobs/j1/threads/a1/messages/m1"), undefined);
   assert.equal(world.get("jobs/j1/threads/a1"), undefined);

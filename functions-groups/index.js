@@ -8,6 +8,7 @@ const { getFirestore, FieldValue, FieldPath } = require("firebase-admin/firestor
 const { getStorage } = require("firebase-admin/storage");
 const { getAuth } = require("firebase-admin/auth");
 const { prepareInbox, writeInbox, inboxRef } = require('./lib/dms');
+const { CHAT_RETENTION_DAYS, createChatCleanup } = require('./lib/chat-cleanup');
 
 const {
   STAFF_ROLES,
@@ -33,9 +34,9 @@ const REPOST_GAP_MS = 2 * 60 * 60 * 1000;
 // Each posting time of a job is one message in its group. The newest 50 are kept.
 const MAX_POSTED_TIMES = 50;
 const DAY_MS = 24 * 60 * 60 * 1000;
-// Owner decision: a chat that has become read-only is deleted permanently 5 days later
+// Owner decision: rejected/withdrawn applications and their chats expire after 5 days
 // (unless it is reported; the scheduled clean-up must skip chats with an open report).
-const READ_ONLY_CHAT_DAYS = 5;
+const READ_ONLY_CHAT_DAYS = CHAT_RETENTION_DAYS;
 // Owner decision: a job with no activity (posting, repost, new application, decision) for
 // 60 days is removed by the daily clean-up; the poster is warned 3 days before.
 const JOB_QUIET_DAYS = 60;
@@ -241,11 +242,23 @@ async function readProfile(reader, db, uid) {
   return snapshot.exists ? snapshot.data() : {};
 }
 
-// Fields that start the 5-day countdown for a chat that has just become read-only.
-// Returns {} if the countdown already started.
-function readOnlyChatFields(application, now) {
-  if (application.chatReadOnlyAt) return {};
-  return { chatReadOnlyAt: now, chatDeleteAfter: now + READ_ONLY_CHAT_DAYS * DAY_MS };
+// Only rejection/withdrawal starts an expiry clock. Merely closing a chat does not.
+function readOnlyChatFields(application, now, terminalTransition = false) {
+  const terminal = ['rejected', 'withdrawn'].includes(application.status);
+  if (terminalTransition || terminal) {
+    const decided = application.status === 'withdrawn' ? application.withdrawnAt : application.decidedAt;
+    const started = terminalTransition ? now : Number(decided) || Number(application.chatReadOnlyAt) || now;
+    return { chatReadOnlyAt: started, chatDeleteAfter: started + READ_ONLY_CHAT_DAYS * DAY_MS };
+  }
+  return { chatReadOnlyAt: Number(application.chatReadOnlyAt) || now, chatDeleteAfter: null };
+}
+
+function expiredApplication(data) {
+  if (data.expiredApplication === true) return true;
+  if (!data.chatDeletedAt || !['rejected', 'withdrawn'].includes(data.status)) return false;
+  const decided = data.status === 'withdrawn' ? data.withdrawnAt : data.decidedAt;
+  const started = Number(decided) || Number(data.chatReadOnlyAt) || 0;
+  return !started || started + READ_ONLY_CHAT_DAYS * DAY_MS <= Date.now();
 }
 
 // The parts of an application the app shows. Never includes phone or email.
@@ -1398,8 +1411,8 @@ exports.getMyJobApplications = onCall(async (request) => {
 
   return {
     success: true,
-    sent: sent.docs.map(doc => publicApplication(doc.id, doc.data())),
-    received: received.docs.map(doc => ({ ...publicApplication(doc.id, doc.data()), seenByPoster: doc.data().seenByPoster === true }))
+    sent: sent.docs.filter(doc => !expiredApplication(doc.data())).map(doc => publicApplication(doc.id, doc.data())),
+    received: received.docs.filter(doc => !expiredApplication(doc.data())).map(doc => ({ ...publicApplication(doc.id, doc.data()), seenByPoster: doc.data().seenByPoster === true }))
   };
 });
 
@@ -1466,7 +1479,7 @@ exports.decideApplication = onCall(async (request) => {
       status: decision,
       decidedAt: now,
       lastActivity: now,
-      ...(decision === "rejected" ? readOnlyChatFields(application, now) : {})
+      ...(decision === "rejected" ? readOnlyChatFields(application, now, true) : {})
     };
 
     transaction.update(applicationRef, changes);
@@ -1531,13 +1544,13 @@ exports.withdrawApplication = onCall(async (request) => {
 });
 
 // Withdraws one application inside a transaction (after all reads): frees an accepted spot,
-// starts the 5-day chat countdown and tells the poster. Shared by withdrawApplication and
+// starts the 5-day rejected/withdrawn cleanup countdown and tells the poster. Shared by withdrawApplication and
 // deleteDriveFile.
 function applyWithdrawal(transaction, db, { jobRef, job, applicationRef, application, now, note, posterProfile = null }) {
   const wasAccepted = application.status === "accepted";
   const spotsFilled = Math.max(0, (Number(job.spotsFilled) || 0) - (wasAccepted ? 1 : 0));
 
-  const changes = { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now) };
+  const changes = { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now, true) };
   transaction.update(applicationRef, changes);
   if (wasAccepted) {
     transaction.update(jobRef, { spotsFilled, updatedAt: now });
@@ -1635,7 +1648,7 @@ exports.repostJob = onCall(async (request) => {
     if (groupRef && groupSnapshot.exists) assertCanUseGroup(request, profile, job.groupId);
 
     // Reopening a closed job: chats of applicants still waiting were made read-only by the
-    // close; they open again and their 5-day deletion countdown is cancelled.
+    // close; they open again and any legacy deletion countdown is cancelled.
     const reopening = Boolean(job.closed);
     const waiting = reopening
       ? (await transaction.get(jobRef.collection("applications"))).docs
@@ -1671,6 +1684,7 @@ exports.repostJob = onCall(async (request) => {
 // UI removals notify the poster and active applicants; scheduled removals are silent.
 // A durable task makes the physical purge retryable after a partial failure.
 const jobLifecycle = require('./lib/job-lifecycle')({ notify, bucketName: STORAGE_BUCKET });
+const chatCleanup = createChatCleanup();
 const removeJobNow = (db, options) => jobLifecycle.remove(db, options);
 
 // Permanently removes the job and its related data, retaining independent reports.
@@ -2183,6 +2197,7 @@ exports.submitReport = onCall(async (request) => {
     let reportedUserId;
     if (targetType === "chat") {
       const thread = await loadThread(transaction, db, uid, jobId, applicantId);
+      if (thread.application.chatDeletedAt) throw new HttpsError('failed-precondition', 'This chat has already been deleted.');
       job = thread.job;
       applicationRef = thread.jobRef.collection("applications").doc(applicantId);
       reportedUserId = uid === applicantId ? job.posterId : applicantId;
@@ -2651,7 +2666,7 @@ function newTraining(ref, course, { trainerId, trainerName, createdBy, requestId
     startTime: course.startTime,
     endTime: course.endTime,
     startAt: indiaMs(course.startDate, course.startTime),
-    // End date = last session date (owner decision); the 2-day deletion counts from here.
+    // End date = last session date; training cleanup uses the final session end time.
     endAt: indiaMs(course.endDate, course.endTime),
     demoUrl: course.demoUrl,
     trainer: { name: trainerName, linkedinUrl: course.linkedinUrl },
@@ -2867,7 +2882,7 @@ exports.setTrainingLink = onCall(async (request) => {
 //  1. Warn posters 3 days before a quiet job is removed (day 57).
 //  2. Remove jobs after 60 days without activity, only if the poster was warned at least
 //     3 days earlier (so jobs that were already old when this started still get a warning).
-//  3. Delete read-only chats 5 days after they became read-only, except reported ones.
+//  Rejected/withdrawn cleanup runs only in cleanupExpiredContent (5 days).
 //  4. Permanently delete removed jobs and their related data, retaining only reports.
 //  5. Delete trainings after their last session without an extra retention period. People who joined keep a short
 //     "Completed" record in My Learning. A training with payments is never deleted here.
@@ -2899,12 +2914,6 @@ async function* pagesOf(query, field) {
     if (snapshot.docs.length < CLEANUP_BATCH) return;
     after = snapshot.docs[snapshot.docs.length - 1];
   }
-}
-
-async function chatMessageRefs(jobRef, applicantId) {
-  const threadRef = jobRef.collection("threads").doc(applicantId);
-  const messages = await threadRef.collection("messages").get();
-  return [...messages.docs.map(doc => doc.ref), threadRef];
 }
 
 async function warnAndRemoveQuietJobs(db, now, summary) {
@@ -2950,34 +2959,6 @@ async function warnAndRemoveQuietJobs(db, now, summary) {
       done++;
     }
   }
-}
-
-async function deleteReadOnlyChats(db, now, summary) {
-  const query = db.collectionGroup("applications").where("chatDeleteAfter", "<", now)
-    .orderBy("chatDeleteAfter", "asc");
-  let done = 0;
-  for await (const doc of pagesOf(query, "chatDeleteAfter")) {
-    if (done >= CLEANUP_BATCH) break;
-    const application = doc.data();
-    // Deleted chats set chatDeleteAfter to null; reported chats are kept while the report is open.
-    if (typeof application.chatDeleteAfter !== "number" || application.chatDeletedAt) continue;
-    if ((Number(application.openReports) || 0) > 0) continue;
-    const jobId = application.jobId;
-    const applicantId = application.applicantId || doc.id;
-    if (!jobId) continue;
-    const jobRef = db.collection("jobs").doc(jobId);
-    const jobSnapshot = await jobRef.get();
-    if (!jobSnapshot.exists) continue;
-    // Account deletion has its own 7-day wait; do not shorten it with chat cleanup.
-    if ((jobSnapshot.data().posterDeletionPending || application.posterDeletionPending) && ['applied', 'accepted'].includes(application.status)) continue;
-    // Never delete a chat that is open again (for example a closed job that was reposted).
-    if (chatState(jobSnapshot.data(), application).open) continue;
-
-    await deleteRefs(db, await chatMessageRefs(jobRef, applicantId));
-    await doc.ref.update({ chatDeletedAt: now, chatDeleteAfter: null });
-    done++;
-  }
-  summary.chatsDeleted += done;
 }
 
 async function deleteRemovedJobs(db, now, summary) {
@@ -3267,7 +3248,7 @@ async function deleteAccountData(db, uid, profile, now) {
     }
 
     // Their applications: open ones are withdrawn (posters are told), their name and resume are
-    // taken off every application; the chats get the normal 5-day countdown.
+    // taken off every application; withdrawn applications and their chats get the 5-day countdown.
     const applications = await db.collectionGroup("applications").where("applicantId", "==", uid).get();
     for (const doc of applications.docs) {
       await db.runTransaction(async (transaction) => {
@@ -3278,7 +3259,7 @@ async function deleteAccountData(db, uid, profile, now) {
         const jobSnapshot = await transaction.get(jobRef);
         const changes = { applicantName: DELETED_NAME, fileId: null, resumeName: "", applicantDeleted: true };
         if (application.status === "applied" || application.status === "accepted") {
-          Object.assign(changes, { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now) });
+          Object.assign(changes, { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now, true) });
           if (jobSnapshot.exists) {
             const job = jobSnapshot.data();
             const jobChanges = { updatedAt: now };
@@ -3427,7 +3408,6 @@ exports.dailyCleanup = onSchedule(
     const steps = [
       ["accounts", deleteDueAccounts],
       ["quietJobs", warnAndRemoveQuietJobs],
-      ["chats", deleteReadOnlyChats],
       ["removedJobs", deleteRemovedJobs],
       ["trainings", deleteEndedTrainings],
       ["attachments", deleteOrphanAttachments]
@@ -3462,8 +3442,8 @@ exports.cleanupExpiredContent = onSchedule(
   { schedule: '*/15 * * * *', timeZone: 'Asia/Kolkata', timeoutSeconds: 540, memory: '512MiB', retryCount: 0 },
   async () => {
     const db = getFirestore(), now = Date.now();
-    const summary = { jobsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, failed: [] };
-    for (const [name, step] of [['posterJobs', reconcilePosterJobs], ['removedJobs', deleteRemovedJobs], ['trainings', deleteEndedTrainings]]) {
+    const summary = { jobsDeleted: 0, chatsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, failed: [] };
+    for (const [name, step] of [['posterJobs', reconcilePosterJobs], ['removedJobs', deleteRemovedJobs], ['legacyChats', chatCleanup.migrateLegacy], ['chats', chatCleanup.cleanup], ['trainings', deleteEndedTrainings]]) {
       try { await step(db, now, summary); }
       catch (error) { console.error(`Content cleanup step ${name} failed:`, error); summary.failed.push(name); }
     }

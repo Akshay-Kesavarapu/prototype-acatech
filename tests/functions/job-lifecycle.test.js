@@ -173,7 +173,7 @@ test('an existing chat countdown does not cut short the poster account deletion 
   Object.assign(world.get('jobs/j1/applications/a1'), { chatDeleteAfter: Date.now() - 1000 });
   world.seed('jobs/j1/threads/a1/messages/m1', { text: 'Keep during account wait' });
   await ask();
-  await fns.dailyCleanup({});
+  await fns.cleanupExpiredContent({});
   assert.ok(world.get('jobs/j1/threads/a1/messages/m1'));
   assert.equal(world.get('jobs/j1/applications/a1').chatDeletedAt, undefined);
 });

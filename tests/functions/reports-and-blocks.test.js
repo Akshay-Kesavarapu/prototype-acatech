@@ -135,7 +135,7 @@ test("resolve a chat report: read-only closes the chat, reporter told the outcom
   const application = world.get(`jobs/${jobId}/applications/a1`);
   assert.equal(application.chatClosedByStaff, true);
   assert.equal(application.openReports, 0);
-  assert.ok(application.chatDeleteAfter);
+  assert.equal(application.chatDeleteAfter, null);
   await expectCode(send("a1", jobId, "again"), "failed-precondition", "closed_by_staff");
 
   const told = world.list("notifications/a1/items").find(n => n.data.type === "report_resolved");

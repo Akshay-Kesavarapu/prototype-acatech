@@ -3838,7 +3838,7 @@ function localChatState(job, app) {
 function readOnlyChatNotice(reason, deleteAfter) {
   if (reason === 'poster_deletion_pending') return 'The poster requested account deletion. This job is closed during the 7-day waiting period.';
   if (reason === 'job_removed') return 'This job and its chat were permanently deleted.';
-  const when = deleteAfter ? ` It will be deleted on ${new Date(deleteAfter).toLocaleDateString()}.` : ' It will be deleted 5 days after it became read-only.';
+  const when = deleteAfter ? ` It will be deleted on ${new Date(deleteAfter).toLocaleDateString()}.` : ' It will be deleted 5 days after rejection or withdrawal.';
   const why = {
     deleted: 'This chat was deleted.',
     job_removed: 'This job was removed. Chat is read-only.',
@@ -3850,7 +3850,7 @@ function readOnlyChatNotice(reason, deleteAfter) {
     closed: 'This chat is closed.'
   }[reason] || 'Chat is read-only.';
   // A block can be undone, so a blocked chat is never deleted for that reason.
-  return (reason === 'deleted' || reason === 'you_blocked' || reason === 'closed') ? why : why + when;
+  return (reason === 'rejected' || reason === 'withdrawn') ? why + when : why;
 }
 
 function mergeChatMessages(list) {
@@ -7557,7 +7557,7 @@ function renderMyLearningView(main) {
     }
   });
 
-  // Trainings the daily clean-up already deleted (2 days after the last session): only the
+  // Trainings already deleted after their final session: only the
   // title and dates are kept, shown under "Completed" (owner decision).
   const history = learningFilter === 'completed'
     ? (STATE.learningHistory || []).filter(h => !displayed.some(t => t.id === h.trainingId))

@@ -34,20 +34,6 @@
           "order": "ASCENDING"
         },
         {
-          "fieldPath": "createdAt",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "jobs",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "removed",
-          "order": "ASCENDING"
-        },
-        {
           "fieldPath": "closed",
           "order": "ASCENDING"
         },
