@@ -137,6 +137,10 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
       const plan = await transaction.get(r.plan);
       const booking = await transaction.get(bookingRef);
       const config = await transaction.get(r.config);
+      const poster = job.exists ? await transaction.get(db.collection('users').doc(job.data().posterId)) : null;
+      if (['deletion_pending', 'deleting'].includes(poster?.data()?.status)) {
+        throw new HttpsError('failed-precondition', 'The poster has requested account deletion. This job is closed.', { reason: 'POSTER_DELETION_PENDING' });
+      }
       if (!job.exists || !application.exists || !application.data().interviewInvited || application.data().status !== 'accepted' || !chatState(job.data(), application.data()).open) {
         throw new HttpsError('permission-denied', 'Only invited, accepted applicants can book this interview.');
       }

@@ -136,15 +136,15 @@ test("close: poster only, blocks new applications, decisions still work", async 
   await decide(jobId, "a1", "accepted");
 });
 
-test("remove by poster: hidden from lists, chats read-only, deleted after 5 days, active applicants told", async () => {
+test("remove by poster: permanently deleted, poster and active applicants told", async () => {
   const jobId = await setup({ applicants: 2 });
   await fns.withdrawApplication(asUser("a2", { data: { jobId } }));
   const before = notes("a2").length;
   await fns.removeJob(asUser("poster", { data: { jobId } }));
 
   const job = world.get(`jobs/${jobId}`);
-  assert.equal(job.removed, true);
-  assert.equal(job.chatDeleteAfter - job.chatReadOnlyAt, 5 * 24 * 60 * 60 * 1000);
+  assert.equal(job, undefined);
+  assert.ok(notes('poster').includes('job_removed'));
   assert.ok(notes("a1").includes("job_removed"));
   assert.equal(notes("a2").length, before);       // already withdrew: not told again
   assert.equal(world.list("auditLog").length, 0); // poster's own removal is not audited
@@ -159,7 +159,7 @@ test("remove by staff: needs a reason, poster told, audit entry written", async 
   addUser("mod", { role: "admin" });
   await expectCode(fns.removeJob(asUser("mod", { role: "admin", data: { jobId } })), "invalid-argument");
   await fns.removeJob(asUser("mod", { role: "admin", data: { jobId, reason: "Spam" } }));
-  assert.equal(world.get(`jobs/${jobId}`).removalReason, "Spam");
+  assert.equal(world.get(`jobs/${jobId}`), undefined);
   assert.ok(notes("poster").includes("job_removed"));
   const audit = world.list("auditLog");
   assert.equal(audit.length, 1);

@@ -106,7 +106,7 @@ test("repost: only the poster, never a removed job, works with 0 coins", async (
   assert.equal(world.get(`jobs/${jobId}`).createdAt, T0 + DAY);
 
   await at(T0 + 2 * DAY, () => fns.removeJob(asUser("poster", { data: { jobId } })));
-  await expectCode(repost(jobId, T0 + 3 * DAY), "failed-precondition");
+  await expectCode(repost(jobId, T0 + 3 * DAY), "not-found");
 });
 
 test("repost: a poster who left the group cannot push the job back into it", async () => {

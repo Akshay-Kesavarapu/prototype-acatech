@@ -93,8 +93,9 @@ test("after 7 days everything is deleted; jobs removed, applications withdrawn, 
   summary = await fns.dailyCleanup({});
   assert.equal(summary.accountsDeleted, 1);
 
-  assert.equal(world.get("jobs/j1").removed, true);
-  assert.ok(notes("p1").some(n => n.type === "job_removed" && n.jobId === "j1"));
+  assert.equal(world.get('jobs/j1'), undefined);
+  assert.ok(!notes('p1').some(n => n.type === 'job_removed' && n.jobId === 'j1'));
+  assert.ok(notes('p1').some(n => n.type === 'poster_account_deletion' && n.jobId === 'j1'));
   const app = world.get("jobs/j2/applications/u1");
   assert.equal(app.status, "withdrawn");
   assert.equal(app.applicantName, "Deleted user");

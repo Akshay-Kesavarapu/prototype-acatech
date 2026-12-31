@@ -3608,7 +3608,7 @@ function renderPostingDetail(pane, pid) {
   document.getElementById('delete-job-btn')?.addEventListener('click', () => {
     showModal({
       title: 'Remove job',
-      body: 'Are you sure you want to remove this posting? Applicants who are waiting or accepted will be told.',
+      body: 'Permanently delete this job, its applications, chats and interview slots? You and applicants waiting or accepted will be notified.',
       actions: [
         {
           id: 'remove',
@@ -3621,8 +3621,9 @@ function renderPostingDetail(pane, pid) {
               return;
             }
             Object.assign(job, res.job);
+            STATE.applications = (STATE.applications || []).filter(a => a.jobId !== job.id);
             saveState();
-            toast('Job removed. Its chats are now read-only and will be deleted in 5 days.', 'primary');
+            toast('Job and related data deleted. Notifications sent.', 'primary');
             selectedPostingId = null;
             render();
           }
@@ -3659,6 +3660,7 @@ function renderMyApplicationsView(main) {
       </div>
       <div class="list-row-right">
         <span class="badge ${isAccepted ? 'badge-green' : (isRejected || isWithdrawn) ? 'badge-bad' : 'badge-warn'}">${a.status}</span>
+        ${a.posterDeletionPending ? '<span class="text-xs text-muted">Poster awaiting account deletion · 7-day waiting period</span>' : ''}
       </div>
     </div>`;
   }).join('');
@@ -3716,6 +3718,7 @@ function renderApplicationDetail(pane, aid) {
   </div>
 
   <div class="detail-body">
+    ${app.posterDeletionPending ? '<div class="chat-readonly-notice" role="status">The poster requested account deletion. This job is closed during the 7-day waiting period.</div>' : ''}
     <div class="section-title">Application status</div>
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:24px">
         <span class="badge ${isAccepted ? 'badge-green' : (isRejected || isWithdrawn) ? 'badge-bad' : 'badge-warn'}" style="font-size:clamp(12px, 2vw, 13px); padding:clamp(4px, 1vw, 6px) clamp(10px, 2vw, 14px);">
@@ -3823,6 +3826,7 @@ function stopChatLive() {
 // The server decides; this only hides the message box when sending would be refused.
 function localChatState(job, app) {
   if (app.chatDeletedAt) return { open: false, reason: 'deleted' };
+  if ((job.posterDeletionPending || app.posterDeletionPending) && ['Under review', 'Accepted'].includes(app.status)) return { open: false, reason: 'poster_deletion_pending' };
   if (job.removed) return { open: false, reason: 'job_removed' };
   if (app.chatClosedByStaff) return { open: false, reason: 'closed_by_staff' };
   if (app.status === REJECTED_LABEL) return { open: false, reason: 'rejected' };
@@ -3832,6 +3836,8 @@ function localChatState(job, app) {
 }
 
 function readOnlyChatNotice(reason, deleteAfter) {
+  if (reason === 'poster_deletion_pending') return 'The poster requested account deletion. This job is closed during the 7-day waiting period.';
+  if (reason === 'job_removed') return 'This job and its chat were permanently deleted.';
   const when = deleteAfter ? ` It will be deleted on ${new Date(deleteAfter).toLocaleDateString()}.` : ' It will be deleted 5 days after it became read-only.';
   const why = {
     deleted: 'This chat was deleted.',
@@ -3955,8 +3961,8 @@ function renderChatView(main) {
 
   const { jobId, applicationId } = chatContext;
   const app = (STATE.applications || []).find(a => a.id === applicationId);
-  // A removed job is no longer in the jobs list, but its read-only chat stays readable
-  // for 5 days, so fall back to what the application remembers about the job.
+  // Closed jobs may be absent from the open-job feed; retain the application label
+  // until the server returns the current job and chat state.
   const job = (STATE.jobs || []).find(j => j.id === jobId) ||
     (app ? { id: jobId, title: app.jobTitle || 'Job posting', posterId: app.posterId, removed: true } : null);
   const user = me();
@@ -4951,7 +4957,7 @@ function staffRemoveJobPrompt(jid, onDone) {
           Object.assign(job, res.job);
 
           saveState();
-          toast('Job removed; notifications sent. Its chats are read-only and will be deleted in 5 days.', 'success');
+          toast('Job and related data deleted. Notifications sent.', 'success');
           if (onDone) onDone();
           else render();
         }

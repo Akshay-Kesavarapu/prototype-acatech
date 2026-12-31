@@ -1,5 +1,9 @@
 # Deploy runbook
 
+Current job/training deletion policy and deployment steps are in
+[JOB-LIFECYCLE.md](JOB-LIFECYCLE.md). That policy supersedes the retention periods
+in the historical fix notes below.
+
 ## Where things run (read this first)
 - **Firebase = the backend only**: sign-in (Authentication), database (Firestore), file storage (Storage) and the server functions. Every `firebase deploy --only …` command in this file updates the backend. Firebase Hosting is **not** used. Never run plain `firebase deploy`.
 - **The website now = a prototype on GitHub Pages**, used to build and check the backend. After a fix, push the website files to GitHub as usual; each fix lists its website version (the `?v=` number in `index.html`, which makes browsers load the new files).

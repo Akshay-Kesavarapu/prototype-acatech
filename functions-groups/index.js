@@ -40,8 +40,7 @@ const READ_ONLY_CHAT_DAYS = 5;
 // 60 days is removed by the daily clean-up; the poster is warned 3 days before.
 const JOB_QUIET_DAYS = 60;
 const JOB_QUIET_WARNING_DAYS = 3;
-// Owner decision: a training is deleted 2 days after its last session.
-const TRAINING_KEEP_DAYS = 2;
+// Ended trainings have no extra retention period; payments and learning history are preserved.
 const MESSAGE_MAX_CHARS = 2000;
 const MESSAGE_MIN_GAP_MS = 1000; // one message per second per person
 const STORAGE_BUCKET =
@@ -212,6 +211,7 @@ function writeChatNotification(transaction, db, recipientId, prepared, fields) {
 function chatState(job, application, block = null) {
   if (application.chatDeletedAt) return { open: false, reason: "deleted" };
   if (job.removed) return { open: false, reason: "job_removed" };
+  if ((job.posterDeletionPending || application.posterDeletionPending) && ["applied", "accepted"].includes(application.status)) return { open: false, reason: "poster_deletion_pending" };
   if (application.chatClosedByStaff) return { open: false, reason: "closed_by_staff" };
   if (block === "you") return { open: false, reason: "you_blocked" };
   if (block === "them") return { open: false, reason: "closed" };
@@ -265,7 +265,9 @@ function publicApplication(id, data) {
     withdrawnAt: Number(data.withdrawnAt) || null,
     lastActivity: Number(data.lastActivity) || 0,
     chatReadOnlyAt: Number(data.chatReadOnlyAt) || null,
-    chatDeleteAfter: Number(data.chatDeleteAfter) || null
+    chatDeleteAfter: Number(data.chatDeleteAfter) || null,
+    posterDeletionPending: data.posterDeletionPending === true,
+    posterDeletionAfter: Number(data.posterDeletionAfter) || null
   };
 }
 
@@ -1298,6 +1300,9 @@ exports.createJobApplication = onCall(async (request) => {
     }
 
     const job = jobSnapshot.data();
+    if (['deletion_pending', 'deleting'].includes(posterProfile.status)) {
+      throw new HttpsError('failed-precondition', 'The poster has requested account deletion. This job is closed.', { reason: 'POSTER_DELETION_PENDING' });
+    }
     const resume = resumeSnapshot.data();
 
     if (resume.deleting === true) {
@@ -1663,108 +1668,12 @@ exports.repostJob = onCall(async (request) => {
   });
 });
 
-// Removes a job (shared by removeJob and resolveReport). byStaff: staff removing someone
-// else's job (reason required, poster told, audited).
-// auto: set when the daily clean-up removes a job.
-//   { quietSince, notifyPoster: true } after 60 days without activity (the job is left alone
-//   if it had activity since then); { } when the poster's account is being deleted.
-async function removeJobNow(db, { jobId, uid, byStaff, actor, reason, preview, auto = null }) {
-  const jobRef = db.collection("jobs").doc(jobId);
-  const now = Date.now();
-  const removal = {
-    removed: true,
-    removedAt: now,
-    removedBy: auto ? "system" : uid,
-    removalReason: reason || (auto ? `No activity for ${JOB_QUIET_DAYS} days` : "Removed by the poster"),
-    updatedAt: now,
-    chatReadOnlyAt: now,
-    chatDeleteAfter: now + READ_ONLY_CHAT_DAYS * DAY_MS
-  };
+// UI removals notify the poster and active applicants; scheduled removals are silent.
+// A durable task makes the physical purge retryable after a partial failure.
+const jobLifecycle = require('./lib/job-lifecycle')({ notify, bucketName: STORAGE_BUCKET });
+const removeJobNow = (db, options) => jobLifecycle.remove(db, options);
 
-  const groupId = preview.data().groupId;
-  const groupRef = groupId ? db.collection("groups").doc(groupId) : null;
-  let removedAttachmentPath = "";
-  let skipped = false;
-
-  await db.runTransaction(async (transaction) => {
-    if (!byStaff && !auto) await loadActiveProfile(uid, transaction);
-    const jobSnapshot = await transaction.get(jobRef);
-    const applications = await transaction.get(jobRef.collection("applications"));
-    const groupSnapshot = groupRef ? await transaction.get(groupRef) : null;
-
-    if (!jobSnapshot.exists) {
-      throw new HttpsError("not-found", "This job no longer exists.");
-    }
-    const job = jobSnapshot.data();
-    if (job.removed) return;
-    if (auto && auto.quietSince && (Number(job.lastActivity) || 0) > auto.quietSince) { skipped = true; return; }
-    if (!byStaff && !auto && job.posterId !== uid) {
-      throw new HttpsError("permission-denied", "Only the poster or staff can remove this job.");
-    }
-
-    transaction.update(jobRef, { ...removal, attachment: null });
-    removedAttachmentPath = job.attachment?.path || "";
-    if (groupSnapshot && groupSnapshot.exists && Number(groupSnapshot.data().postCount) > 0) {
-      transaction.update(groupRef, { postCount: FieldValue.increment(-1), updatedAt: now });
-    }
-
-    const title = job.title || "a job";
-    for (const doc of applications.docs) {
-      const fields = readOnlyChatFields(doc.data(), now);
-      if (Object.keys(fields).length) transaction.update(doc.ref, fields);
-
-      // Owner decision: applicants still connected to the job (waiting or accepted) are told
-      // the job and its chat will be deleted in 5 days. Rejected and withdrawn people are not.
-      const status = doc.data().status;
-      if (status === "applied" || status === "accepted") {
-        notify(transaction, db, doc.id, {
-          type: "job_removed",
-          title: "Job removed",
-          message: `The job ${title} was removed. The job and its chat will be deleted in ${READ_ONLY_CHAT_DAYS} days.`,
-          jobId
-        });
-      }
-    }
-
-    if (auto && auto.notifyPoster) {
-      notify(transaction, db, job.posterId, {
-        type: "job_removed",
-        title: "Your job was removed",
-        message: `Your job ${title} was removed after ${JOB_QUIET_DAYS} days without activity. ` +
-          `It and its chats will be deleted in ${READ_ONLY_CHAT_DAYS} days.`,
-        jobId
-      });
-    }
-
-    if (byStaff) {
-      notify(transaction, db, job.posterId, {
-        type: "job_removed",
-        title: "Your job was removed",
-        message: `Your job ${title} was removed by HireTrainers staff. Reason: ${reason}`,
-        jobId
-      });
-      await writeAudit(transaction, {
-        actor,
-        action: "removeJob",
-        targetType: "job",
-        targetId: jobId,
-        detail: { reason, posterId: job.posterId }
-      });
-    }
-  });
-
-  // Owner decision: a removed job's posts are gone for good, so its attachment is deleted now.
-  if (removedAttachmentPath) {
-    await getStorage().bucket(STORAGE_BUCKET).file(removedAttachmentPath).delete().catch(() => {});
-  }
-
-  if (skipped) return null;
-  return { id: jobId, ...removal, attachment: null };
-}
-
-// Removes a job: the poster removes their own, staff can remove any (owner decision).
-// The job disappears from lists, its chats become read-only and are deleted after 5 days.
-// Applicants who are still waiting or accepted are told.
+// Permanently removes the job and its related data, retaining independent reports.
 exports.removeJob = onCall(async (request) => {
   const uid = requireVerified(request);
   const jobId = cleanId(request.data?.jobId, "job");
@@ -1880,6 +1789,7 @@ exports.sendJobMessage = onCall(async (request) => {
     const prepared = await prepareInbox(transaction, db, jobId, applicantId, job.posterId);
     const now = prepared.sentAt;
 
+    if (otherId === job.posterId && ['deletion_pending', 'deleting'].includes(otherProfile.status)) job.posterDeletionPending = true;
     const state = chatState(job, application, blockBetween(senderProfile, uid, otherProfile, otherId));
     if (!state.open) {
       throw new HttpsError("failed-precondition", "This chat is read-only.", { reason: state.reason });
@@ -1945,6 +1855,7 @@ exports.getJobMessages = onCall(async (request) => {
   );
   const otherId = uid === applicantId ? job.posterId : applicantId;
   const otherProfile = await readProfile({ get: ref => ref.get() }, db, otherId);
+  if (otherId === job.posterId && ['deletion_pending', 'deleting'].includes(otherProfile.status)) job.posterDeletionPending = true;
   const state = chatState(job, application, blockBetween(viewerProfile, uid, otherProfile, otherId));
   const copy = (await inboxRef(db, uid, jobId, applicantId).get()).data() || {};
   const deletedBefore = Number(copy.deletedBefore) || 0;
@@ -2957,9 +2868,8 @@ exports.setTrainingLink = onCall(async (request) => {
 //  2. Remove jobs after 60 days without activity, only if the poster was warned at least
 //     3 days earlier (so jobs that were already old when this started still get a warning).
 //  3. Delete read-only chats 5 days after they became read-only, except reported ones.
-//  4. Delete removed jobs (with applications and chats) 5 days after removal, unless a
-//     report about the job or one of its chats is still open.
-//  5. Delete trainings 2 days after the last session. People who joined keep a short
+//  4. Permanently delete removed jobs and their related data, retaining only reports.
+//  5. Delete trainings after their last session without an extra retention period. People who joined keep a short
 //     "Completed" record in My Learning. A training with payments is never deleted here.
 //  6. Delete job attachments that no live job uses (uploads that were never posted).
 //  Before these: delete accounts whose 7-day wait is over (see "Delete account").
@@ -2997,11 +2907,6 @@ async function chatMessageRefs(jobRef, applicantId) {
   return [...messages.docs.map(doc => doc.ref), threadRef];
 }
 
-async function hasOpenReport(db, jobId) {
-  const reports = await db.collection("reports").where("jobId", "==", jobId).get();
-  return reports.docs.some(doc => doc.data().status === "open");
-}
-
 async function warnAndRemoveQuietJobs(db, now, summary) {
   const warnBefore = now - (JOB_QUIET_DAYS - JOB_QUIET_WARNING_DAYS) * DAY_MS;
   const quietSince = now - JOB_QUIET_DAYS * DAY_MS;
@@ -3013,7 +2918,7 @@ async function warnAndRemoveQuietJobs(db, now, summary) {
   for await (const doc of pagesOf(query, "lastActivity")) {
     if (done >= CLEANUP_BATCH) break;
     const job = doc.data();
-    if (job.removed) continue;
+    if (job.removed || job.posterDeletionPending) continue;
     const lastActivity = Number(job.lastActivity) || 0;
     const warnedAt = Number(job.quietWarnedAt) || 0;
     const warnedForThisQuiet = warnedAt > lastActivity;
@@ -3022,7 +2927,7 @@ async function warnAndRemoveQuietJobs(db, now, summary) {
       await db.runTransaction(async (transaction) => {
         const fresh = await transaction.get(doc.ref);
         const data = fresh.exists ? fresh.data() : null;
-        if (!data || data.removed || (Number(data.lastActivity) || 0) !== lastActivity) return;
+        if (!data || data.removed || data.posterDeletionPending || (Number(data.lastActivity) || 0) !== lastActivity) return;
         transaction.update(doc.ref, { quietWarnedAt: now });
         notify(transaction, db, data.posterId, {
           type: "job_quiet_warning",
@@ -3039,7 +2944,7 @@ async function warnAndRemoveQuietJobs(db, now, summary) {
 
     if (lastActivity < quietSince && warnedAt <= warnedLongEnough) {
       const removed = await removeJobNow(db, {
-        jobId: doc.id, uid: "system", byStaff: false, actor: null, reason: "", preview: doc, auto: { quietSince, notifyPoster: true }
+        jobId: doc.id, uid: "system", byStaff: false, actor: null, reason: "", preview: doc, auto: { quietSince }
       });
       if (removed) summary.jobsRemoved++;
       done++;
@@ -3063,6 +2968,8 @@ async function deleteReadOnlyChats(db, now, summary) {
     const jobRef = db.collection("jobs").doc(jobId);
     const jobSnapshot = await jobRef.get();
     if (!jobSnapshot.exists) continue;
+    // Account deletion has its own 7-day wait; do not shorten it with chat cleanup.
+    if ((jobSnapshot.data().posterDeletionPending || application.posterDeletionPending) && ['applied', 'accepted'].includes(application.status)) continue;
     // Never delete a chat that is open again (for example a closed job that was reposted).
     if (chatState(jobSnapshot.data(), application).open) continue;
 
@@ -3074,42 +2981,23 @@ async function deleteReadOnlyChats(db, now, summary) {
 }
 
 async function deleteRemovedJobs(db, now, summary) {
-  const query = db.collection("jobs").where("removedAt", "<", now - READ_ONLY_CHAT_DAYS * DAY_MS)
-    .orderBy("removedAt", "asc");
-  let done = 0;
-  for await (const doc of pagesOf(query, "removedAt")) {
-    if (done >= CLEANUP_BATCH) break;
-    if (!doc.data().removed) continue;
-    const applications = await doc.ref.collection("applications").get();
-    if (applications.docs.some(a => (Number(a.data().openReports) || 0) > 0)) continue;
-    if (await hasOpenReport(db, doc.id)) continue;
-
-    const refs = [];
-    for (const application of applications.docs) {
-      refs.push(...await chatMessageRefs(doc.ref, application.data().applicantId || application.id));
-      refs.push(application.ref);
-    }
-    const threads = await doc.ref.collection("threads").get();
-    for (const thread of threads.docs) {
-      const messages = await thread.ref.collection("messages").get();
-      refs.push(...messages.docs.map(m => m.ref), thread.ref);
-    }
-    for (const collection of ['interviewSlots', 'interviewPrivate', 'interviewBookings']) {
-      const interviewDocs = await doc.ref.collection(collection).get();
-      refs.push(...interviewDocs.docs.map(item => item.ref));
-    }
-    refs.push(doc.ref);
-    await deleteRefs(db, [...new Map(refs.map(ref => [ref.path, ref])).values()]);
-
-    const path = doc.data().attachment?.path;
-    if (path) await getStorage().bucket(STORAGE_BUCKET).file(path).delete().catch(() => {});
+  // Finish interrupted UI deletions with their original notification checkpoints.
+  for await (const task of pagesOf(db.collection('jobDeletions').orderBy('createdAt', 'asc'), 'createdAt')) {
+    await jobLifecycle.runDeletion(db, task.id);
     summary.jobsDeleted++;
-    done++;
+    if (summary.jobsDeleted >= CLEANUP_BATCH) return;
+  }
+  const query = db.collection('jobs').where('removedAt', '<', now).orderBy('removedAt', 'asc');
+  for await (const doc of pagesOf(query, 'removedAt')) {
+    if (summary.jobsDeleted >= CLEANUP_BATCH) break;
+    if (!doc.data().removed) continue;
+    await removeJobNow(db, { jobId: doc.id, uid: 'system', auto: {} });
+    summary.jobsDeleted++;
   }
 }
 
 async function deleteEndedTrainings(db, now, summary) {
-  const query = db.collection("trainings").where("endAt", "<", now - TRAINING_KEEP_DAYS * DAY_MS)
+  const query = db.collection("trainings").where("endAt", "<", now)
     .orderBy("endAt", "asc");
   let done = 0;
   for await (const doc of pagesOf(query, "endAt")) {
@@ -3119,27 +3007,24 @@ async function deleteEndedTrainings(db, now, summary) {
     const payments = await doc.ref.collection("payments").limit(1).get();
     if (payments.docs.length) { summary.trainingsKept++; continue; }
 
-    const enrollments = await doc.ref.collection("enrollments").get();
-    const batch = db.batch();
-    for (const enrollment of enrollments.docs) {
-      const e = enrollment.data();
-      if (e.status !== "joined" && e.status !== "paid") continue;
-      const uid = e.uid || enrollment.id;
-      // Owner decision: My Learning keeps the title and dates under "Completed".
-      batch.set(db.collection("users").doc(uid).collection("learningHistory").doc(doc.id), {
-        trainingId: doc.id,
-        title: training.title || "",
-        trainerName: training.trainer?.name || "",
-        startDate: training.startDate || "",
-        endDate: training.endDate || "",
-        startTime: training.startTime || "",
-        endTime: training.endTime || "",
-        completedAt: Number(training.endAt) || now
-      });
+    const enrollments = await doc.ref.collection('enrollments').get();
+    // Keep batches below Firestore's write limit even for large classes.
+    for (let i = 0; i < enrollments.docs.length; i += 400) {
+      const batch = db.batch();
+      for (const enrollment of enrollments.docs.slice(i, i + 400)) {
+        const e = enrollment.data();
+        if (!['joined', 'paid'].includes(e.status)) continue;
+        const uid = e.uid || enrollment.id;
+        batch.set(db.collection('users').doc(uid).collection('learningHistory').doc(doc.id), {
+          trainingId: doc.id, title: training.title || '', trainerName: training.trainer?.name || '',
+          startDate: training.startDate || '', endDate: training.endDate || '',
+          startTime: training.startTime || '', endTime: training.endTime || '',
+          completedAt: Number(training.endAt) || now
+        });
+      }
+      await batch.commit();
     }
-    await batch.commit();
-    const privateDocs = await doc.ref.collection("private").get();
-    await deleteRefs(db, [...enrollments.docs.map(e => e.ref), ...privateDocs.docs.map(p => p.ref), doc.ref]);
+    await db.recursiveDelete(doc.ref);
     summary.trainingsDeleted++;
     done++;
   }
@@ -3308,23 +3193,23 @@ async function notifyStaffAboutTrainer(db, uid, name, kind, { now, deleteAfter }
 
 exports.requestAccountDeletion = onCall(async (request) => {
   const uid = requireSignedIn(request);
-  const profile = await loadActiveProfile(uid, undefined, { allowIncomplete: true });
-  assertNotStaff(request, profile);
-  if (cleanString(request.data?.confirm, 10) !== "DELETE") {
-    throw new HttpsError("invalid-argument", "Type DELETE to confirm.");
-  }
-  const db = getFirestore();
-  const ref = db.collection("users").doc(uid);
-  const now = Date.now();
-  const deleteAfter = now + ACCOUNT_DELETE_DAYS * DAY_MS;
-  await db.runTransaction(async (transaction) => {
-    await loadActiveProfile(uid, transaction, { allowIncomplete: true });
-    transaction.update(ref, { status: "deletion_pending", deletionRequestedAt: now, deleteAfter, updatedAt: now });
+  if (cleanString(request.data?.confirm, 10) !== 'DELETE') throw new HttpsError('invalid-argument', 'Type DELETE to confirm.');
+  const db = getFirestore(), ref = db.collection('users').doc(uid), now = Date.now();
+  const result = await db.runTransaction(async transaction => {
+    const snapshot = await transaction.get(ref);
+    const pending = snapshot.exists && snapshot.data().status === 'deletion_pending';
+    const profile = pending ? snapshot.data() : await loadActiveProfile(uid, transaction, { allowIncomplete: true });
+    assertNotStaff(request, profile);
+    if (pending) return { profile, deleteAfter: profile.deleteAfter, requested: false };
+    const deleteAfter = now + ACCOUNT_DELETE_DAYS * DAY_MS;
+    transaction.update(ref, { status: 'deletion_pending', deletionRequestedAt: now, deleteAfter, updatedAt: now, jobClosurePending: true });
+    return { profile, deleteAfter, requested: true };
   });
-  await notifyStaffAboutTrainer(db, uid, profile.displayName || "A trainer", "requested", { now, deleteAfter });
+  await jobLifecycle.posterWaiting(db, uid, true);
+  if (result.requested) await notifyStaffAboutTrainer(db, uid, result.profile.displayName || 'A trainer', 'requested', { now, deleteAfter: result.deleteAfter });
   // Signed out on every device; signing in again offers to keep the account.
   await getAuth().revokeRefreshTokens(uid).catch(() => {});
-  return { success: true, deleteAfter };
+  return { success: true, deleteAfter: result.deleteAfter };
 });
 
 // Keeps the account. Deliberately does not use loadActiveProfile (which refuses locked accounts).
@@ -3341,9 +3226,10 @@ exports.cancelAccountDeletion = onCall(async (request) => {
       throw new HttpsError("failed-precondition", "Account deletion has already started and cannot be cancelled.");
     }
     if (profile.status !== "deletion_pending") return { cancelled: false, profile };
-    transaction.update(ref, { status: "active", deletionRequestedAt: null, deleteAfter: null, deletionCancelledAt: now, updatedAt: now });
+    transaction.update(ref, { status: "active", deletionRequestedAt: null, deleteAfter: null, deletionCancelledAt: now, updatedAt: now, jobClosurePending: true });
     return { cancelled: true, profile };
   });
+  await jobLifecycle.posterWaiting(db, uid, false);
   if (result.cancelled) {
     await notifyStaffAboutTrainer(db, uid, result.profile.displayName || "A trainer", "cancelled", { now });
   }
@@ -3370,11 +3256,9 @@ async function deleteAccountData(db, uid, profile, now) {
     const name = profile.displayName || "A trainer";
     const counts = { jobsRemoved: 0, applicationsWithdrawn: 0, files: 0 };
 
-    // Jobs they posted are removed like any removed job: applicants are told, the clean-up
-    // deletes them 5 days later.
+    // Permanently delete their jobs and related data without cleanup notifications.
     const jobs = await db.collection("jobs").where("posterId", "==", uid).get();
     for (const doc of jobs.docs) {
-      if (doc.data().removed) continue;
       const removed = await removeJobNow(db, {
         jobId: doc.id, uid: "system", byStaff: false, actor: null,
         reason: "The poster deleted their account", preview: doc, auto: {}
@@ -3566,6 +3450,27 @@ exports.dailyCleanup = onSchedule(
   }
 );
 
+
+async function reconcilePosterJobs(db) {
+  for await (const doc of pagesOf(db.collection('users').where('jobClosurePending', '==', true).orderBy(FieldPath.documentId()), FieldPath.documentId())) {
+    if (['active', 'deletion_pending'].includes(doc.data().status)) await jobLifecycle.posterWaiting(db, doc.id, doc.data().status === 'deletion_pending');
+  }
+}
+
+// No multi-day grace period for removed jobs or ended trainings.
+exports.cleanupExpiredContent = onSchedule(
+  { schedule: '*/15 * * * *', timeZone: 'Asia/Kolkata', timeoutSeconds: 540, memory: '512MiB', retryCount: 0 },
+  async () => {
+    const db = getFirestore(), now = Date.now();
+    const summary = { jobsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, failed: [] };
+    for (const [name, step] of [['posterJobs', reconcilePosterJobs], ['removedJobs', deleteRemovedJobs], ['trainings', deleteEndedTrainings]]) {
+      try { await step(db, now, summary); }
+      catch (error) { console.error(`Content cleanup step ${name} failed:`, error); summary.failed.push(name); }
+    }
+    console.log('Content cleanup finished', summary);
+    return summary;
+  }
+);
 
 // ── Staff screens (owner decisions, 20 Dec 2026) ─────────────────────────────
 // Overview and Audit log read the server, not the browser. A super-admin can delete a

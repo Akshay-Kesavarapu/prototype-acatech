@@ -126,24 +126,17 @@ test("closing the job: waiting chats become read-only, accepted chats stay open"
   await expectCode(send("poster", jobId, "a2"), "failed-precondition", "job_closed");
 });
 
-test("removing the job: every chat read-only, 5-day countdown on each", async () => {
+test('removing a job permanently deletes all chats, including rejected conversations', async () => {
   const jobId = await setup({ applicants: 2 });
-  await fns.decideApplication(asUser("poster", { data: { jobId, applicantId: "a1", decision: "accepted" } }));
-  await fns.removeJob(asUser("poster", { data: { jobId } }));
-  for (const uid of ["a1", "a2"]) {
-    const app = world.get(`jobs/${jobId}/applications/${uid}`);
-    assert.equal(app.chatDeleteAfter - app.chatReadOnlyAt, FIVE_DAYS);
-    await expectCode(send(uid, jobId, uid), "failed-precondition", "job_removed");
+  await send('a1', jobId, 'a1', 'Hello');
+  await fns.decideApplication(asUser('poster', { data: { jobId, applicantId: 'a2', decision: 'rejected' } }));
+  await fns.removeJob(asUser('poster', { data: { jobId } }));
+  assert.equal(world.get(`jobs/${jobId}`), undefined);
+  for (const uid of ['a1', 'a2']) {
+    assert.equal(world.get(`jobs/${jobId}/applications/${uid}`), undefined);
+    assert.equal(world.list(`jobs/${jobId}/threads/${uid}/messages`).length, 0);
+    await expectCode(send(uid, jobId, uid), 'not-found');
   }
-});
-
-test("the countdown starts only once (rejected, then job removed later)", async () => {
-  const jobId = await setup();
-  await fns.decideApplication(asUser("poster", { data: { jobId, applicantId: "a1", decision: "rejected" } }));
-  const first = world.get(`jobs/${jobId}/applications/a1`).chatDeleteAfter;
-  await new Promise(r => setTimeout(r, 5));
-  await fns.removeJob(asUser("poster", { data: { jobId } }));
-  assert.equal(world.get(`jobs/${jobId}/applications/a1`).chatDeleteAfter, first);
 });
 
 test("getJobMessages 'after' returns only newer messages", async () => {

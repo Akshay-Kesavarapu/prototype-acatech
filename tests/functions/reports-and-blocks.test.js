@@ -151,8 +151,8 @@ test("resolve a job report: remove needs a reason, removes the job and tells the
   addUser("s1", { role: "admin" });
   await expectCode(fns.resolveReport(staff({ reportId, note: "Fake job", jobAction: "remove" })), "invalid-argument");
   await fns.resolveReport(staff({ reportId, note: "Fake job", jobAction: "remove", removeReason: "Misleading post" }));
-  assert.equal(world.get(`jobs/${jobId}`).removed, true);
-  assert.equal(world.get(`jobs/${jobId}`).removalReason, "Misleading post");
+  assert.equal(world.get(`jobs/${jobId}`), undefined);
+  assert.equal(world.get(`reports/${reportId}`).status, "closed");
   assert.ok(world.list("notifications/poster/items").some(n => n.data.type === "job_removed"));
   const told = world.list("notifications/a1/items").find(n => n.data.type === "report_resolved");
   assert.match(told.data.message, /the job was removed/);

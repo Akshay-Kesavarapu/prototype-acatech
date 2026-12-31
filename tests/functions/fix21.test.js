@@ -22,7 +22,7 @@ function seedJob(id, fields = {}) {
   });
 }
 
-test("removed jobs behind 210 reported ones are still deleted", async () => {
+test("removed jobs are processed in bounded runs, keeping reports without retaining jobs", async () => {
   const old = Date.now() - 30 * DAY;
   for (let i = 0; i < 210; i++) {
     seedJob(`r${i}`, { removed: true, removedAt: old + i });
@@ -31,9 +31,11 @@ test("removed jobs behind 210 reported ones are still deleted", async () => {
   seedJob("late", { removed: true, removedAt: old + 1000 });
 
   const summary = await run();
-  assert.equal(summary.jobsDeleted, 1);
-  assert.equal(world.get("jobs/late"), undefined);
-  assert.ok(world.get("jobs/r0"), "reported jobs are kept");
+  assert.equal(summary.jobsDeleted, 200);
+  assert.equal(world.get('jobs/r0'), undefined);
+  assert.ok(world.get('reports/rep0'));
+  assert.equal((await run()).jobsDeleted, 11);
+  assert.equal(world.get('jobs/late'), undefined);
 });
 
 test("an unused attachment listed after 1100 files in use is deleted in one run", async () => {

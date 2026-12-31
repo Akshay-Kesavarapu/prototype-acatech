@@ -59,6 +59,7 @@ class World {
     this.idCounter = 0;
     this.beforeTransaction = null;
     this.failAuthDeletion = false;
+    this.failRecursiveDelete = false;
     this.version = 0;
     this.versions = new Map();
   }
@@ -233,6 +234,12 @@ class Transaction {
 
 class FakeFirestore {
   constructor(world) { this.world = world; }
+  async recursiveDelete(ref) {
+    if (this.world.failRecursiveDelete) throw new Error('Temporary recursive deletion failure');
+    for (const path of [...this.world.docs.keys()]) {
+      if (path === ref.path || path.startsWith(`${ref.path}/`)) this.world.applyWrite('delete', path);
+    }
+  }
   collection(name) { return new CollRef(this.world, name); }
   doc(docPath) { return new DocRef(this.world, docPath); }
   collectionGroup(name) {

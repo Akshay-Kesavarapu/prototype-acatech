@@ -66,5 +66,5 @@ test("removing the job deletes its attachment at once", async () => {
   const { job } = await post({ requestId: "r1", attachmentName: "flyer.png" });
   await fns.removeJob(asUser("u1", { data: { jobId: job.id } }));
   assert.equal(world.files["jobFiles/u1/r1"], undefined);
-  assert.equal(world.get(`jobs/${job.id}`).attachment, null);
+  assert.equal(world.get(`jobs/${job.id}`), undefined);
 });
