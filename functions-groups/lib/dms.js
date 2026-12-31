@@ -1,6 +1,7 @@
 const { getFirestore, FieldPath, FieldValue } = require('firebase-admin/firestore');
 const { HttpsError } = require('firebase-functions/v2/https');
 const { requireVerified, loadActiveProfile } = require('./guards');
+const { jobExpired } = require('./retention');
 const keyOf = (jobId, applicantId) => `${jobId.length}_${jobId}_${applicantId}`;
 const inboxRef = (db, uid, jobId, applicantId) => db.collection('users').doc(uid).collection('jobChats').doc(keyOf(jobId, applicantId));
 
@@ -40,14 +41,14 @@ module.exports = function dmFunctions({ onCall, cleanId, loadThread, publicAppli
           await db.runTransaction(async tx => {
             const job = await tx.get(db.collection('jobs').doc(jobId));
             const thread = await tx.get(db.collection('jobs').doc(jobId).collection('threads').doc(applicantId));
-            if (!job.exists || !thread.exists || !Number(thread.data().lastMessageAt)) return;
+            if (!job.exists || jobExpired(job.data()) || !thread.exists || !Number(thread.data().lastMessageAt)) return;
             const prepared = await prepareInbox(tx, db, jobId, applicantId, job.data().posterId);
             writeInbox(tx, prepared, jobId, applicantId, job.data(), app, thread.data().lastMessageText || 'Open conversation', thread.data().lastMessageAt);
           });
         }));
         if (page.docs.length === 100) progress.cursor = page.docs.at(-1).ref.path;
         else { progress.phase++; progress.cursor = null; }
-        await stateRef.set(progress);
+        await stateRef.set({ ...progress, processingCreatedAt: progress.processingCreatedAt || Date.now(), ...(progress.phase === 2 ? { completedAt: Date.now() } : {}) });
       }
       let query = db.collection('users').doc(uid).collection('jobChats').where('visible', '==', true)
         .orderBy('pinned', 'desc').orderBy('lastMessageAt', 'desc').orderBy(FieldPath.documentId(), 'desc');
@@ -61,8 +62,8 @@ module.exports = function dmFunctions({ onCall, cleanId, loadThread, publicAppli
         const row = doc.data();
         const app = await db.collection('jobs').doc(row.jobId).collection('applications').doc(row.applicantId).get();
         const job = await db.collection('jobs').doc(row.jobId).get();
-        if (!job.exists || !app.exists || app.data().chatDeletedAt) { await doc.ref.set({ visible: false }, { merge: true }); continue; }
-        chats.push({ id: doc.id, ...row, blocked: (profile.blocked || []).includes(row.otherId) });
+        if (!job.exists || job.data().removed || jobExpired(job.data()) || !app.exists || app.data().chatDeletedAt) { await doc.ref.set({ visible: false }, { merge: true }); continue; }
+        chats.push({ id: doc.id, ...row, jobTitle: job.data().title || row.jobTitle, blocked: (profile.blocked || []).includes(row.otherId) });
       }
       return { success: true, indexing: progress.phase < 2, chats,
         nextCursor: page.docs.length > 50 ? { pinned: last.data().pinned, at: last.data().lastMessageAt, id: last.id } : null };

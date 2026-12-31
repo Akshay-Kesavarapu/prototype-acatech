@@ -3,6 +3,7 @@ const { setGlobalOptions } = require("firebase-functions/v2");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 
+const { getAuth } = require("firebase-admin/auth");
 const { requireSignedIn, appCheckedCall } = require("./lib/guards");
 
 // Every callable function checks App Check (watch or enforce, see lib/guards.js).
@@ -50,6 +51,15 @@ function cleanPhone(value) {
 // number before the verification link is clicked.
 exports.syncMyAccount = onCall(async (request) => {
   const uid = requireSignedIn(request);
+  // A still-valid ID token must not recreate a profile after Auth deletion, even
+  // after the 30-day security marker expires. Verify against live Auth every time.
+  try {
+    const account = await getAuth().getUser(uid);
+    if (account.disabled) throw new HttpsError('permission-denied', 'This account is disabled.');
+  } catch (error) {
+    if (error.code === 'auth/user-not-found') throw new HttpsError('unauthenticated', 'This account no longer exists. Sign in again.');
+    throw error;
+  }
   const role = request.auth.token.role || "user";
 
   if (!ROLES.includes(role)) {

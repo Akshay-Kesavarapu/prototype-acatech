@@ -17,6 +17,26 @@ function upload(uid, fileId, size, type = "application/pdf") {
 const register = (uid, fileId, size, name = "cv.pdf") =>
   fns.saveDriveFileMetadata(asUser(uid, { data: { fileId, name, size } }));
 
+test('a failed file deletion remains discoverable and daily retry removes upload, metadata and all resume pointers', async () => {
+  addUser('u1'); addUser('poster');
+  upload('u1', 'f1', 1000);
+  await register('u1', 'f1', 1000);
+  world.seed('jobs/j1', { posterId: 'poster', createdAt: Date.now(), title: 'Job', removed: false, closed: false });
+  world.seed('jobs/j1/applications/u1', { jobId: 'j1', applicantId: 'u1', posterId: 'poster', status: 'rejected', decidedAt: Date.now(), fileId: 'f1', resumeName: 'cv.pdf' });
+  world.failFileDeletionPaths.add('drive/u1/f1');
+  await assert.rejects(fns.deleteDriveFile(asUser('u1', { data: { fileId: 'f1' } })), /Temporary Storage/);
+  assert.equal(world.get('driveFiles/u1/files/f1').deleting, true);
+  const requested = world.get('driveFiles/u1/files/f1').deletionRequestedAt;
+  await fns.dailyCleanup({});
+  assert.equal(world.get('driveFiles/u1/files/f1').deletionRequestedAt, requested);
+  world.failFileDeletionPaths.clear();
+  await fns.dailyCleanup({});
+  assert.equal(world.files['drive/u1/f1'], undefined);
+  assert.equal(world.get('driveFiles/u1/files/f1'), undefined);
+  assert.equal(world.get('jobs/j1/applications/u1').fileId, null);
+  assert.equal(world.get('jobs/j1/applications/u1').resumeName, '');
+});
+
 test("resume deletion checks active uses beyond 500 applications", async () => {
   addUser('u1');
   world.seed('driveFiles/u1/files/f1', { ownerId: 'u1', name: 'cv.pdf' });
@@ -31,7 +51,7 @@ test('concurrent application and resume deletion cannot leave a live application
   addUser('u1'); addUser('poster');
   upload('u1', 'f1', 1000);
   await register('u1', 'f1', 1000);
-  world.seed('jobs/j1', { posterId: 'poster', title: 'Job', closed: false, removed: false, spotsTotal: 0 });
+  world.seed('jobs/j1', { createdAt: Date.now(), posterId: 'poster', title: 'Job', closed: false, removed: false, spotsTotal: 0 });
   await Promise.allSettled([
     fns.createJobApplication(asUser('u1', { data: { jobId: 'j1', fileId: 'f1' } })),
     fns.deleteDriveFile(asUser('u1', { data: { fileId: 'f1' } }))

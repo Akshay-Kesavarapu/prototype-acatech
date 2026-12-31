@@ -34,8 +34,8 @@ beforeEach(async () => {
       await setDoc(doc(db, 'users', uid), { status: 'active', role: 'user' });
     }
     await setDoc(doc(db, 'groups/g1'), { name: 'Java', type: 'technical' });
-    await setDoc(doc(db, 'jobs/open1'), { posterId: 'poster', removed: false, closed: false, title: 'Open job' });
-    await setDoc(doc(db, 'jobs/gone1'), { posterId: 'poster', removed: true, title: 'Removed job' });
+    await setDoc(doc(db, 'jobs/open1'), { posterId: 'poster', removed: false, closed: false, title: 'Open job', createdAt: Date.now(), expiresAt: Date.now() + 86400000 });
+    await setDoc(doc(db, 'jobs/gone1'), { posterId: 'poster', removed: true, title: 'Removed job', createdAt: Date.now(), expiresAt: Date.now() + 86400000 });
     await setDoc(doc(db, 'jobs/open1/applications/app1'), {
       applicantId: 'app1', posterId: 'poster', status: 'applied'
     });
@@ -88,9 +88,9 @@ test('applications: applicant and poster read, strangers do not', async () => {
   await assertFails(getDoc(doc(as('stranger'), 'jobs/open1/applications/app1')));
 });
 
-test('my applications collection-group query works for the applicant only', async () => {
+test('application collection-group lists require the server to enforce job deadlines', async () => {
   const mine = query(collectionGroupRef(as('app1')), where('applicantId', '==', 'app1'));
-  await assertSucceeds(getDocs(mine));
+  await assertFails(getDocs(mine));
   const others = query(collectionGroupRef(as('stranger')), where('applicantId', '==', 'app1'));
   await assertFails(getDocs(others));
 });
@@ -195,4 +195,21 @@ test('interview availability is shared only with the poster and invited accepted
   }
   await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), 'jobs/open1/applications/app1'), { status: 'withdrawn' }));
   await assertFails(getDoc(doc(as('app1'), path)));
+});
+
+
+test('expired jobs cannot expose cards, applications, messages or interview availability before the daily physical purge', async () => {
+  await env.withSecurityRulesDisabled(async ctx => {
+    const db = ctx.firestore();
+    await updateDoc(doc(db, 'jobs/open1'), { expiresAt: Date.now() - 1000 });
+    await setDoc(doc(db, 'jobs/open1/interviewSlots/current'), { slots: {} });
+  });
+  for (const uid of ['app1', 'poster']) for (const path of ['jobs/open1', 'jobs/open1/applications/app1', 'jobs/open1/threads/app1/messages/m1', 'jobs/open1/interviewSlots/current']) await assertFails(getDoc(doc(as(uid), path)));
+});
+
+test('a partially purged or missing-parent conversation cannot be read directly', async () => {
+  await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), 'jobs/open1/applications/app1'), { chatDeletedAt: Date.now() }));
+  await assertFails(getDoc(doc(as('app1'), 'jobs/open1/threads/app1/messages/m1')));
+  await env.withSecurityRulesDisabled(ctx => deleteDoc(doc(ctx.firestore(), 'jobs/open1')));
+  await assertFails(getDoc(doc(as('app1'), 'jobs/open1/threads/app1/messages/m1')));
 });

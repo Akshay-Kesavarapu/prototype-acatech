@@ -172,7 +172,7 @@ test("getPublicJobs: removed and closed jobs are hidden; 10 per page with a curs
   addUser("u1");
   for (let i = 1; i <= 45; i++) {
     world.seed(`jobs/j${i}`, {
-      id: `j${i}`, title: `Job ${i}`, createdAt: 1000 + i, updatedAt: 1000 + i,
+      id: `j${i}`, title: `Job ${i}`, createdAt: Date.now() - 10000 + i, updatedAt: Date.now() - 10000 + i,
       removed: i === 45, closed: i === 44
     });
   }

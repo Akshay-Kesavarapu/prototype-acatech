@@ -5475,3 +5475,7 @@ textarea.auto-grow {
 /* Preview before posting */
 .post-preview-where { font-size: 13px; margin-bottom: 10px; }
 .post-preview .bubble-card { max-width: 100%; border: 1px solid var(--border); }
+
+/* Compact message actions, including narrow chat panes. */
+.message-edit-btn { display:inline-flex; align-items:center; min-height:28px; padding:2px 6px; border:0; border-radius:6px; background:transparent; color:var(--primary); font:inherit; font-size:12px; cursor:pointer; }
+.message-edit-btn:hover, .message-edit-btn:focus-visible { background:var(--primary-light, #eeeeff); text-decoration:underline; }

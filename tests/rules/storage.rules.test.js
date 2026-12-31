@@ -44,6 +44,14 @@ test('owner uploads an allowed type', async () => {
   }));
 });
 
+test('a registered or deleting Drive file ID cannot receive a replacement upload during deletion', async () => {
+  for (const deleting of [false, true]) {
+    const id = deleting ? 'pending_delete' : 'registered';
+    await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), `driveFiles/u1/files/${id}`), { ownerId: 'u1', deleting }));
+    await assertFails(uploadBytes(ref(storageAs('u1'), `drive/u1/${id}`), bytes(100), PDF));
+  }
+});
+
 test('disallowed type, empty file, oversize and bad file id are refused', async () => {
   await assertFails(uploadBytes(ref(storageAs('u1'), 'drive/u1/a'), bytes(100), { contentType: 'application/x-msdownload' }));
   await assertFails(uploadBytes(ref(storageAs('u1'), 'drive/u1/b'), bytes(100), { contentType: 'application/octet-stream' }));

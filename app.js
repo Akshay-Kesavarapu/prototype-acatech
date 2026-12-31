@@ -470,7 +470,7 @@ const COIN_POST_COST    = 1;
 const POST_MAX_CHARS    = 2000;
 const PHOTO_MAX_BYTES   = 300 * 1024;        // 300 KB
 const UPLOAD_MAX_BYTES  = 10 * 1024 * 1024;  // 10 MB
-// A job with no activity for 60 days is removed by the server's clean-up (owner decision).
+// A job expires 60 days after first publication, regardless of later activity.
 const JOB_LIFETIME_DAYS = 60;
 const WARN_DAYS         = 5;
 
@@ -771,9 +771,11 @@ function timeAgoShort(ts) {
   return days + 'd';
 }
 
-function daysRemaining(ts) {
-  const age = (Date.now() - ts) / 86400000;
-  return Math.max(0, JOB_LIFETIME_DAYS - age);
+function jobDaysRemaining(job) {
+  const times = [job.firstPostedAt, ...(Array.isArray(job.postedTimes) ? job.postedTimes : []), job.createdAt].map(Number).filter(n => n > 0);
+  const first = times.length ? Math.min(...times) : Number(job.lastActivity) || 0;
+  const deadline = Math.min(Number(job.expiresAt) || Infinity, first + JOB_LIFETIME_DAYS * 86400000);
+  return Math.max(0, (deadline - Date.now()) / 86400000);
 }
 
 function fmtFileSize(bytes) {
@@ -2264,7 +2266,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
         ${isRepost ? `<div class="bubble-repost-tag">${ICONS.repost} Reposted</div>` : ''}
         <div class="bubble-header">
           <span class="bubble-handle">${escHtml(posterHandle)}</span>
-          <span class="bubble-time">${timeAgo(at)}</span>
+          <span class="bubble-time">${j.editedAt ? 'Edited · ' : ''}${timeAgo(at)}${isMine && canEditMessage(j.createdAt) ? ` <button type="button" class="message-edit-btn" data-edit-job="${escHtml(j.id)}">Edit</button>` : ''}</span>
         </div>
         <div class="bubble-title">${jobLabelHtml(j)}</div>
         ${contentHtml}
@@ -2340,6 +2342,11 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
       </div>
     </div>
   </div>`;
+
+  pane.querySelectorAll('[data-edit-job]').forEach(button => button.addEventListener('click', () => {
+    const job = STATE.jobs.find(j => j.id === button.dataset.editJob);
+    if (job) openJobPostEditor(job, () => redrawGroupFeed(pane, gid, 'stay'));
+  }));
 
   const feedEl = document.getElementById('group-feed-container');
   if (feedEl) {
@@ -3271,7 +3278,7 @@ function renderJobDetail(pane, jid) {
   const user = me();
   const isMine = (job.posterId === user.id);
   const isAvailable = hasAvailableSlot(job);
-  const remainingDays = Math.ceil(daysRemaining(job.lastActivity || job.createdAt));
+  const remainingDays = Math.ceil(jobDaysRemaining(job));
   const isLowActivity = remainingDays <= WARN_DAYS;
 
   const existingApp = (STATE.applications || []).find(a => a.jobId === jid && a.applicantId === user.id);
@@ -3443,7 +3450,7 @@ function renderPostingDetail(pane, pid) {
   updateImmersiveMode();
 
   const apps = (STATE.applications || []).filter(a => a.jobId === pid);
-  const remainingDays = Math.ceil(daysRemaining(job.lastActivity || job.createdAt));
+  const remainingDays = Math.ceil(jobDaysRemaining(job));
   const isLowActivity = remainingDays <= WARN_DAYS;
   const isFull = isJobFull(job);
 
@@ -3853,9 +3860,53 @@ function readOnlyChatNotice(reason, deleteAfter) {
   return (reason === 'rejected' || reason === 'withdrawn') ? why + when : why;
 }
 
+function canEditMessage(sentAt) {
+  const age = Date.now() - Number(sentAt);
+  return Number(sentAt) > 0 && age >= 0 && age < 2 * 60 * 60 * 1000;
+}
+
+function openChatMessageEditor(message, userId, emptyText) {
+  const key = chatLive.key, jobId = chatLive.jobId, applicantId = chatLive.applicantId;
+  showModal({ title: 'Edit message', body: `<label class="label" for="edit-message-text">Message</label><textarea class="input" id="edit-message-text" rows="5" maxlength="2000">${escHtml(message.text)}</textarea><p class="text-xs text-muted">Free within 2 hours. Saves in the same position.</p>`,
+    actions: [{ label: 'Cancel' }, { label: 'Save', cls: 'btn-primary', fn: async () => {
+      const result = await API.editJobMessage(jobId, applicantId, message.id, document.getElementById('edit-message-text').value);
+      if (!result.ok) { toast(result.error, 'error'); return false; }
+      if (chatLive.key === key) { mergeChatMessages([result.message]); drawChatMessages(userId, emptyText); }
+      toast('Message updated', 'success');
+    } }] });
+}
+
+function openJobPostEditor(job, onSaved) {
+  const formFields = job.postType !== 'template' ? `
+    <label class="label" for="edit-job-location">Location</label><input class="input" id="edit-job-location" maxlength="150" value="${escHtml(job.location || '')}">
+    <label class="label" for="edit-job-skills">Skills (comma separated)</label><input class="input" id="edit-job-skills" value="${escHtml((job.skills || []).join(', '))}">
+    <label class="label" for="edit-job-pay">Pay</label><input class="input" id="edit-job-pay" maxlength="150" value="${escHtml(job.pay || '')}">
+    <label class="label" for="edit-job-end">End date</label><input class="input" id="edit-job-end" maxlength="50" value="${escHtml(job.endDate || '')}">` : '';
+  const extraFields = job.onBehalf ? `<label class="label" for="edit-job-contact-name">Contact name</label><input class="input" id="edit-job-contact-name" maxlength="60" value="${escHtml(job.onBehalf.name || '')}"><label class="label" for="edit-job-contact-phone">Contact phone</label><input class="input" type="tel" id="edit-job-contact-phone" value="${escHtml(job.onBehalf.phone || '')}">` : `<label class="label" for="edit-job-spots">Available spots (0 = unlimited)</label><input class="input" type="number" id="edit-job-spots" min="0" max="10000" value="${Number(job.spotsTotal) || 0}">`;
+  showModal({ title: 'Edit job post', body: `
+    <label class="label" for="edit-job-title">Job title</label><input class="input" id="edit-job-title" maxlength="120" value="${escHtml(job.title)}">
+    <label class="label" for="edit-job-text">Description</label><textarea class="input" id="edit-job-text" rows="6" maxlength="5000">${escHtml(job.template || '')}</textarea>${formFields}${extraFields}
+    <p class="text-xs text-muted">Free within 2 hours of the latest posting. Updates this job in place.</p>`,
+    actions: [{ label: 'Cancel' }, { label: 'Save', cls: 'btn-primary', fn: async () => {
+      const changes = { title: document.getElementById('edit-job-title').value, template: document.getElementById('edit-job-text').value };
+      if (job.postType !== 'template') Object.assign(changes, {
+        location: document.getElementById('edit-job-location').value, pay: document.getElementById('edit-job-pay').value,
+        endDate: document.getElementById('edit-job-end').value, skills: document.getElementById('edit-job-skills').value.split(',').map(s => s.trim()).filter(Boolean)
+      });
+      if (job.onBehalf) changes.onBehalf = { name: document.getElementById('edit-job-contact-name').value, phone: document.getElementById('edit-job-contact-phone').value };
+      else changes.spotsTotal = Number(document.getElementById('edit-job-spots').value);
+      const result = await API.editJobPost(job.id, changes);
+      if (!result.ok) { toast(result.error, 'error'); return false; }
+      Object.assign(job, result.job);
+      for (const app of STATE.applications || []) if (app.jobId === job.id) app.jobTitle = result.job.title;
+      if (onSaved) onSaved();
+      toast('Job post updated', 'success');
+    } }] });
+}
+
 function mergeChatMessages(list) {
   const byId = new Map(chatLive.messages.map(m => [m.id, m]));
-  list.forEach(m => byId.set(m.id, m));
+  list.forEach(m => { if (!byId.has(m.id) || Number(m.editedAt || 0) >= Number(byId.get(m.id).editedAt || 0)) byId.set(m.id, m); });
   chatLive.messages = [...byId.values()].sort((a, b) => a.sentAt - b.sentAt);
 }
 
@@ -3863,6 +3914,10 @@ function drawChatMessages(userId, emptyText) {
   if (typeof syncDmChatMenu === 'function') syncDmChatMenu();
   const container = document.getElementById('chat-messages-container');
   if (!container || !container.isConnected) { stopChatLive(); return; }
+  if (chatLive.chat?.jobTitle) {
+    const label = document.querySelector('.job-chat-heading .text-xs');
+    if (label) label.innerHTML = `Re: ${jobLabelHtml({ id: chatLive.jobId, title: chatLive.chat.jobTitle })}`;
+  }
   const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 60;
   if (chatLive.messages.some(m => m.kind === 'interview_invitation' || m.kind === 'interview_confirmation')) ensureInterviewLive(userId);
   container.innerHTML = chatLive.messages.length === 0
@@ -3871,10 +3926,14 @@ function drawChatMessages(userId, emptyText) {
         const timeStr = new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         return `
     <div class="chat-msg ${m.senderId === userId ? 'mine' : 'theirs'}">
-      <div${m.kind ? '' : ' style="white-space:pre-wrap;"'}>${m.kind === 'interview_invitation' ? interviewCardHtml(m, userId) : m.kind === 'interview_confirmation' ? interviewConfirmationHtml(m.interview) : readMoreHtml(m.text)}</div>
-      <div class="chat-msg-time">${timeStr}</div>
+      <div${m.kind ? '' : ' style="white-space:pre-wrap;"'}>${m.kind === 'interview_invitation' ? interviewCardHtml({ ...m, jobTitle: chatLive.chat?.jobTitle || m.jobTitle }, userId) : m.kind === 'interview_confirmation' ? interviewConfirmationHtml(m.interview) : readMoreHtml(m.text)}</div>
+      <div class="chat-msg-time">${m.editedAt ? 'Edited · ' : ''}${timeStr}${m.senderId === userId && !m.kind && chatLive.chat?.open !== false && canEditMessage(m.sentAt) ? ` <button type="button" class="message-edit-btn" data-edit-message="${escHtml(m.id)}">Edit</button>` : ''}</div>
     </div>`;
       }).join('');
+  container.querySelectorAll('[data-edit-message]').forEach(button => button.addEventListener('click', () => {
+    const message = chatLive.messages.find(m => m.id === button.dataset.editMessage);
+    if (message) openChatMessageEditor(message, userId, emptyText);
+  }));
   if (chatLive.interview) wireInterviewCards(container, userId);
   if (chatLive.nextBefore) {
     const older = document.createElement('button');
@@ -3907,13 +3966,25 @@ function startChatLive(key, jobId, applicantId, onChange) {
 
   const poll = async () => {
     if (!isCurrent()) return;
-    const res = await API.getJobMessages(jobId, applicantId);
-    if (!isCurrent() || !res.ok) return;
+    const res = await API.getJobMessages(jobId, applicantId, Number.isFinite(chatLive.editsCheckedAt) ? { editsSince: chatLive.editsCheckedAt } : {});
+    if (!isCurrent()) return;
+    if (!res.ok) {
+      if (res.reason === 'JOB_EXPIRED' || String(res.code).endsWith('not-found')) {
+        chatLive.messages = []; chatLive.nextBefore = null; chatLive.chat = { open: false, reason: 'deleted' }; onChange();
+      }
+      return;
+    }
     if (Number(res.chat?.deletedBefore) > Number(chatLive.deletedBefore || 0)) {
       chatLive.messages = []; chatLive.nextBefore = null; chatLive.historyInitialized = false;
     }
+    if (['deleted', 'job_removed'].includes(res.chat?.reason)) {
+      chatLive.messages = []; chatLive.nextBefore = null; chatLive.historyInitialized = true;
+    }
     chatLive.deletedBefore = Number(res.chat?.deletedBefore) || 0;
+    const loadedIds = new Set(chatLive.messages.map(message => message.id));
     mergeChatMessages(res.messages);
+    mergeChatMessages((res.changedMessages || []).filter(message => loadedIds.has(message.id)));
+    chatLive.editsCheckedAt = res.editsCheckedAt;
     if (!chatLive.historyInitialized) {
       chatLive.nextBefore = res.nextBefore;
       chatLive.historyInitialized = true;
@@ -7392,6 +7463,7 @@ function showTrainingRequestForm() {
 const TRAINING_REQUEST_STATUS = { pending: 'Waiting for review', approved: 'Approved', rejected: 'Not approved' };
 
 function trainingRequestSummaryHtml(r, { forStaff = false } = {}) {
+  if (r.courseDeletedAt) return `<div class="treq-card"><div class="treq-top"><strong>${escHtml(r.title)}</strong><span class="treq-status ${r.status}">${TRAINING_REQUEST_STATUS[r.status] || r.status}</span></div><div class="text-sm text-muted">Course finished. Course content has been removed.</div></div>`;
   return `
     <div class="treq-card">
       <div class="treq-top">

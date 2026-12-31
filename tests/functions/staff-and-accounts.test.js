@@ -9,7 +9,7 @@ const { world, loadFolder, asUser, anonymous, addUser, expectCode } = require(".
 const staff = loadFolder("functions");
 const accounts = loadFolder("functions-accounts");
 
-beforeEach(() => world.reset());
+beforeEach(() => { world.reset(); for (const uid of ["n1", "n2", "s1", "a1"]) world.addAuthUser(uid); });
 
 const asSuper = (data, over = {}) => asUser("s1", { role: "super-admin", data, ...over });
 

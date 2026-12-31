@@ -114,3 +114,9 @@ Deploy Firestore rules and indexes, then `functions:groups`, before publishing t
 New callables: `getMyJobChats`, `getJobChat`, `setJobChatPreference`, `deleteJobChat`.
 Updated chat/interview functions write both inboxes atomically. Publish `dms.js` along
 with `index.html`, `app.js`, `api.js`, `group-tools.js` and `styles.css`.
+
+See [the approved data lifecycle](docs/DATA-RETENTION.md) and
+[deployment instructions for retention and editing](docs/DEPLOY-RETENTION-AND-EDITS.md).
+Permanent rule: job deletion removes applicant resume references, **never the actual
+files in their personal Drive**. Drive files have no age cap and are removed by
+their owner, including through the owner's account-deletion workflow.

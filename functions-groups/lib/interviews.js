@@ -2,6 +2,7 @@ const { HttpsError } = require('firebase-functions/v2/https');
 const { getFirestore } = require('firebase-admin/firestore');
 const { requireVerified, loadActiveProfile } = require('./guards');
 const { prepareInbox, writeInbox } = require('./dms');
+const { assertJobLive, jobDeadline } = require('./retention');
 
 const HALF_HOUR = 30 * 60000;
 const id = (value, max = 257) => {
@@ -71,13 +72,14 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
       const existing = await transaction.get(r.plan);
       const applications = await transaction.get(r.job.collection('applications').where('status', '==', 'accepted'));
       if (!job.exists || job.data().posterId !== uid) throw new HttpsError('permission-denied', 'Only this job’s poster can invite applicants.');
-      if (job.data().removed) throw new HttpsError('failed-precondition', 'This job was removed.');
+      assertJobLive(job.data());
       if (!applications.docs.length) throw new HttpsError('failed-precondition', 'Accept at least one applicant before sending interview slots.');
       if (existing.exists) {
         if (!reuse && existing.data().requestId !== requestId) throw new HttpsError('already-exists', 'Interview slots already exist for this job. Open an applicant chat to view them.');
         return;
       }
       if (reuse) throw new HttpsError('failed-precondition', 'Set up interview dates first.');
+      if (Object.values(cleaned.slots).some(slot => slot.endAt > jobDeadline(job.data()))) throw new HttpsError('invalid-argument', 'Interview slots must finish before this job expires.');
       transaction.create(r.plan, { requestId, posterId: uid, dates: cleaned.dates, startTime: cleaned.startTime, endTime: cleaned.endTime, slots: cleaned.slots, createdAt: Date.now() });
       transaction.create(r.config, { link: cleaned.link });
     });
@@ -91,6 +93,7 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
         const application = await transaction.get(doc.ref);
         const applicantProfile = await transaction.get(db.collection('users').doc(doc.id));
         if (!job.exists || job.data().removed || job.data().posterId !== uid) throw new HttpsError('failed-precondition', 'The job is no longer available.');
+        assertJobLive(job.data());
         if (!application.exists || application.data().status !== 'accepted' || application.data().interviewInvited === true) return false;
         const prepared = await prepareInbox(transaction, db, jobId, doc.id, uid);
         const now = prepared.sentAt;
@@ -113,11 +116,12 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
     if (!applicantId) {
       const [job, plan, accepted] = await Promise.all([r.job.get(), r.plan.get(), r.job.collection('applications').where('status', '==', 'accepted').limit(1).get()]);
       if (!job.exists || job.data().posterId !== uid) throw new HttpsError('permission-denied', 'Only the poster can set up interviews.');
-      if (job.data().removed) throw new HttpsError('failed-precondition', 'This job was removed.');
+      assertJobLive(job.data());
       return { success: true, hasAccepted: accepted.docs.length > 0, plan: plan.exists ? { dates: plan.data().dates, slots: plan.data().slots } : null, booking: null };
     }
     const [job, app, plan, booking] = await Promise.all([r.job.get(), r.job.collection('applications').doc(applicantId).get(), r.plan.get(), r.job.collection('interviewBookings').doc(applicantId).get()]);
     if (!job.exists || !app.exists || (uid !== job.data().posterId && uid !== applicantId)) throw new HttpsError('permission-denied', 'You are not part of this interview.');
+    assertJobLive(job.data());
     if (!plan.exists || (!app.data().interviewInvited && uid !== job.data().posterId)) return { success: true, plan: null, booking: null };
     if (app.data().status !== 'accepted' || !chatState(job.data(), app.data()).open) throw new HttpsError('failed-precondition', 'This interview is no longer available.');
     const p = plan.data();
@@ -144,11 +148,12 @@ module.exports = function interviewFunctions({ onCall, notify, chatState }) {
       if (!job.exists || !application.exists || !application.data().interviewInvited || application.data().status !== 'accepted' || !chatState(job.data(), application.data()).open) {
         throw new HttpsError('permission-denied', 'Only invited, accepted applicants can book this interview.');
       }
+      assertJobLive(job.data());
       if (booking.exists) {
         if (booking.data().slotId === slotId) return { success: true, booking: { ...booking.data(), link: config.data()?.link || '' } };
       }
       const slot = plan.data()?.slots?.[slotId];
-      if (!slot || slot.booked || slot.startAt <= Date.now()) throw new HttpsError('failed-precondition', 'This slot is no longer available. Choose another time.', { reason: 'SLOT_UNAVAILABLE' });
+      if (!slot || slot.booked || slot.startAt <= Date.now() || slot.endAt > jobDeadline(job.data())) throw new HttpsError('failed-precondition', 'This slot is no longer available. Choose another time.', { reason: 'SLOT_UNAVAILABLE' });
       if (!config.exists) throw new HttpsError('failed-precondition', 'The interview link is unavailable.');
       const prepared = await prepareInbox(transaction, db, jobId, uid, job.data().posterId);
       const bookedAt = prepared.sentAt;

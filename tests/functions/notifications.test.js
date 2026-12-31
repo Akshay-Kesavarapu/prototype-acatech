@@ -106,7 +106,7 @@ test("coins granted are notified with amount and reason", async () => {
 test("only the newest 50 are kept, and the unread count is corrected", async () => {
   addUser("u1");
   for (let i = 0; i < 60; i++) {
-    world.seed(`notifications/u1/items/n${i}`, { type: "application", read: i < 30, createdAt: 1000 + i, message: `n${i}` });
+    world.seed(`notifications/u1/items/n${i}`, { type: "application", read: i < 30, createdAt: Date.now() - 1000 + i, message: `n${i}` });
   }
   world.seed("notifications/u1", { unread: 999 });
   const res = await bell("u1");
@@ -120,7 +120,7 @@ test("only the newest 50 are kept, and the unread count is corrected", async () 
 test("mark read: chosen ones or all; never below zero; others' notices are untouched", async () => {
   await setup();
   addUser("x");
-  world.seed("notifications/poster/items/extra", { type: "application", read: false, createdAt: 5 });
+  world.seed("notifications/poster/items/extra", { type: "application", read: false, createdAt: Date.now() - 5 });
   world.seed("notifications/poster", { unread: 2 });
   const first = (await bell("poster")).notifications[0].id;
 

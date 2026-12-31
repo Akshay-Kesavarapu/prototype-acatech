@@ -66,7 +66,7 @@ test('a partial UI deletion is retried by cleanup without duplicate notices or c
   assert.ok(world.get('jobDeletions/j1'));
   assert.equal(notes('a1').length, 1);
   world.failRecursiveDelete = false;
-  const summary = await fns.cleanupExpiredContent({});
+  const summary = await fns.dailyCleanup({});
   assert.deepEqual(summary.failed, []);
   assert.equal(world.get('jobs/j1'), undefined);
   assert.equal(world.get('jobDeletions/j1'), undefined);
@@ -75,7 +75,7 @@ test('a partial UI deletion is retried by cleanup without duplicate notices or c
   assert.equal(notes('poster').length, 1);
 });
 
-test('frequent cleanup removes just-ended trainings and removed jobs silently, leaving read-only chat waits intact', async () => {
+test('daily cleanup removes just-ended trainings and removed jobs silently, leaving read-only chat waits intact', async () => {
   Object.assign(world.get('jobs/j1'), { removed: true, removedAt: Date.now() - 1000 });
   seedApp('a1');
   seedJob('live');
@@ -85,7 +85,7 @@ test('frequent cleanup removes just-ended trainings and removed jobs silently, l
   world.seed('trainings/t1', { title: 'Ended now', endAt: Date.now() - 1000 });
   world.seed('trainings/future', { title: 'Still running', endAt: Date.now() + DAY });
   world.seed('trainings/t1/enrollments/a1', { uid: 'a1', status: 'joined' });
-  const summary = await fns.cleanupExpiredContent({});
+  const summary = await fns.dailyCleanup({});
   assert.deepEqual(summary.failed, []);
   assert.equal(summary.jobsDeleted, 1);
   assert.equal(summary.trainingsDeleted, 1);
@@ -151,8 +151,8 @@ test('deletion reaches applicants beyond the first page and retains learning his
   assert.equal(notes('candidate_119').length, 1);
   assert.equal(world.listGroup('applications').length, 0);
   world.seed('trainings/large', { title: 'Large class', endAt: Date.now() - 1000 });
-  for (let i = 0; i < 505; i++) world.seed(`trainings/large/enrollments/learner_${i}`, { status: 'joined' });
-  await fns.cleanupExpiredContent({});
+  for (let i = 0; i < 505; i++) { addUser(`learner_${i}`); world.seed(`trainings/large/enrollments/learner_${i}`, { status: 'joined' }); }
+  await fns.dailyCleanup({});
   assert.equal(world.listGroup('learningHistory').length, 505);
   assert.equal(world.get('trainings/large'), undefined);
 });

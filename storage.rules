@@ -22,6 +22,7 @@ service firebase.storage {
       allow create: if resource == null && verified()
         && notStaff()
         && request.auth.uid == uid
+        && !firestore.exists(/databases/(default)/documents/driveFiles/$(uid)/files/$(fileId))
         && fileId.matches('[A-Za-z0-9_-]{1,128}')
         && request.resource.size > 0
         && request.resource.size < 10 * 1024 * 1024

@@ -1,5 +1,10 @@
 # Complete cleanup review — 31 December 2026
 
+> Historical audit snapshot. The subsequently approved implementation is documented
+> in [DATA-RETENTION.md](DATA-RETENTION.md); use its
+> [deployment guide](DEPLOY-RETENTION-AND-EDITS.md) for the current release.
+
+
 ## Final requested change
 
 The local version expires **rejected/withdrawn applications and their conversations

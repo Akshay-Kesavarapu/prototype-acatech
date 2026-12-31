@@ -165,7 +165,7 @@ test('a stale token cannot recreate a deleted profile', async () => {
   world.get('users/u1').deleteAfter = Date.now() - 1000;
   await fns.dailyCleanup({});
   const accounts = loadFolder('functions-accounts');
-  await expectCode(accounts.syncMyAccount(asUser('u1', { data: { displayName: 'Old session' } })), 'failed-precondition');
+  await expectCode(accounts.syncMyAccount(asUser('u1', { data: { displayName: 'Old session' } })), 'unauthenticated');
   assert.equal(world.get('users/u1'), undefined);
   assert.equal(world.get('accountDeletions/u1').status, 'deleted');
 });

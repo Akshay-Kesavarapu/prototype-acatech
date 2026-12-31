@@ -9,6 +9,11 @@ const { getStorage } = require("firebase-admin/storage");
 const { getAuth } = require("firebase-admin/auth");
 const { prepareInbox, writeInbox, inboxRef } = require('./lib/dms');
 const { CHAT_RETENTION_DAYS, createChatCleanup } = require('./lib/chat-cleanup');
+const { DAY, millis, cacheBirth, firstPublication, jobDeadline, jobExpired, assertJobLive, documents, all, attempt } = require('./lib/retention');
+const { syncJobLabels } = require('./lib/message-edits');
+const { prepareRelease } = require('./lib/interview-release');
+const { purgeDriveFile } = require('./lib/file-cleanup');
+const { preserveTrainingRecords } = require('./lib/training-deletion');
 
 const {
   STAFF_ROLES,
@@ -34,13 +39,9 @@ const REPOST_GAP_MS = 2 * 60 * 60 * 1000;
 // Each posting time of a job is one message in its group. The newest 50 are kept.
 const MAX_POSTED_TIMES = 50;
 const DAY_MS = 24 * 60 * 60 * 1000;
-// Owner decision: rejected/withdrawn applications and their chats expire after 5 days
-// (unless it is reported; the scheduled clean-up must skip chats with an open report).
+// Rejected/withdrawn application content expires after five days. Reports are
+// independent records and never extend the job's absolute lifetime.
 const READ_ONLY_CHAT_DAYS = CHAT_RETENTION_DAYS;
-// Owner decision: a job with no activity (posting, repost, new application, decision) for
-// 60 days is removed by the daily clean-up; the poster is warned 3 days before.
-const JOB_QUIET_DAYS = 60;
-const JOB_QUIET_WARNING_DAYS = 3;
 // Ended trainings have no extra retention period; payments and learning history are preserved.
 const MESSAGE_MAX_CHARS = 2000;
 const MESSAGE_MIN_GAP_MS = 1000; // one message per second per person
@@ -210,8 +211,8 @@ function writeChatNotification(transaction, db, recipientId, prepared, fields) {
 // block: null, "you" (the viewer blocked the other person) or "them" (the other person
 // blocked the viewer; shown only as "closed" so they are not told).
 function chatState(job, application, block = null) {
-  if (application.chatDeletedAt) return { open: false, reason: "deleted" };
-  if (job.removed) return { open: false, reason: "job_removed" };
+  if (application.chatDeletedAt || expiredApplication(application)) return { open: false, reason: "deleted" };
+  if (job.removed || jobExpired(job)) return { open: false, reason: "job_removed" };
   if ((job.posterDeletionPending || application.posterDeletionPending) && ["applied", "accepted"].includes(application.status)) return { open: false, reason: "poster_deletion_pending" };
   if (application.chatClosedByStaff) return { open: false, reason: "closed_by_staff" };
   if (block === "you") return { open: false, reason: "you_blocked" };
@@ -255,10 +256,10 @@ function readOnlyChatFields(application, now, terminalTransition = false) {
 
 function expiredApplication(data) {
   if (data.expiredApplication === true) return true;
-  if (!data.chatDeletedAt || !['rejected', 'withdrawn'].includes(data.status)) return false;
+  if (!['rejected', 'withdrawn'].includes(data.status)) return false;
   const decided = data.status === 'withdrawn' ? data.withdrawnAt : data.decidedAt;
-  const started = Number(decided) || Number(data.chatReadOnlyAt) || 0;
-  return !started || started + READ_ONLY_CHAT_DAYS * DAY_MS <= Date.now();
+  const started = millis(decided) || millis(data.chatReadOnlyAt) || 0;
+  return started ? started + READ_ONLY_CHAT_DAYS * DAY_MS <= Date.now() : Boolean(data.chatDeletedAt);
 }
 
 // The parts of an application the app shows. Never includes phone or email.
@@ -886,6 +887,8 @@ exports.createJob = onCall(async (request) => {
       // Posted for someone else: no Apply option, their contact is shown instead.
       onBehalf,
       createdAt: now,
+      firstPostedAt: now,
+      expiresAt: now + 60 * DAY_MS,
       // Every time this job was posted (first post, then each repost): one group message each.
       postedTimes: [now],
       // Any change to a job sets updatedAt; the cached feeds use it to pick up changes.
@@ -956,10 +959,11 @@ async function readFeed(db, feedId, { fullQuery, changedQuery, keep, sortKey, si
   const ref = db.collection("feeds").doc(feedId);
   const snapshot = await ref.get();
   const now = Date.now();
-  const feed = snapshot.exists ? snapshot.data() : null;
+  const cached = snapshot.exists ? snapshot.data() : null;
+  const feed = cached && now < cacheBirth(cached, snapshot) + DAY ? cached : null;
 
   if (feed && now - Number(feed.builtAt) < ttl) {
-    return { items: feed.items || [], mayHaveMore: Boolean(feed.mayHaveMore) };
+    return { items: (feed.items || []).filter(keep), mayHaveMore: Boolean(feed.mayHaveMore) };
   }
 
   const toItem = doc => ({ id: doc.id, ...doc.data() });
@@ -988,7 +992,7 @@ async function readFeed(db, feedId, { fullQuery, changedQuery, keep, sortKey, si
     items = list.slice(0, size);
   }
 
-  await ref.set({ items, mayHaveMore, builtAt: now });
+  await ref.set({ items, mayHaveMore, builtAt: now, cacheCreatedAt: feed ? cacheBirth(feed, snapshot) : now });
   return { items, mayHaveMore };
 }
 
@@ -998,7 +1002,7 @@ function openJobsFeed(db) {
     fullQuery: () => jobs.where("removed", "==", false).where("closed", "==", false)
       .orderBy("createdAt", "desc"),
     changedQuery: since => jobs.where("updatedAt", ">", since),
-    keep: job => !job.removed && !job.closed,
+    keep: job => !job.removed && !job.closed && !jobExpired(job),
     sortKey: job => Number(job.createdAt) || 0,
     size: JOBS_FEED_SIZE,
     ttl: JOB_FEED_TTL_MS
@@ -1011,7 +1015,7 @@ function groupJobsFeed(db, groupId) {
     fullQuery: () => jobs.where("groupId", "==", groupId).where("removed", "==", false)
       .orderBy("createdAt", "desc"),
     changedQuery: since => jobs.where("groupId", "==", groupId).where("updatedAt", ">", since),
-    keep: job => !job.removed && job.groupId === groupId,
+    keep: job => !job.removed && !jobExpired(job) && job.groupId === groupId,
     sortKey: job => Number(job.createdAt) || 0,
     size: GROUP_FEED_SIZE,
     ttl: JOB_FEED_TTL_MS
@@ -1070,7 +1074,7 @@ exports.getPublicJobs = onCall(async (request) => {
     hasMore = feed.items.length > PAGE_SIZE || feed.mayHaveMore;
   }
 
-  return { success: true, jobs, nextCursor: nextCursorOf(jobs, hasMore) };
+  return { success: true, jobs: jobs.filter(job => !jobExpired(job)), nextCursor: nextCursorOf(jobs, hasMore) };
 });
 
 // A group's posts, newest first (the website shows them WhatsApp-style, newest at the bottom).
@@ -1099,7 +1103,7 @@ exports.getGroupJobs = onCall(async (request) => {
     hasMore = feed.items.length > jobs.length || feed.mayHaveMore;
   }
 
-  return { success: true, jobs, nextCursor: nextCursorOf(jobs, hasMore) };
+  return { success: true, jobs: jobs.filter(job => !jobExpired(job)), nextCursor: nextCursorOf(jobs, hasMore) };
 });
 
 // The groups list, most recently active first (like WhatsApp), with each group's latest
@@ -1158,7 +1162,7 @@ exports.getMyJobs = onCall(async (request) => {
 
   return {
     success: true,
-    jobs: snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).filter(job => !job.removed)
+    jobs: snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).filter(job => !job.removed && !jobExpired(job))
   };
 });
 
@@ -1242,6 +1246,7 @@ exports.saveDriveFileMetadata = onCall(async (request) => {
     const existing = await transaction.get(fileRef);
     if (existing.exists) {
       const saved = existing.data();
+      if (saved.deleting) throw new HttpsError("failed-precondition", "This file is being deleted.");
       if (saved.ownerId === uid && saved.name === name && saved.size === actualSize && saved.contentType === storedType) return;
       throw new HttpsError("already-exists", "This file is already registered.");
     }
@@ -1290,6 +1295,7 @@ exports.createJobApplication = onCall(async (request) => {
     const jobSnapshot = await transaction.get(jobRef);
     const resumeSnapshot = await transaction.get(resumeRef);
     const existingApplication = await transaction.get(applicationRef);
+    const previousReceipt = await transaction.get(jobRef.collection('applicationReceipts').doc(uid));
     const posterProfile = jobSnapshot.exists
       ? await readProfile(transaction, db, jobSnapshot.data().posterId) : {};
 
@@ -1308,11 +1314,12 @@ exports.createJobApplication = onCall(async (request) => {
         "The selected resume was not found in your Resume Drive."
       );
     }
-    if (existingApplication.exists) {
+    if (existingApplication.exists || previousReceipt.exists) {
       throw new HttpsError("already-exists", "You have already applied for this job.");
     }
 
     const job = jobSnapshot.data();
+    assertJobLive(job);
     if (['deletion_pending', 'deleting'].includes(posterProfile.status)) {
       throw new HttpsError('failed-precondition', 'The poster has requested account deletion. This job is closed.', { reason: 'POSTER_DELETION_PENDING' });
     }
@@ -1409,10 +1416,16 @@ exports.getMyJobApplications = onCall(async (request) => {
     throw error;
   }
 
-  return {
-    success: true,
-    sent: sent.docs.filter(doc => !expiredApplication(doc.data())).map(doc => publicApplication(doc.id, doc.data())),
-    received: received.docs.filter(doc => !expiredApplication(doc.data())).map(doc => ({ ...publicApplication(doc.id, doc.data()), seenByPoster: doc.data().seenByPoster === true }))
+  const jobs = new Map();
+  for (const doc of [...sent.docs, ...received.docs]) {
+    const id = doc.data().jobId;
+    if (id && !jobs.has(id)) jobs.set(id, (await db.collection('jobs').doc(id).get()).data());
+  }
+  const visible = doc => !expiredApplication(doc.data()) && jobs.get(doc.data().jobId) && !jobs.get(doc.data().jobId).removed && !jobExpired(jobs.get(doc.data().jobId));
+  const item = doc => publicApplication(doc.id, { ...doc.data(), jobTitle: jobs.get(doc.data().jobId)?.title || doc.data().jobTitle });
+  return { success: true,
+    sent: sent.docs.filter(visible).map(item),
+    received: received.docs.filter(visible).map(doc => ({ ...item(doc), seenByPoster: doc.data().seenByPoster === true }))
   };
 });
 
@@ -1459,6 +1472,7 @@ exports.decideApplication = onCall(async (request) => {
       throw new HttpsError("not-found", "This application no longer exists.");
     }
     const job = jobSnapshot.data();
+    assertJobLive(job);
     const application = applicationSnapshot.data();
 
     if (job.posterId !== uid) {
@@ -1474,6 +1488,7 @@ exports.decideApplication = onCall(async (request) => {
       throw new HttpsError("failed-precondition", "All spots are already filled.");
     }
 
+    const release = decision === "rejected" ? await prepareRelease(transaction, jobRef, applicantId, now) : () => {};
     const spotsFilled = (Number(job.spotsFilled) || 0) + (decision === "accepted" ? 1 : 0);
     const changes = {
       status: decision,
@@ -1482,8 +1497,9 @@ exports.decideApplication = onCall(async (request) => {
       ...(decision === "rejected" ? readOnlyChatFields(application, now, true) : {})
     };
 
+    release();
     transaction.update(applicationRef, changes);
-    // A decision counts as activity for the 60-day clock (owner decision).
+    // Activity is display metadata; it cannot extend expiresAt.
     transaction.update(jobRef, { spotsFilled, lastActivity: now, updatedAt: now });
     notify(transaction, db, applicantId, {
       type: decision === "accepted" ? "application_accepted" : "application_rejected",
@@ -1505,7 +1521,7 @@ exports.decideApplication = onCall(async (request) => {
 });
 
 // The applicant withdraws. Withdrawing an accepted application frees its spot.
-// Withdrawing is not "activity" for the 60-day clock (owner's list does not include it).
+// Withdrawing cannot extend the job deadline.
 exports.withdrawApplication = onCall(async (request) => {
   const uid = requireVerified(request);
   const jobId = cleanId(request.data?.jobId, "job");
@@ -1524,6 +1540,7 @@ exports.withdrawApplication = onCall(async (request) => {
       throw new HttpsError("not-found", "This application no longer exists.");
     }
     const job = jobSnapshot.data();
+    assertJobLive(job);
     const application = applicationSnapshot.data();
     const posterProfile = await readProfile(transaction, db, job.posterId);
 
@@ -1531,8 +1548,9 @@ exports.withdrawApplication = onCall(async (request) => {
       throw new HttpsError("failed-precondition", "This application can no longer be withdrawn.");
     }
 
+    const release = await prepareRelease(transaction, jobRef, uid, now);
     const { changes, spotsFilled } =
-      applyWithdrawal(transaction, db, { jobRef, job, applicationRef, application, now, posterProfile });
+      applyWithdrawal(transaction, db, { jobRef, job, applicationRef, application, now, posterProfile, release });
 
     return {
       application: publicApplication(uid, { ...application, ...changes }),
@@ -1546,10 +1564,11 @@ exports.withdrawApplication = onCall(async (request) => {
 // Withdraws one application inside a transaction (after all reads): frees an accepted spot,
 // starts the 5-day rejected/withdrawn cleanup countdown and tells the poster. Shared by withdrawApplication and
 // deleteDriveFile.
-function applyWithdrawal(transaction, db, { jobRef, job, applicationRef, application, now, note, posterProfile = null }) {
+function applyWithdrawal(transaction, db, { jobRef, job, applicationRef, application, now, note, posterProfile = null, release = () => {} }) {
   const wasAccepted = application.status === "accepted";
   const spotsFilled = Math.max(0, (Number(job.spotsFilled) || 0) - (wasAccepted ? 1 : 0));
 
+  release();
   const changes = { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now, true) };
   transaction.update(applicationRef, changes);
   if (wasAccepted) {
@@ -1587,6 +1606,7 @@ exports.closeJob = onCall(async (request) => {
       throw new HttpsError("not-found", "This job no longer exists.");
     }
     const job = jobSnapshot.data();
+    assertJobLive(job);
     if (job.posterId !== uid) {
       throw new HttpsError("permission-denied", "Only the person who posted this job can close it.");
     }
@@ -1627,6 +1647,7 @@ exports.repostJob = onCall(async (request) => {
       throw new HttpsError("not-found", "This job no longer exists.");
     }
     const job = jobSnapshot.data();
+    assertJobLive(job);
     if (job.posterId !== uid) {
       throw new HttpsError("permission-denied", "Only the person who posted this job can repost it.");
     }
@@ -1661,7 +1682,8 @@ exports.repostJob = onCall(async (request) => {
     const update = {
       createdAt: now,
       postedTimes: [...earlierTimes, now].slice(-MAX_POSTED_TIMES),
-      firstPostedAt: Number(job.firstPostedAt) || earlierTimes[0] || lastPosted,
+      firstPostedAt: firstPublication(job),
+      expiresAt: jobDeadline(job),
       lastRepostAt: now,
       repostCount: (Number(job.repostCount) || 0) + 1,
       updatedAt: now,
@@ -1685,6 +1707,10 @@ exports.repostJob = onCall(async (request) => {
 // A durable task makes the physical purge retryable after a partial failure.
 const jobLifecycle = require('./lib/job-lifecycle')({ notify, bucketName: STORAGE_BUCKET });
 const chatCleanup = createChatCleanup();
+const dataCleanup = require('./lib/data-cleanup')();
+async function reconcileJobEdits(db, now, summary) {
+  for await (const doc of all(db.collection('jobs').where('editSyncPending', '==', true))) await attempt(summary, doc.ref.path, jobDeadline(doc.data()), () => syncJobLabels(db, doc.id));
+}
 const removeJobNow = (db, options) => jobLifecycle.remove(db, options);
 
 // Permanently removes the job and its related data, retaining independent reports.
@@ -1730,6 +1756,12 @@ exports.getResumeLink = onCall(async (request) => {
     throw new HttpsError("not-found", "This application no longer exists.");
   }
   const application = applicationSnapshot.data();
+  if (expiredApplication(application) || application.chatDeletedAt) throw new HttpsError('not-found', 'This application has expired.');
+  const parent = await db.collection('jobs').doc(jobId).get();
+  if (!parent.exists) throw new HttpsError('not-found', 'Job not found.');
+  assertJobLive(parent.data());
+  const resume = application.fileId ? await db.collection('driveFiles').doc(application.applicantId).collection('files').doc(application.fileId).get() : null;
+  if (!resume?.exists || resume.data().deleting) throw new HttpsError('not-found', 'The resume file was deleted.');
 
   if (application.posterId !== uid && application.applicantId !== uid) {
     throw new HttpsError("permission-denied", "You cannot open this resume.");
@@ -1769,6 +1801,7 @@ async function loadThread(reader, db, uid, jobId, applicantId) {
     throw new HttpsError("not-found", "This chat no longer exists.");
   }
   const job = jobSnapshot.data();
+  if (jobExpired(job)) throw new HttpsError("failed-precondition", "This job has expired.", { reason: "JOB_EXPIRED" });
   const application = applicationSnapshot.data();
   if (uid !== applicantId && uid !== job.posterId) {
     throw new HttpsError("permission-denied", "You are not part of this chat.");
@@ -1860,6 +1893,8 @@ exports.getJobMessages = onCall(async (request) => {
   const viewerProfile = await loadActiveProfile(uid);
   const jobId = cleanId(request.data?.jobId, "job");
   const applicantId = cleanId(request.data?.applicantId, "applicant");
+  const editsCheckedAt = Date.now();
+  const editsSince = request.data?.editsSince;
   const after = Number(request.data?.after) || 0;
   const before = request.data?.before;
 
@@ -1887,7 +1922,14 @@ exports.getJobMessages = onCall(async (request) => {
 
   let messages = [];
   let nextBefore = null;
-  if (state.reason !== "deleted") {
+  const changedMessages = [];
+  const serialize = doc => {
+    const data = doc.data();
+    return { id: doc.id, senderId: data.senderId, text: data.text, sentAt: Number(data.sentAt) || 0, editedAt: Number(data.editedAt) || null, jobId, jobTitle: job.title || application.jobTitle || 'Job posting',
+      ...(data.kind === 'interview_invitation' ? { kind: data.kind } : {}),
+      ...(data.kind === 'interview_confirmation' ? { kind: data.kind, interview: data.interview } : {}) };
+  };
+  if (!['deleted', 'job_removed'].includes(state.reason)) {
     const direction = after > 0 ? "asc" : "desc";
     let query = threadRef.collection("messages").orderBy("sentAt", direction).orderBy(FieldPath.documentId(), direction);
     if (deletedBefore) query = query.where('sentAt', '>', deletedBefore);
@@ -1901,20 +1943,23 @@ exports.getJobMessages = onCall(async (request) => {
       const oldest = docs[docs.length - 1];
       nextBefore = { at: Number(oldest.data().sentAt), id: oldest.id };
     }
-    messages = docs.map(doc => {
-      const data = doc.data();
-      return { id: doc.id, senderId: data.senderId, text: data.text, sentAt: Number(data.sentAt) || 0, jobId, jobTitle: job.title || application.jobTitle || 'Job posting',
-        ...(data.kind === 'interview_invitation' ? { kind: data.kind } : {}),
-        ...(data.kind === 'interview_confirmation' ? { kind: data.kind, interview: data.interview } : {}) };
-    });
+    messages = docs.map(serialize);
+    if (Number.isFinite(editsSince)) {
+      const since = Math.max(0, Math.min(editsCheckedAt, editsSince) - 1000);
+      for await (const doc of documents(threadRef.collection('messages').where('editedAt', '>=', since).orderBy('editedAt', 'asc'))) {
+        if (Number(doc.data().sentAt) > deletedBefore) changedMessages.push(serialize(doc));
+      }
+    }
     if (direction === "desc") messages.reverse();
   }
 
   return {
     success: true,
     messages,
+    changedMessages, editsCheckedAt,
     nextBefore,
     chat: {
+      jobTitle: job.title || application.jobTitle || 'Job posting',
       open: state.open,
       reason: state.reason,
       deleteAfter: Number(application.chatDeleteAfter) || null,
@@ -1972,27 +2017,27 @@ exports.deleteDriveFile = onCall(async (request) => {
       const jobSnapshot = await transaction.get(jobRef);
       const posterProfile = jobSnapshot.exists
         ? await readProfile(transaction, db, jobSnapshot.data().posterId) : {};
-      pairs.push({ applicationSnapshot, jobSnapshot, jobRef, posterProfile });
+      const release = await prepareRelease(transaction, jobRef, uid, now);
+      pairs.push({ applicationSnapshot, jobSnapshot, jobRef, posterProfile, release });
     }
 
     let count = 0;
-    for (const { applicationSnapshot, jobSnapshot, jobRef, posterProfile } of pairs) {
+    for (const { applicationSnapshot, jobSnapshot, jobRef, posterProfile, release } of pairs) {
       const application = applicationSnapshot.exists ? applicationSnapshot.data() : null;
       if (!application || !jobSnapshot.exists) continue;
       if (application.status !== "applied" && application.status !== "accepted") continue;
       applyWithdrawal(transaction, db, {
         jobRef, job: jobSnapshot.data(), applicationRef: applicationSnapshot.ref, application, now,
         note: "They deleted the resume they applied with.",
-        posterProfile
+        posterProfile, release
       });
       count += 1;
     }
-    transaction.delete(fileRef);
+    transaction.update(fileRef, { deleting: true, deletionRequestedAt: millis(fileSnapshot.data().deletionRequestedAt) || now });
     return count;
   });
 
-  const storagePath = `drive/${uid}/${fileId}`;
-  await getStorage().bucket(STORAGE_BUCKET).file(storagePath).delete().catch(() => {});
+  await purgeDriveFile(db, STORAGE_BUCKET, uid, fileId);
 
   return { success: true, withdrawn, usedBytes: await driveBytesUsed(uid), quotaBytes: DRIVE_QUOTA_BYTES };
 });
@@ -2060,8 +2105,9 @@ exports.getMyNotifications = onCall(async (request) => {
     const snapshot = await transaction.get(items.orderBy("createdAt", "desc").limit(NOTIFICATIONS_KEPT + 100));
     const ordered = snapshot.docs.slice().sort((a, b) =>
       publicNotification(b.id, b.data()).createdAt - publicNotification(a.id, a.data()).createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-    const kept = ordered.slice(0, NOTIFICATIONS_KEPT);
-    const old = ordered.slice(NOTIFICATIONS_KEPT);
+    const kept = ordered.filter(doc => notificationTimestamp(doc.data().createdAt) > Date.now() - 30 * DAY).slice(0, NOTIFICATIONS_KEPT);
+    const keptIds = new Set(kept.map(doc => doc.id));
+    const old = ordered.filter(doc => !keptIds.has(doc.id));
 
     const unread = kept.filter(doc => doc.data().read !== true).length;
     old.forEach(doc => transaction.delete(doc.ref));
@@ -2197,7 +2243,7 @@ exports.submitReport = onCall(async (request) => {
     let reportedUserId;
     if (targetType === "chat") {
       const thread = await loadThread(transaction, db, uid, jobId, applicantId);
-      if (thread.application.chatDeletedAt) throw new HttpsError('failed-precondition', 'This chat has already been deleted.');
+      if (thread.application.chatDeletedAt || expiredApplication(thread.application)) throw new HttpsError('failed-precondition', 'This chat has already been deleted.');
       job = thread.job;
       applicationRef = thread.jobRef.collection("applications").doc(applicantId);
       reportedUserId = uid === applicantId ? job.posterId : applicantId;
@@ -2219,7 +2265,7 @@ exports.submitReport = onCall(async (request) => {
     const now = Date.now();
     // The earlier, closed report is kept under its own ID with staff's outcome and note.
     if (existing.exists) {
-      const archiveId = `${reportId}_${Number(existing.data().createdAt) || now}`;
+      const archiveId = `${reportId}_${millis(existing.data().createdAt) || now}`;
       transaction.set(db.collection("reports").doc(archiveId), { ...existing.data(), id: archiveId });
     }
     transaction.set(reportRef, {
@@ -2235,7 +2281,8 @@ exports.submitReport = onCall(async (request) => {
       category,
       details,
       status: "open",
-      createdAt: now,
+      submittedAt: millis(existing.data()?.submittedAt) || millis(existing.data()?.createdAt) || now,
+      createdAt: Number(existing.data()?.createdAt) || now,
       updatedAt: now
     });
     if (applicationRef) {
@@ -2308,7 +2355,7 @@ exports.getReportedJob = onCall(async (request) => {
   if (!reportSnapshot.exists) throw new HttpsError("not-found", "This report could not be found.");
   const report = reportSnapshot.data();
   const jobSnapshot = await db.collection("jobs").doc(report.jobId).get();
-  if (!jobSnapshot.exists) return { success: true, job: null };
+  if (!jobSnapshot.exists || jobExpired(jobSnapshot.data())) return { success: true, job: null };
   const j = jobSnapshot.data();
   return {
     success: true,
@@ -2335,10 +2382,11 @@ exports.getReportedChat = onCall(async (request) => {
   }
 
   const jobRef = db.collection("jobs").doc(report.jobId);
-  const [jobSnapshot, messagesSnapshot] = await Promise.all([
+  const [jobSnapshot, messagesSnapshot, application] = await Promise.all([
     jobRef.get(),
     jobRef.collection("threads").doc(report.applicantId).collection("messages")
-      .orderBy("sentAt", "asc").limit(2000).get()
+      .orderBy("sentAt", "asc").limit(2000).get(),
+    jobRef.collection("applications").doc(report.applicantId).get()
   ]);
   const job = jobSnapshot.exists ? jobSnapshot.data() : {};
   const names = { [report.reporterId]: report.reporterName, [report.reportedUserId]: report.reportedName };
@@ -2358,7 +2406,7 @@ exports.getReportedChat = onCall(async (request) => {
     jobTitle: job.title || report.jobTitle || "",
     posterId: job.posterId || null,
     applicantId: report.applicantId,
-    messages: messagesSnapshot.docs.map(doc => {
+    messages: (jobSnapshot.exists && !jobExpired(job) && application.exists && !expiredApplication(application.data()) && !application.data().chatDeletedAt ? messagesSnapshot.docs : []).map(doc => {
       const m = doc.data();
       return {
         id: doc.id,
@@ -2620,6 +2668,7 @@ const publicTrainingRequest = (data, { forStaff }) => {
     status: data.status,
     rejectReason: data.rejectReason || "",
     trainingId: data.trainingId || null,
+    courseDeletedAt: millis(data.courseDeletedAt) || null,
     createdAt: Number(data.createdAt) || 0,
     decidedAt: Number(data.decidedAt) || null
   };
@@ -2835,7 +2884,7 @@ exports.getMyLearning = onCall(async (request) => {
   }));
   // Trainings removed by the daily clean-up: a short record shown under "Completed".
   const history = await db.collection("users").doc(uid).collection("learningHistory").limit(500).get();
-  const completed = history.docs.map(doc => doc.data()).sort((a, b) => (Number(b.completedAt) || 0) - (Number(a.completedAt) || 0));
+  const completed = history.docs.map(doc => ({ ...doc.data(), completedAt: millis(doc.data().completedAt) || millis(doc.createTime) })).filter(item => millis(item.completedAt) + 365 * DAY > Date.now()).sort((a, b) => (Number(b.completedAt) || 0) - (Number(a.completedAt) || 0));
   return { success: true, items: items.filter(Boolean).sort((a, b) => b.joinedAt - a.joinedAt), completed };
 });
 
@@ -2850,6 +2899,7 @@ exports.getTrainingLink = onCall(async (request) => {
     trainingRef.get(), trainingRef.collection("enrollments").doc(uid).get(), trainingRef.collection("private").doc("link").get()
   ]);
   if (!trainingSnapshot.exists) throw new HttpsError("not-found", "This training could not be found.");
+  if (trainingSnapshot.data().deleting || millis(trainingSnapshot.data().endAt) <= Date.now()) throw new HttpsError("failed-precondition", "This training has ended.");
   const allowed = isStaffCaller(request, profile) || trainingSnapshot.data().trainerId === uid ||
     (enrollment.exists && ["joined", "paid"].includes(enrollment.data().status));
   if (!allowed) throw new HttpsError("permission-denied", "Join the training to see its session link.");
@@ -2869,6 +2919,7 @@ exports.setTrainingLink = onCall(async (request) => {
   await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(trainingRef);
     if (!snapshot.exists) throw new HttpsError("not-found", "This training could not be found.");
+    if (snapshot.data().deleting || millis(snapshot.data().endAt) <= Date.now()) throw new HttpsError("failed-precondition", "This training has ended.");
     transaction.set(trainingRef.collection("private").doc("link"), { link, setBy: actor.uid, setAt: Date.now() });
     await writeAudit(transaction, { actor, action: "setTrainingLink", targetType: "training", targetId: trainingId, detail: {} });
   });
@@ -2879,16 +2930,8 @@ exports.setTrainingLink = onCall(async (request) => {
 // ── Daily clean-up (owner decisions, 19 Dec 2026) ────────────────────────────
 // Runs every day at 03:00 India time. Each step handles a limited number of items per run;
 // anything left over is picked up the next day.
-//  1. Warn posters 3 days before a quiet job is removed (day 57).
-//  2. Remove jobs after 60 days without activity, only if the poster was warned at least
-//     3 days earlier (so jobs that were already old when this started still get a warning).
-//  Rejected/withdrawn cleanup runs only in cleanupExpiredContent (5 days).
-//  4. Permanently delete removed jobs and their related data, retaining only reports.
-//  5. Delete trainings after their last session without an extra retention period. People who joined keep a short
-//     "Completed" record in My Learning. A training with payments is never deleted here.
-//  6. Delete job attachments that no live job uses (uploads that were never posted).
-//  Before these: delete accounts whose 7-day wait is over (see "Delete account").
-const CLEANUP_BATCH = 200;
+// All routine content and upload retention runs once daily at 03:00 IST.
+// Expiry is determined from source records, independently of retry checkpoints.
 const ORPHAN_FILE_GRACE_MS = DAY_MS;
 const SYSTEM_ACTOR = { uid: "system", role: "system", email: "" };
 
@@ -2901,118 +2944,82 @@ async function deleteRefs(db, refs) {
   }
 }
 
-// Reads a query page by page (oldest first), so items that must be skipped today (reported,
-// warned but not yet due, paid trainings) can never block the ones behind them.
-// Reads at most CLEANUP_PAGES pages per run.
-const CLEANUP_PAGES = 10;
-async function* pagesOf(query, field) {
-  let after;
-  for (let page = 0; page < CLEANUP_PAGES; page++) {
-    const next = after === undefined ? query : query.startAfter(after);
-    const snapshot = await next.limit(CLEANUP_BATCH).get();
-    for (const doc of snapshot.docs) yield doc;
-    if (snapshot.docs.length < CLEANUP_BATCH) return;
-    after = snapshot.docs[snapshot.docs.length - 1];
-  }
-}
-
-async function warnAndRemoveQuietJobs(db, now, summary) {
-  const warnBefore = now - (JOB_QUIET_DAYS - JOB_QUIET_WARNING_DAYS) * DAY_MS;
-  const quietSince = now - JOB_QUIET_DAYS * DAY_MS;
-  // A little slack, because the run does not start at exactly the same second every day.
-  const warnedLongEnough = now - JOB_QUIET_WARNING_DAYS * DAY_MS + 2 * 60 * 60 * 1000;
-  const query = db.collection("jobs").where("lastActivity", "<", warnBefore).orderBy("lastActivity", "asc");
-  let done = 0;
-
-  for await (const doc of pagesOf(query, "lastActivity")) {
-    if (done >= CLEANUP_BATCH) break;
-    const job = doc.data();
-    if (job.removed || job.posterDeletionPending) continue;
-    const lastActivity = Number(job.lastActivity) || 0;
-    const warnedAt = Number(job.quietWarnedAt) || 0;
-    const warnedForThisQuiet = warnedAt > lastActivity;
-
-    if (!warnedForThisQuiet) {
-      await db.runTransaction(async (transaction) => {
-        const fresh = await transaction.get(doc.ref);
-        const data = fresh.exists ? fresh.data() : null;
-        if (!data || data.removed || data.posterDeletionPending || (Number(data.lastActivity) || 0) !== lastActivity) return;
-        transaction.update(doc.ref, { quietWarnedAt: now });
-        notify(transaction, db, data.posterId, {
-          type: "job_quiet_warning",
-          title: "Your job will be removed soon",
-          message: `Your job ${data.title || ""} has had no activity for a while and will be removed in ` +
-            `${JOB_QUIET_WARNING_DAYS} days. Repost it to keep it.`,
-          jobId: doc.id
+async function deleteExpiredJobs(db, now, summary) {
+  // Scan the source, not a retry queue or a mutable activity timestamp. Legacy
+  // records receive the same immutable deadline from their earliest publication.
+  const seen = new Set();
+  const due = documents(db.collection('jobs').where('expiresAt', '<', now + 1).orderBy('expiresAt', 'asc'));
+  for (const source of [due, all(db.collection('jobs'))]) for await (const doc of source) {
+    if (seen.has(doc.id)) continue;
+    seen.add(doc.id);
+    const data = doc.data();
+    if (data.removed) continue;
+    const evidence = [firstPublication(data), millis(doc.createTime)].filter(at => at > 0);
+    const first = evidence.length ? Math.min(...evidence) : 0;
+    const expiry = Math.min(jobDeadline(data) || Infinity, first + 60 * DAY);
+    await attempt(summary, doc.ref.path, expiry, async () => {
+      if (expiry <= now) {
+        await removeJobNow(db, { jobId: doc.id, uid: 'system', auto: {}, reason: 'The 60-day job lifetime ended.' });
+        summary.jobsRemoved++;
+      } else if (data.firstPostedAt !== first || data.expiresAt !== expiry) {
+        await db.runTransaction(async tx => {
+          const current = await tx.get(doc.ref);
+          if (current.exists && !current.data().removed) tx.update(doc.ref, { firstPostedAt: first, expiresAt: expiry });
         });
-      });
-      summary.warned++;
-      done++;
-      continue;
-    }
-
-    if (lastActivity < quietSince && warnedAt <= warnedLongEnough) {
-      const removed = await removeJobNow(db, {
-        jobId: doc.id, uid: "system", byStaff: false, actor: null, reason: "", preview: doc, auto: { quietSince }
-      });
-      if (removed) summary.jobsRemoved++;
-      done++;
-    }
+      }
+    });
   }
 }
 
 async function deleteRemovedJobs(db, now, summary) {
   // Finish interrupted UI deletions with their original notification checkpoints.
-  for await (const task of pagesOf(db.collection('jobDeletions').orderBy('createdAt', 'asc'), 'createdAt')) {
-    await jobLifecycle.runDeletion(db, task.id);
-    summary.jobsDeleted++;
-    if (summary.jobsDeleted >= CLEANUP_BATCH) return;
+  for await (const task of all(db.collection('jobDeletions'))) {
+    if (await attempt(summary, task.ref.path, millis(task.data().createdAt), () => jobLifecycle.runDeletion(db, task.id))) summary.jobsDeleted++;
+
   }
-  const query = db.collection('jobs').where('removedAt', '<', now).orderBy('removedAt', 'asc');
-  for await (const doc of pagesOf(query, 'removedAt')) {
-    if (summary.jobsDeleted >= CLEANUP_BATCH) break;
+  const query = db.collection('jobs').where('removed', '==', true);
+  for await (const doc of all(query)) {
+
     if (!doc.data().removed) continue;
-    await removeJobNow(db, { jobId: doc.id, uid: 'system', auto: {} });
-    summary.jobsDeleted++;
+    if (await attempt(summary, doc.ref.path, millis(doc.data().removedAt), () => removeJobNow(db, { jobId: doc.id, uid: 'system', auto: {} }))) summary.jobsDeleted++;
   }
 }
 
 async function deleteEndedTrainings(db, now, summary) {
-  const query = db.collection("trainings").where("endAt", "<", now)
-    .orderBy("endAt", "asc");
-  let done = 0;
-  for await (const doc of pagesOf(query, "endAt")) {
-    if (done >= CLEANUP_BATCH) break;
-    const training = doc.data();
-    // Payment records (step 2) must be kept; a training with payments is left for staff.
-    const payments = await doc.ref.collection("payments").limit(1).get();
-    if (payments.docs.length) { summary.trainingsKept++; continue; }
-
-    const enrollments = await doc.ref.collection('enrollments').get();
-    // Keep batches below Firestore's write limit even for large classes.
-    for (let i = 0; i < enrollments.docs.length; i += 400) {
-      const batch = db.batch();
-      for (const enrollment of enrollments.docs.slice(i, i + 400)) {
-        const e = enrollment.data();
-        if (!['joined', 'paid'].includes(e.status)) continue;
-        const uid = e.uid || enrollment.id;
-        batch.set(db.collection('users').doc(uid).collection('learningHistory').doc(doc.id), {
-          trainingId: doc.id, title: training.title || '', trainerName: training.trainer?.name || '',
-          startDate: training.startDate || '', endDate: training.endDate || '',
-          startTime: training.startTime || '', endTime: training.endTime || '',
-          completedAt: Number(training.endAt) || now
+  for await (const doc of all(db.collection('trainings'))) {
+    const training = doc.data(), endAt = millis(training.endAt) || millis(doc.createTime);
+    if (endAt > now) continue;
+    await attempt(summary, doc.ref.path, endAt, async () => {
+      const exists = await db.runTransaction(async tx => {
+        const current = await tx.get(doc.ref);
+        if (!current.exists) return false;
+        tx.update(doc.ref, { deleting: true });
+        return true;
+      });
+      if (!exists) return;
+      // Financial records are archived independently; they never retain course
+      // content, meeting links or the enrollment tree.
+      await preserveTrainingRecords(db, doc.ref, training.requestId);
+      for await (const enrollment of all(doc.ref.collection('enrollments'))) {
+        const e = enrollment.data(), uid = e.uid || enrollment.id;
+        if (!['joined', 'paid'].includes(e.status) || endAt + 365 * DAY <= now) continue;
+        await db.runTransaction(async tx => {
+          const owner = await tx.get(db.collection('users').doc(uid));
+          if (!owner.exists || owner.data().status === 'deleting') return;
+          tx.set(db.collection('users').doc(uid).collection('learningHistory').doc(doc.id), {
+            trainingId: doc.id, title: training.title || '', trainerName: training.trainer?.name || '',
+            startDate: training.startDate || '', endDate: training.endDate || '',
+            startTime: training.startTime || '', endTime: training.endTime || '', completedAt: endAt
+          });
         });
       }
-      await batch.commit();
-    }
-    await db.recursiveDelete(doc.ref);
-    summary.trainingsDeleted++;
-    done++;
+      await db.recursiveDelete(doc.ref);
+      summary.trainingsDeleted++;
+    });
   }
 }
 
 // List each upload area in pages and retain the cursor between runs.
-const ORPHAN_PAGES = 4;
 const ORPHAN_PAGE_SIZE = 500;
 async function deleteOrphanAttachments(db, now, summary) {
   const bucket = getStorage().bucket(STORAGE_BUCKET);
@@ -3021,7 +3028,7 @@ async function deleteOrphanAttachments(db, now, summary) {
   const tokens = { ...(state.exists ? state.data().pageTokens || {} : {}) };
   for (const area of ["drive", "jobFiles", "groupIcons"]) {
     let pageToken = tokens[area] || undefined;
-    for (let page = 0; page < ORPHAN_PAGES; page++) {
+    for (;;) {
       const list = token => bucket.getFiles({
         prefix: `${area}/`, maxResults: ORPHAN_PAGE_SIZE, pageToken: token, autoPaginate: false
       });
@@ -3036,7 +3043,7 @@ async function deleteOrphanAttachments(db, now, summary) {
     }
     tokens[area] = pageToken || null;
   }
-  await stateRef.set({ pageTokens: tokens, orphanCheckedAt: now }, { merge: true });
+  await stateRef.set({ pageTokens: tokens, orphanCheckedAt: now, processingCreatedAt: millis(state.data()?.processingCreatedAt) || millis(state.createTime) || now }, { merge: true });
 }
 
 // Keep registered drive files even when they have never been attached to an application.
@@ -3090,7 +3097,7 @@ async function deleteOrphanFileDocuments(db, now, summary) {
   const previousPath = state.exists ? state.data().lastPath : null;
   let cursor = previousPath ? db.doc(previousPath) : null;
   const bucket = getStorage().bucket(STORAGE_BUCKET);
-  for (let page = 0; page < ORPHAN_PAGES; page++) {
+  for (;;) {
     let query = db.collectionGroup("files").orderBy(FieldPath.documentId()).limit(ORPHAN_PAGE_SIZE);
     if (cursor) query = query.startAfter(cursor);
     const snapshot = await query.get();
@@ -3098,15 +3105,21 @@ async function deleteOrphanFileDocuments(db, now, summary) {
       const match = doc.ref.path.match(/^driveFiles\/([^/]+)\/files\/([^/]+)$/);
       if (!match) continue;
       const data = doc.data();
-      const created = data.createdAt?.toMillis?.() || Number(data.createdAt) || 0;
+      const created = millis(data.createdAt) || millis(doc.createTime);
+      if (data.deleting === true) {
+        await attempt(summary, doc.ref.path, millis(data.deletionRequestedAt), () => purgeDriveFile(db, STORAGE_BUCKET, match[1], match[2]));
+        continue;
+      }
       if (!created || now - created < ORPHAN_FILE_GRACE_MS) continue;
       const [, uid, id] = match;
       try {
         const [exists] = await bucket.file(`drive/${uid}/${id}`).exists();
         if (exists) continue;
-        const applications = await db.collectionGroup("applications").where("fileId", "==", id).limit(1).get();
-        if (applications.docs.length) continue;
-        await doc.ref.delete({ lastUpdateTime: doc.updateTime });
+        await db.runTransaction(async tx => {
+          const fresh = await tx.get(doc.ref);
+          if (fresh.exists) tx.update(doc.ref, { deleting: true, deletionRequestedAt: millis(fresh.data().deletionRequestedAt) || now });
+        });
+        await purgeDriveFile(db, STORAGE_BUCKET, uid, id);
         summary.documentsDeleted++;
       } catch (error) {
         console.error("Could not check or remove orphan file document:", doc.ref.path, error);
@@ -3116,21 +3129,8 @@ async function deleteOrphanFileDocuments(db, now, summary) {
     if (snapshot.docs.length < ORPHAN_PAGE_SIZE) { cursor = null; break; }
     cursor = snapshot.docs[snapshot.docs.length - 1].ref;
   }
-  await stateRef.set({ lastPath: cursor?.path || null }, { merge: true });
+  await stateRef.set({ lastPath: cursor?.path || null, processingCreatedAt: millis(state.data()?.processingCreatedAt) || millis(state.createTime) || now }, { merge: true });
 }
-
-// Check hourly so uploads become eligible after 24 hours without waiting for the daily run.
-exports.cleanupOrphanUploads = onSchedule(
-  { schedule: "17 * * * *", timeZone: "Asia/Kolkata", timeoutSeconds: 540, memory: "512MiB", retryCount: 0 },
-  async () => {
-    const summary = { filesDeleted: 0, documentsDeleted: 0, failed: [] };
-    await deleteOrphanAttachments(getFirestore(), Date.now(), summary);
-    await deleteOrphanFileDocuments(getFirestore(), Date.now(), summary);
-    console.log("Orphan upload cleanup finished", summary);
-    return summary;
-  }
-);
-
 
 // ── Delete account (owner decisions, 19 Dec 2026) ────────────────────────────
 // A user types DELETE. The account is locked for 7 days (signed out everywhere); signing in
@@ -3140,7 +3140,6 @@ exports.cleanupOrphanUploads = onSchedule(
 // If the person is the trainer of a training that has not ended, admins and super-admins
 // are told (when deletion is asked for, cancelled, and done) and take the training over.
 const ACCOUNT_DELETE_DAYS = 7;
-const ACCOUNTS_PER_RUN = 20;
 const DELETED_NAME = "Deleted user";
 
 const indiaDate = ms => new Date(ms).toLocaleDateString("en-IN",
@@ -3226,7 +3225,7 @@ async function deleteAccountData(db, uid, profile, now) {
       throw new HttpsError("aborted", "Account deletion is already running. Please try again later.");
     }
     transaction.set(userRef, {
-      status: "deleting", deleteAfter: now - 1,
+      status: "deleting", deleteAfter: Math.min(millis(fresh.data()?.deleteAfter) || now - 1, now - 1),
       deletionLease: lease, deletionLeaseUntil: now + 15 * 60 * 1000
     }, { merge: true });
     // Retain a minimal tombstone so an unexpired token cannot recreate the profile.
@@ -3257,8 +3256,10 @@ async function deleteAccountData(db, uid, profile, now) {
         const application = snapshot.data();
         const jobRef = db.collection("jobs").doc(application.jobId);
         const jobSnapshot = await transaction.get(jobRef);
+        const release = await prepareRelease(transaction, jobRef, uid, now);
         const changes = { applicantName: DELETED_NAME, fileId: null, resumeName: "", applicantDeleted: true };
         if (application.status === "applied" || application.status === "accepted") {
+          release();
           Object.assign(changes, { status: "withdrawn", withdrawnAt: now, ...readOnlyChatFields(application, now, true) });
           if (jobSnapshot.exists) {
             const job = jobSnapshot.data();
@@ -3358,7 +3359,7 @@ async function deleteAccountData(db, uid, profile, now) {
     // Keep the scheduler's retry record until Auth and all data cleanup have succeeded.
     const completion = db.batch();
     completion.delete(userRef);
-    completion.set(db.collection('accountDeletions').doc(uid), { status: 'deleted', updatedAt: Date.now() });
+    completion.set(db.collection('accountDeletions').doc(uid), { status: 'deleted', deletedAt: Date.now(), updatedAt: Date.now() });
     await completion.commit();
     return counts;
   } finally {
@@ -3372,11 +3373,9 @@ async function deleteAccountData(db, uid, profile, now) {
 }
 
 async function deleteDueAccounts(db, now, summary) {
-  const snapshot = await db.collection("users").where("deleteAfter", "<", now)
-    .orderBy("deleteAfter", "asc").limit(ACCOUNTS_PER_RUN * 3).get();
-  const due = snapshot.docs.filter(doc => ["deletion_pending", "deleting"].includes(doc.data().status) && typeof doc.data().deleteAfter === "number")
-    .slice(0, ACCOUNTS_PER_RUN);
-  for (const doc of due) {
+  const query = db.collection('users').where('deleteAfter', '<', now).orderBy('deleteAfter', 'asc');
+  for await (const doc of documents(query)) {
+    if (!['deletion_pending', 'deleting'].includes(doc.data().status)) continue;
     try {
       // Competes with cancellation on the same document: whichever commits first wins.
       const claimed = await db.runTransaction(async transaction => {
@@ -3403,51 +3402,72 @@ exports.dailyCleanup = onSchedule(
   async () => {
     const db = getFirestore();
     const now = Date.now();
-    const summary = { accountsDeleted: 0, warned: 0, jobsRemoved: 0, chatsDeleted: 0, jobsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, filesDeleted: 0, failed: [] };
-    // One step failing must not stop the others.
-    const steps = [
-      ["accounts", deleteDueAccounts],
-      ["quietJobs", warnAndRemoveQuietJobs],
-      ["removedJobs", deleteRemovedJobs],
-      ["trainings", deleteEndedTrainings],
-      ["attachments", deleteOrphanAttachments]
-    ];
-    for (const [name, step] of steps) {
-      try {
-        await step(db, now, summary);
-      } catch (error) {
-        console.error(`Daily clean-up step ${name} failed:`, error);
-        summary.failed.push(name);
+    const summary = { accountsDeleted: 0, warned: 0, jobsRemoved: 0, chatsDeleted: 0, jobsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, filesDeleted: 0, documentsDeleted: 0, failed: [] };
+    let timeoutAlert;
+    const watchdog = setTimeout(() => {
+      summary.failed.push('runtimeBudget');
+      console.error(JSON.stringify({ severity: 'ERROR', event: 'overdue_purge', path: 'dailyCleanup/runtime', message: 'Cleanup reached eight minutes; investigate its runtime budget before the platform timeout.' }));
+      timeoutAlert = dataCleanup.alertFailures(db, Date.now(), summary).catch(error => console.error('Runtime alert delivery failed:', error));
+    }, 8 * 60 * 1000);
+    watchdog.unref?.();
+    try {
+      // One step failing must not stop the others.
+      const steps = [
+        ["accounts", deleteDueAccounts],
+        ["removedJobs", deleteRemovedJobs],
+        ["expiredJobs", deleteExpiredJobs],
+        ["trainings", deleteEndedTrainings],
+        ["chats", chatCleanup.cleanup],
+        ["retention", dataCleanup.cleanup],
+        ["dependentData", require('./lib/dependent-cleanup').cleanup],
+        ["jobEdits", reconcileJobEdits],
+        ["attachments", deleteOrphanAttachments],
+        ["fileDocuments", deleteOrphanFileDocuments]
+      ];
+      for (const [name, step] of steps) {
+        try {
+          await step(db, now, summary);
+        } catch (error) {
+          console.error(`Daily clean-up step ${name} failed:`, error);
+          summary.failed.push(name);
+        }
       }
+      summary.failed = [...new Set(summary.failed)];
+      try { await dataCleanup.alertFailures(db, now, summary); } catch (error) { console.error('Cleanup alert delivery failed:', error); summary.failed.push('staffAlerts'); }
+      await writeAudit(null, { actor: SYSTEM_ACTOR, action: "dailyCleanup", targetType: "system", targetId: "cleanup", detail: {
+        accountsDeleted: summary.accountsDeleted, warned: summary.warned, jobsRemoved: summary.jobsRemoved, chatsDeleted: summary.chatsDeleted,
+        jobsDeleted: summary.jobsDeleted, trainingsDeleted: summary.trainingsDeleted, trainingsKept: summary.trainingsKept,
+        filesDeleted: summary.filesDeleted, failed: summary.failed.join(", ")
+      } });
+      console.log("Daily clean-up finished", summary);
+      return summary;
+    } finally {
+      clearTimeout(watchdog);
+      if (timeoutAlert) await timeoutAlert;
     }
-    await writeAudit(null, { actor: SYSTEM_ACTOR, action: "dailyCleanup", targetType: "system", targetId: "cleanup", detail: {
-      accountsDeleted: summary.accountsDeleted, warned: summary.warned, jobsRemoved: summary.jobsRemoved, chatsDeleted: summary.chatsDeleted,
-      jobsDeleted: summary.jobsDeleted, trainingsDeleted: summary.trainingsDeleted, trainingsKept: summary.trainingsKept,
-      filesDeleted: summary.filesDeleted, failed: summary.failed.join(", ")
-    } });
-    console.log("Daily clean-up finished", summary);
-    return summary;
   }
 );
 
 
-async function reconcilePosterJobs(db) {
-  for await (const doc of pagesOf(db.collection('users').where('jobClosurePending', '==', true).orderBy(FieldPath.documentId()), FieldPath.documentId())) {
-    if (['active', 'deletion_pending'].includes(doc.data().status)) await jobLifecycle.posterWaiting(db, doc.id, doc.data().status === 'deletion_pending');
+async function reconcilePosterJobs(db, now, summary) {
+  for await (const doc of all(db.collection('users').where('jobClosurePending', '==', true))) {
+    if (['active', 'deletion_pending'].includes(doc.data().status)) await attempt(summary, doc.ref.path, null, () => jobLifecycle.posterWaiting(db, doc.id, doc.data().status === 'deletion_pending'));
   }
 }
 
-// No multi-day grace period for removed jobs or ended trainings.
+// This legacy deployment name now repairs account job closure/restoration only.
 exports.cleanupExpiredContent = onSchedule(
   { schedule: '*/15 * * * *', timeZone: 'Asia/Kolkata', timeoutSeconds: 540, memory: '512MiB', retryCount: 0 },
   async () => {
     const db = getFirestore(), now = Date.now();
     const summary = { jobsDeleted: 0, chatsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, failed: [] };
-    for (const [name, step] of [['posterJobs', reconcilePosterJobs], ['removedJobs', deleteRemovedJobs], ['legacyChats', chatCleanup.migrateLegacy], ['chats', chatCleanup.cleanup], ['trainings', deleteEndedTrainings]]) {
+    for (const [name, step] of [['posterJobs', reconcilePosterJobs]]) {
       try { await step(db, now, summary); }
       catch (error) { console.error(`Content cleanup step ${name} failed:`, error); summary.failed.push(name); }
     }
-    console.log('Content cleanup finished', summary);
+    summary.failed = [...new Set(summary.failed)];
+    try { await dataCleanup.alertFailures(db, now, summary); } catch (error) { console.error('Cleanup alert delivery failed:', error); summary.failed.push('staffAlerts'); }
+    console.log('Account job-state reconciliation finished', summary);
     return summary;
   }
 );
@@ -3711,3 +3731,5 @@ async function payReferralIfDue(db, uid) {
     return REFERRAL_BONUS;
   });
 }
+
+Object.assign(exports, require('./lib/message-edits')({ onCall, cleanId, assertNoInviteLinks, loadThread, chatState, blockBetween, cleanOnBehalf }));

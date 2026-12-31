@@ -13,6 +13,15 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('status', 'active') == 'active';
     }
 
+    function beforeDeadline(data) {
+      return data.get('expiresAt', data.get('firstPostedAt', data.get('createdAt', 0)) + 60 * 86400000) > request.time.toMillis();
+    }
+    function liveJob(jobId) {
+      return exists(/databases/$(database)/documents/jobs/$(jobId))
+        && beforeDeadline(get(/databases/$(database)/documents/jobs/$(jobId)).data)
+        && get(/databases/$(database)/documents/jobs/$(jobId)).data.get('removed', false) == false;
+    }
+
     // The signed-in person is the owner of the path they are asking for.
     function owner(uid) { return verified() && request.auth.uid == uid; }
 
@@ -51,7 +60,7 @@ service cloud.firestore {
     // Removed jobs are visible only to their poster and to staff. A list query must
     // therefore include where("removed", "==", false) when a normal user runs it.
     match /jobs/{jobId} {
-      allow read: if verified()
+      allow read: if verified() && beforeDeadline(resource.data)
         && (resource.data.removed == false
             || resource.data.posterId == request.auth.uid
             || isStaff());
@@ -59,7 +68,7 @@ service cloud.firestore {
 
       // Shared availability contains no meeting link or other applicants' identities.
       match /interviewSlots/{planId} {
-        allow read: if verified()
+        allow read: if verified() && liveJob(jobId)
           && get(/databases/$(database)/documents/jobs/$(jobId)).data.removed == false
           && (get(/databases/$(database)/documents/jobs/$(jobId)).data.posterId == request.auth.uid
             || (get(/databases/$(database)/documents/jobs/$(jobId)/applications/$(request.auth.uid)).data.status == 'accepted'
@@ -70,7 +79,7 @@ service cloud.firestore {
       // Applications use the applicant's ID as the document ID: one per person per job.
       // The document itself carries applicantId and posterId, so no extra get() is needed.
       match /applications/{applicantId} {
-        allow read: if verified()
+        allow read: if verified() && liveJob(jobId)
           && (resource.data.applicantId == request.auth.uid
               || resource.data.posterId == request.auth.uid);
         allow write: if false;
@@ -80,7 +89,9 @@ service cloud.firestore {
       // Reads are limited to those two people. ALL writes go through the sendJobMessage
       // function (rate limits, notifications, activity bookkeeping). No direct creates.
       match /threads/{applicantId}/messages/{messageId} {
-        allow read: if verified()
+        allow read: if verified() && liveJob(jobId)
+          && exists(/databases/$(database)/documents/jobs/$(jobId)/applications/$(applicantId))
+          && get(/databases/$(database)/documents/jobs/$(jobId)/applications/$(applicantId)).data.get('chatDeletedAt', 0) == 0
           && (request.auth.uid == applicantId
               || get(/databases/$(database)/documents/jobs/$(jobId)/applications/$(applicantId))
                    .data.posterId == request.auth.uid)
@@ -95,7 +106,7 @@ service cloud.firestore {
     //   collectionGroup("applications").where("applicantId", "==", uid)
     // It needs the collection-group index declared in firestore.indexes.json.
     match /{path=**}/applications/{applicationId} {
-      allow read: if verified() && resource.data.applicantId == request.auth.uid;
+      allow read: if false; // Application lists use the server, which checks each job deadline.
     }
 
     // Resume Drive records: owner only.

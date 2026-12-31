@@ -37,7 +37,7 @@ test("C2: the poster's applications say whether they were seen, and opening the 
 
 test("B1: notifications carry the training they are about", async () => {
   addUser("u1");
-  world.seed("notifications/u1/items/n1", { type: "training_approved", title: "Approved", message: "", read: false, createdAt: 5, trainingId: "t9" });
+  world.seed("notifications/u1/items/n1", { type: "training_approved", title: "Approved", message: "", read: false, createdAt: Date.now(), trainingId: "t9" });
   const res = await fns.getMyNotifications(asUser("u1"));
   assert.equal(res.notifications[0].trainingId, "t9");
 });

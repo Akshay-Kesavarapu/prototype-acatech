@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { world, loadFolder, asUser, addUser, expectCode } = require('./fakes');
 const fns = loadFolder('functions-groups');
 const DAY = 86400000;
-const run = () => fns.cleanupExpiredContent({});
+const run = () => fns.dailyCleanup({});
 beforeEach(() => {
   world.reset(); addUser('poster'); addUser('a1'); addUser('a2');
   world.seed('jobs/j1', { posterId: 'poster', title: 'Trainer', removed: false, closed: false, lastActivity: Date.now() });
@@ -24,8 +24,9 @@ test('5-day rejected/withdrawn cleanup expires old entries, removes Applied rows
   const summary = await run();
   assert.deepEqual(summary.failed, []);
   assert.equal(summary.chatsDeleted, 1);
-  const marker = world.get('jobs/j1/applications/a1');
-  assert.equal(marker.expiredApplication, true);
+  assert.equal(world.get('jobs/j1/applications/a1'), undefined);
+  const marker = world.get('jobs/j1/applicationReceipts/a1');
+  assert.equal(marker.status, 'rejected');
   for (const field of ['fileId', 'resumeName', 'applicantName', 'jobTitle']) assert.equal(marker[field], undefined);
   assert.equal(world.get('jobs/j1/threads/a1'), undefined);
   assert.equal(world.get('jobs/j1/threads/a1/messages/m1'), undefined);
@@ -81,47 +82,46 @@ test('a new rejection is kept five days even if the old closed chat was already 
     assert.equal((await run()).chatsDeleted, 0);
     now += 6 * DAY;
     assert.equal((await run()).chatsDeleted, 1);
-    assert.equal(world.get('jobs/j1/applications/a1').expiredApplication, true);
+    assert.equal(world.get('jobs/j1/applications/a1'), undefined);
     assert.equal((await fns.getMyJobApplications(asUser('a1'))).sent.length, 0);
   } finally { Date.now = originalNow; }
 });
 
 test('old chat-deleted application rows are hidden immediately and compacted by the migration', async () => {
-  seed('a1', { status: 'withdrawn', chatDeletedAt: Date.now() - DAY, chatDeleteAfter: null });
+  seed('a1', { status: 'withdrawn', withdrawnAt: Date.now() - 6 * DAY, chatDeletedAt: Date.now() - DAY, chatDeleteAfter: null });
   assert.equal((await fns.getMyJobApplications(asUser('a1'))).sent.length, 0);
   await run();
-  assert.equal(world.get('jobs/j1/applications/a1').expiredApplication, true);
+  assert.equal(world.get('jobs/j1/applications/a1'), undefined);
   assert.equal(world.list('jobs/j1/threads/a1/messages').length, 0);
-  assert.equal(world.get('jobs/j1/applications/a1').fileId, undefined);
+  assert.ok(world.get('jobs/j1/applicationReceipts/a1'));
 });
 
-test('open reports retain their chat data; daily cleanup no longer processes chat expiry', async () => {
+test('open reports remain independent while rejected conversations expire in the daily run', async () => {
   seed('a1', { openReports: 1 }); seed('a2');
-  await fns.dailyCleanup({});
-  assert.ok(world.get('jobs/j1/threads/a2/messages/m1'));
-  await run();
+  await fns.cleanupExpiredContent({});
   assert.ok(world.get('jobs/j1/threads/a1/messages/m1'));
-  assert.equal(world.get('jobs/j1/applications/a1').chatDeletedAt, undefined);
+  await run();
+  assert.equal(world.get('jobs/j1/threads/a1/messages/m1'), undefined);
   assert.equal(world.get('jobs/j1/threads/a2/messages/m1'), undefined);
 });
 
 test('a failed message purge remains retryable and cannot accept new messages or reports', async () => {
   seed(); world.failRecursiveDelete = true;
   const failed = await run();
-  assert.ok(failed.failed.includes('chats'));
+  assert.ok(failed.failed.includes('jobs/j1/applications/a1'));
   assert.equal(world.get('jobs/j1/applications/a1').chatCleanupPending, true);
   await expectCode(fns.sendJobMessage(asUser('a1', { data: { jobId: 'j1', applicantId: 'a1', text: 'Too late' } })), 'failed-precondition', 'deleted');
   await expectCode(fns.submitReport(asUser('a1', { data: { targetType: 'chat', jobId: 'j1', applicantId: 'a1', category: 'Spam or unwanted advertising' } })), 'failed-precondition');
   world.failRecursiveDelete = false;
   assert.equal((await run()).chatsDeleted, 1);
-  assert.equal(world.get('jobs/j1/applications/a1').expiredApplication, true);
+  assert.equal(world.get('jobs/j1/applications/a1'), undefined);
   assert.equal((await run()).chatsDeleted, 0);
 });
 
 test('legacy records without a chat start timestamp are repaired from their decision time', async () => {
   seed('a1', { status: 'withdrawn', chatReadOnlyAt: null, chatDeleteAfter: null, withdrawnAt: Date.now() - 6 * DAY });
   assert.equal((await run()).chatsDeleted, 1);
-  assert.equal(world.get('jobs/j1/applications/a1').expiredApplication, true);
+  assert.equal(world.get('jobs/j1/applications/a1'), undefined);
 });
 
 test('merely closed or staff-closed active applications are outside rejected/withdrawn cleanup', async () => {

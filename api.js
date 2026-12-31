@@ -1,19 +1,6 @@
-
 /**
- * HireTrainers Client Data Adapter (api.js)
- *
- * Firebase-backed features:
- * - Wallet initialization, balance and coin spending
- * - Job creation and public job listing
- * - Group creation and group messaging
- * - Private Resume Drive
- * - Job application submission
- *
- * Remaining local-only features:
- * - Trainings and enrolments
- * - Referral system
- * - Reports and report moderation
- * - Application listing
+ * Firebase-backed client adapter. Mutations and access checks run on the server;
+ * this module keeps response data in memory for the interface.
  */
 
 (function(window) {
@@ -1147,6 +1134,15 @@
 
     // ── Job chat (poster <-> one applicant). Free. ──
 
+    async editJobPost(jobId, changes) {
+      try { return { ok: true, ...await callServer('editJobPost', { jobId, changes }) }; }
+      catch (error) { return { ok: false, error: error?.message || 'Could not edit the job post.' }; }
+    },
+    async editJobMessage(jobId, applicantId, messageId, text) {
+      try { return { ok: true, ...await callServer('editJobMessage', { jobId, applicantId, messageId, text }) }; }
+      catch (error) { return { ok: false, error: error?.message || 'Could not edit the message.' }; }
+    },
+
     async sendJobMessage(jobId, applicantId, text) {
       try {
         const data = await callServer('sendJobMessage', { jobId, applicantId, text });
@@ -1185,10 +1181,10 @@
     async getJobMessages(jobId, applicantId, paging = {}) {
       try {
         const data = await callServer('getJobMessages', { jobId, applicantId, ...paging });
-        return { ok: true, messages: data.messages || [], chat: data.chat || null, nextBefore: data.nextBefore || null };
+        return { ok: true, messages: data.messages || [], changedMessages: data.changedMessages || [], editsCheckedAt: data.editsCheckedAt || 0, chat: data.chat || null, nextBefore: data.nextBefore || null };
       } catch (error) {
         console.error('Loading messages failed:', error);
-        return { ok: false, error: error?.message || 'Could not load messages.' };
+        return { ok: false, error: error?.message || 'Could not load messages.', code: error?.code || '', reason: error?.details?.reason || '' };
       }
     },
 
@@ -1225,7 +1221,7 @@
         stopMessages = onSnapshot(query(messagesRef, ...clauses),
         snapshot => onMessages(snapshot.docs.map(doc => {
           const d = doc.data();
-          return { id: doc.id, senderId: d.senderId, text: d.text, sentAt: Number(d.sentAt) || 0, jobId, jobTitle: d.jobTitle || '',
+          return { id: doc.id, senderId: d.senderId, text: d.text, sentAt: Number(d.sentAt) || 0, editedAt: Number(d.editedAt) || null, jobId, jobTitle: d.jobTitle || '',
             ...(d.kind === 'interview_invitation' ? { kind: d.kind } : {}),
             ...(d.kind === 'interview_confirmation' ? { kind: d.kind, interview: d.interview } : {}) };
         }), { deletedBefore }),

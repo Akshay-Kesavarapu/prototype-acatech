@@ -1,158 +1,82 @@
-// Tests for the daily clean-up (owner decisions, 19 Dec 2026): warn 3 days before a quiet job
-// is removed, remove after 60 quiet days, delete read-only chats after 5 days (not reported
-// ones), delete removed jobs without a grace period, delete trainings after the last
-// session (keeping a "Completed" record), delete job attachments no live job uses.
-// Run with:  npm run test:functions
-const { test, beforeEach } = require("node:test");
-const assert = require("node:assert/strict");
-const { world, loadFolder, asUser, addUser } = require("./fakes");
-
-const fns = loadFolder("functions-groups");
-const DAY = 24 * 60 * 60 * 1000;
+const { test, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { world, loadFolder, addUser, asUser } = require('./fakes');
+const fns = loadFolder('functions-groups');
+const DAY = 86400000;
 const run = () => fns.dailyCleanup({});
-const notes = uid => world.list(`notifications/${uid}/items`).map(n => n.data);
-
-beforeEach(() => {
-  world.reset();
-  ["p1", "a1", "a2", "a3", "l1"].forEach(uid => addUser(uid));
+beforeEach(() => { world.reset(); for (const uid of ['p1', 'a1', 'a2', 'l1']) addUser(uid); });
+const seedJob = (id, fields = {}) => world.seed(`jobs/${id}`, { posterId: 'p1', title: id, createdAt: Date.now(), lastActivity: Date.now(), closed: false, removed: false, ...fields });
+const seedApp = (job, uid, fields = {}) => {
+  world.seed(`jobs/${job}/applications/${uid}`, { jobId: job, applicantId: uid, posterId: 'p1', status: 'accepted', ...fields });
+  world.seed(`jobs/${job}/threads/${uid}/messages/m`, { text: 'Private' });
+};
+test('60-day expiry follows first publication despite activity, reposts, reports or account waiting status; scheduled deletion is silent', async () => {
+  seedJob('old', { firstPostedAt: Date.now() - 61 * DAY, postedTimes: [Date.now()], posterDeletionPending: true });
+  seedApp('old', 'a1');
+  world.seed('jobs/old/interviewPrivate/config', { link: 'https://example.com/secret' });
+  world.seed('reports/r', { jobId: 'old', status: 'open', createdAt: Date.now() });
+  seedJob('young', { firstPostedAt: Date.now() - DAY, lastActivity: 1 });
+  const result = await run();
+  assert.equal(result.jobsRemoved, 1);
+  assert.equal(world.get('jobs/old'), undefined);
+  assert.equal(world.get('jobs/old/threads/a1/messages/m'), undefined);
+  assert.equal(world.get('jobs/old/interviewPrivate/config'), undefined);
+  assert.ok(world.get('reports/r'));
+  assert.ok(world.get('jobs/young'));
+  assert.equal(world.listGroup('items').length, 0);
 });
-
-function seedJob(id, fields = {}) {
-  world.seed(`jobs/${id}`, {
-    id, posterId: "p1", groupId: null, title: `Job ${id}`, closed: false, removed: false,
-    attachment: null, lastActivity: Date.now(), createdAt: Date.now(), ...fields
-  });
-}
-function seedApplication(jobId, applicantId, fields = {}) {
-  world.seed(`jobs/${jobId}/applications/${applicantId}`, {
-    jobId, applicantId, posterId: "p1", status: "applied", ...fields
-  });
-  world.seed(`jobs/${jobId}/threads/${applicantId}`, { jobId, applicantId });
-  world.seed(`jobs/${jobId}/threads/${applicantId}/messages/m1`, { senderId: applicantId, text: "hi", sentAt: 1 });
-}
-
-test("a quiet job is warned first, removed only 3 days after the warning, and removal is silent", async () => {
-  seedJob("j1", { lastActivity: Date.now() - 100 * DAY });       // already very old: still warned first
-  seedApplication("j1", "a1");
-  seedApplication("j1", "a2", { status: "rejected" });
-  seedApplication("j1", "a3", { status: "withdrawn" });
-
-  let summary = await run();
-  assert.equal(summary.warned, 1);
-  assert.equal(world.get("jobs/j1").removed, false);
-  assert.match(notes("p1").find(n => n.type === "job_quiet_warning").message, /removed in 3 days. Repost it to keep it/);
-
-  summary = await run();                                          // the next day: no second warning, not removed yet
-  assert.equal(summary.warned, 0);
-  assert.equal(summary.jobsRemoved, 0);
-  assert.equal(notes("p1").filter(n => n.type === "job_quiet_warning").length, 1);
-
-  world.get("jobs/j1").quietWarnedAt = Date.now() - 3 * DAY;
-  summary = await run();
-  assert.equal(summary.jobsRemoved, 1);
-  assert.equal(world.get('jobs/j1'), undefined);
-  for (const uid of ['p1', 'a1', 'a2', 'a3']) assert.ok(!notes(uid).some(n => n.type === 'job_removed'));
-  assert.equal(world.get('jobs/j1/applications/a1'), undefined);
-});
-
-test("activity after the warning (a repost) keeps the job; young jobs are left alone", async () => {
-  seedJob("j1", { lastActivity: Date.now() - 58 * DAY });
-  seedJob("j2", { lastActivity: Date.now() - 10 * DAY });
+test('young legacy jobs acquire a fixed deadline and repeated runs cannot extend it', async () => {
+  const first = Date.now() - 58 * DAY;
+  seedJob('j', { firstPostedAt: first, createdAt: Date.now() });
   await run();
-  assert.ok(world.get("jobs/j1").quietWarnedAt);
-  assert.equal(world.get("jobs/j2").quietWarnedAt, undefined);
-  // Reposted: activity is now newer than the warning.
-  Object.assign(world.get("jobs/j1"), { lastActivity: Date.now(), quietWarnedAt: Date.now() - 4 * DAY });
-  const summary = await run();
-  assert.equal(summary.jobsRemoved, 0);
-  assert.equal(world.get("jobs/j1").removed, false);
+  assert.equal(world.get('jobs/j').expiresAt, first + 60 * DAY);
+  world.get('jobs/j').lastActivity = Date.now();
+  await run();
+  assert.equal(world.get('jobs/j').expiresAt, first + 60 * DAY);
+  assert.equal(world.listGroup('items').length, 0);
 });
-
-test("read-only chats are deleted after 5 days, except reported ones and chats that are open again", async () => {
-  seedJob("j1");
-  seedApplication("j1", "a1", { status: "rejected", chatReadOnlyAt: Date.now() - 6 * DAY, chatDeleteAfter: Date.now() - DAY });
-  seedApplication("j1", "a2", { status: "rejected", chatDeleteAfter: Date.now() - DAY, openReports: 1 });
-  seedApplication("j1", "a3", { status: "applied", chatDeleteAfter: Date.now() - DAY }); // job reopened
-  seedApplication("j1", "l1", { status: "rejected", chatReadOnlyAt: Date.now() - DAY, chatDeleteAfter: Date.now() + DAY }); // not yet
-
-  const summary = await fns.cleanupExpiredContent({});
-  assert.equal(summary.chatsDeleted, 1);
-  assert.equal(world.get("jobs/j1/threads/a1/messages/m1"), undefined);
-  assert.equal(world.get("jobs/j1/threads/a1"), undefined);
-  assert.ok(world.get("jobs/j1/applications/a1").chatDeletedAt);
-  assert.equal(world.get("jobs/j1/applications/a1").chatDeleteAfter, null);
-  assert.ok(world.get("jobs/j1/threads/a2/messages/m1"));
-  assert.ok(world.get("jobs/j1/threads/a3/messages/m1"));
-  assert.ok(world.get("jobs/j1/threads/l1/messages/m1"));
-  // The deleted chat shows as deleted.
-  const opened = await fns.getJobMessages(asUser("a1", { data: { jobId: "j1", applicantId: "a1" } }));
-  assert.equal(opened.chat.reason, "deleted");
-  assert.equal(opened.messages.length, 0);
+test('rejected data is purged after five days, retaining only the separate report and bounded no-reapply receipt', async () => {
+  seedJob('j');
+  seedApp('j', 'a1', { status: 'rejected', decidedAt: Date.now() - 6 * DAY, openReports: 1 });
+  seedApp('j', 'a2', { status: 'withdrawn', withdrawnAt: Date.now() - DAY });
+  world.seed('reports/r', { jobId: 'j', targetType: 'chat', applicantId: 'a1', status: 'open', createdAt: Date.now() });
+  const result = await run();
+  assert.equal(result.chatsDeleted, 1);
+  assert.equal(world.get('jobs/j/applications/a1'), undefined);
+  assert.equal(world.get('jobs/j/threads/a1/messages/m'), undefined);
+  assert.ok(world.get('jobs/j/applicationReceipts/a1'));
+  assert.ok(world.get('jobs/j/threads/a2/messages/m'));
+  assert.ok(world.get('reports/r'));
 });
-
-test("removed jobs are deleted without a grace period; reports alone are retained", async () => {
-  seedJob("j1", { removed: true, removedAt: Date.now() - 6 * DAY, attachment: { path: "jobFiles/p1/req-1" } });
-  seedApplication("j1", "a1", { status: "applied" });
-  world.files["jobFiles/p1/req-1"] = { size: 10, timeCreated: new Date().toISOString() };
-  seedJob("j2", { removed: true, removedAt: Date.now() - 6 * DAY });
-  world.seed("reports/r1", { jobId: "j2", status: "open" });
-  seedJob("j3", { removed: true, removedAt: Date.now() - 4 * DAY });
-
-  const summary = await run();
-  assert.equal(summary.jobsDeleted, 3);
-  assert.equal(world.get("jobs/j1"), undefined);
-  assert.equal(world.get("jobs/j1/applications/a1"), undefined);
-  assert.equal(world.get("jobs/j1/threads/a1/messages/m1"), undefined);
-  assert.equal(world.files["jobFiles/p1/req-1"], undefined);
-  assert.equal(world.get('jobs/j2'), undefined);
-  assert.equal(world.get('jobs/j3'), undefined);
-  assert.ok(world.get('reports/r1'));
-  assert.equal(notes('p1').length, 0);
-  assert.equal(notes('a1').length, 0);
+test('removed jobs and their attachments are purged the same daily run without a grace period', async () => {
+  seedJob('j', { removed: true, removedAt: Date.now() - 1000, attachment: { path: 'jobFiles/p1/file' } });
+  seedApp('j', 'a1'); world.files['jobFiles/p1/file'] = { size: 10 };
+  assert.equal((await run()).jobsDeleted, 1);
+  assert.equal(world.get('jobs/j'), undefined);
+  assert.equal(world.files['jobFiles/p1/file'], undefined);
+  assert.equal(world.listGroup('items').length, 0);
 });
-
-test("trainings are deleted after the last session without a grace period; joiners keep a Completed record", async () => {
-  const ended = Date.now() - 60 * 1000;
-  world.seed("trainings/t1", {
-    id: "t1", title: "Spring Boot", trainer: { name: "Tara" }, startDate: "2026-11-01", endDate: "2026-11-15",
-    startTime: "19:00", endTime: "21:00", startAt: ended - 14 * DAY, endAt: ended, status: "published"
-  });
-  world.seed("trainings/t1/enrollments/l1", { uid: "l1", trainingId: "t1", status: "joined" });
-  world.seed("trainings/t1/private/link", { link: "https://meet.example.com/x" });
-  world.seed("trainings/t2", { id: "t2", title: "Paid one", endAt: ended, status: "published" });
-  world.seed("trainings/t2/payments/p1", { amount: 100 });
-  world.seed("trainings/t3", { id: "t3", title: "Just ended", endAt: Date.now() + DAY, status: "published" });
-
-  const summary = await run();
-  assert.equal(summary.trainingsDeleted, 1);
-  assert.equal(summary.trainingsKept, 1);
-  assert.equal(world.get("trainings/t1"), undefined);
-  assert.equal(world.get("trainings/t1/enrollments/l1"), undefined);
-  assert.equal(world.get("trainings/t1/private/link"), undefined);
-  assert.ok(world.get("trainings/t2"));
-  assert.ok(world.get("trainings/t3"));
-  const mine = await fns.getMyLearning(asUser("l1"));
-  assert.equal(mine.items.length, 0);
-  assert.equal(mine.completed.length, 1);
-  assert.deepEqual(
-    { title: mine.completed[0].title, trainerName: mine.completed[0].trainerName, endDate: mine.completed[0].endDate },
-    { title: "Spring Boot", trainerName: "Tara", endDate: "2026-11-15" }
-  );
+test('ended paid courses lose content, links and enrollments while preserving independent payments and one-year summaries', async () => {
+  const end = Date.now() - 1000;
+  world.seed('trainings/t', { title: 'Course', trainer: { name: 'Trainer' }, endAt: end });
+  world.seed('trainings/t/payments/p', { amount: 100, currency: 'INR', receipt: 'receipt-1' });
+  world.seed('trainings/t/enrollments/l1', { uid: 'l1', status: 'paid' });
+  world.seed('trainings/t/private/link', { link: 'https://example.com/private' });
+  const result = await run();
+  assert.equal(result.trainingsDeleted, 1);
+  assert.equal(world.get('trainings/t'), undefined);
+  assert.equal(world.get('trainings/t/private/link'), undefined);
+  assert.equal(world.get('trainings/t/enrollments/l1'), undefined);
+  assert.equal(world.get('paymentRecords/1_t_p').receipt, 'receipt-1');
+  assert.equal(world.get('users/l1/learningHistory/t').completedAt, end);
+  assert.equal((await fns.getMyLearning(asUser('l1'))).completed.length, 1);
 });
-
-test("job attachments no live job uses are deleted after a day; the audit log gets a summary", async () => {
-  const old = new Date(Date.now() - 2 * DAY).toISOString();
-  world.files["jobFiles/p1/req-orphan"] = { size: 10, timeCreated: old };
-  world.files["jobFiles/p1/req-used"] = { size: 10, timeCreated: old };
-  world.files["jobFiles/p1/req-new"] = { size: 10, timeCreated: new Date().toISOString() };
-  seedJob("p1_req-used", { attachment: { path: "jobFiles/p1/req-used" } });
-
-  const summary = await run();
-  assert.equal(summary.filesDeleted, 1);
-  assert.equal(world.files["jobFiles/p1/req-orphan"], undefined);
-  assert.ok(world.files["jobFiles/p1/req-used"]);
-  assert.ok(world.files["jobFiles/p1/req-new"]);
-  const audit = world.list("auditLog").find(e => e.data.action === "dailyCleanup");
-  assert.equal(audit.data.detail.filesDeleted, 1);
-  assert.equal(audit.data.detail.failed, "");
+test('abandoned uploads are checked daily after 24 hours while registered personal Drive files have no age cap', async () => {
+  world.files['jobFiles/p1/orphan'] = { timeCreated: new Date(Date.now() - 25 * 3600000).toISOString() };
+  world.files['drive/a1/keep'] = { timeCreated: new Date(Date.now() - 1000 * DAY).toISOString() };
+  world.seed('driveFiles/a1/files/keep', { ownerId: 'a1', name: 'cv.pdf', createdAt: Date.now() - 1000 * DAY });
+  const result = await run();
+  assert.equal(result.filesDeleted, 1);
+  assert.equal(world.files['jobFiles/p1/orphan'], undefined);
+  assert.ok(world.files['drive/a1/keep']); assert.ok(world.get('driveFiles/a1/files/keep'));
 });

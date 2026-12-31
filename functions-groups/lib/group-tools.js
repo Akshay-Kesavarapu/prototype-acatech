@@ -2,6 +2,7 @@ const { HttpsError } = require('firebase-functions/v2/https');
 const { onDocumentWritten } = require('firebase-functions/v2/firestore');
 const { getFirestore, FieldPath, FieldValue } = require('firebase-admin/firestore');
 const { requireVerified, loadActiveProfile } = require('./guards');
+const { jobExpired } = require('./retention');
 const list = (profile, key) => Array.isArray(profile?.[key]) ? profile[key] : [];
 const muted = (profile, id) => list(profile, 'mutedGroups').includes(id) && (!profile.groupMuteUntil?.[id] || profile.groupMuteUntil[id] > Date.now());
 
@@ -63,7 +64,7 @@ module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
     const scanned = snapshot.docs.slice(0, 100), terms = text.trim().toLocaleLowerCase().split(/\s+/);
     const jobs = scanned.map(doc => ({ ...doc.data(), id: doc.id })).filter(job => {
       const value = [job.id, job.title, job.template, job.location, job.pay, job.posterName, ...(job.skills || [])].join(' ').toLocaleLowerCase();
-      return terms.every(term => value.includes(term));
+      return !jobExpired(job) && terms.every(term => value.includes(term));
     });
     const last = scanned.at(-1);
     return { success: true, jobs, nextCursor: snapshot.docs.length > 100 ? { at: Number(last.data().createdAt), id: last.id } : null };
@@ -75,7 +76,7 @@ module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
     const after = event.data?.after, before = event.data?.before;
     if (!after?.exists) return;
     const post = after.data(), at = Number(post.createdAt);
-    if (!post.groupId || post.removed || !Number.isFinite(at) || (before?.exists && Number(before.data().createdAt) === at)) return;
+    if (!post.groupId || post.removed || jobExpired(post) || at < Date.now() - 30 * 86400000 || !Number.isFinite(at) || (before?.exists && Number(before.data().createdAt) === at)) return;
     const db = getFirestore(), group = await db.collection('groups').doc(post.groupId).get();
     if (!group.exists) return;
     const key = `${String(at).padStart(16, '0')}_${event.params.jobId}`;
@@ -94,7 +95,7 @@ module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
         const profile = user.data();
         if (!user.exists || (profile.status && profile.status !== 'active') || !list(profile, 'joinedGroups').includes(post.groupId) ||
             !livePost.exists || livePost.data().removed || previous.data()?.key >= key) return;
-        tx.set(checkpoint, { key });
+        tx.set(checkpoint, { key, processingCreatedAt: at });
         if (member.id === post.posterId || muted(profile, post.groupId)) return;
         const now = Date.now();
         tx.set(notice, { id: notice.id, userId: member.id, type: 'group_post', groupId: post.groupId, jobId: event.params.jobId,

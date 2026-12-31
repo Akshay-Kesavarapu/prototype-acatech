@@ -51,6 +51,7 @@ class World {
   }
 
   reset() {
+    this.createdTimes = new Map();
     this.docs = new Map();      // path -> data
     this.authUsers = new Map(); // uid -> record
     this.files = {};            // storage path -> metadata
@@ -60,6 +61,8 @@ class World {
     this.beforeTransaction = null;
     this.failAuthDeletion = false;
     this.failRecursiveDelete = false;
+    this.failRecursiveDeletePaths = new Set();
+    this.failFileDeletionPaths = new Set();
     this.version = 0;
     this.versions = new Map();
   }
@@ -67,7 +70,7 @@ class World {
   nextId() { return `auto${++this.idCounter}`; }
 
   // ── helpers for tests ──
-  seed(docPath, data) { this.docs.set(docPath, { ...data }); }
+  seed(docPath, data) { if (!this.createdTimes.has(docPath)) this.createdTimes.set(docPath, Date.now()); this.docs.set(docPath, { ...data }); }
   get(docPath) { return this.docs.get(docPath); }
   list(collectionPath) {
     return [...this.docs.entries()]
@@ -94,6 +97,7 @@ class World {
 
   // ── write primitives ──
   applyWrite(kind, docPath, data, options) {
+    if (!this.createdTimes.has(docPath)) this.createdTimes.set(docPath, Date.now());
     this.versions.set(docPath, ++this.version);
     const existing = this.docs.get(docPath);
     if (kind === "create") {
@@ -126,6 +130,7 @@ class DocSnapshot {
     this.id = ref.id;
     this.exists = data !== undefined;
     this._data = data;
+    this.createTime = new Timestamp(ref.world.createdTimes.get(ref.path) || Date.now());
   }
   data() { return this._data === undefined ? undefined : { ...this._data }; }
 }
@@ -165,9 +170,10 @@ class Query {
   count() { return { get: async () => { const snap = await this.get(); return { data: () => ({ count: snap.docs.length }) }; } }; }
   async get() {
     let rows = this.group ? this.world.listGroup(this.group) : this.world.list(this.collectionPath);
+    const fieldValue = (data, field) => field.split('.').reduce((value, key) => value?.[key], data);
     const test = { "==": (a, b) => a === b, ">": (a, b) => a > b, ">=": (a, b) => a >= b, "<": (a, b) => a < b, "in": (a, b) => b.includes(a), "array-contains": (a, b) => Array.isArray(a) && a.includes(b) };
     for (const [field, op, value] of this.filters) {
-      rows = rows.filter(r => r.data[field] !== undefined && test[op](r.data[field], value));
+      rows = rows.filter(r => fieldValue(r.data, field) !== undefined && test[op](fieldValue(r.data, field), value));
     }
     if (this.order) {
       const orders = this.order.some(o => o.field === '__name__') ? this.order
@@ -235,7 +241,7 @@ class Transaction {
 class FakeFirestore {
   constructor(world) { this.world = world; }
   async recursiveDelete(ref) {
-    if (this.world.failRecursiveDelete) throw new Error('Temporary recursive deletion failure');
+    if (this.world.failRecursiveDelete || this.world.failRecursiveDeletePaths.has(ref.path)) throw new Error('Temporary recursive deletion failure');
     for (const path of [...this.world.docs.keys()]) {
       if (path === ref.path || path.startsWith(`${ref.path}/`)) this.world.applyWrite('delete', path);
     }
@@ -280,7 +286,7 @@ class FakeAuth {
   constructor(world) { this.world = world; }
   async getUser(uid) {
     const record = this.world.authUsers.get(uid);
-    if (!record) throw new Error("auth/user-not-found");
+    if (!record) { const error = new Error("auth/user-not-found"); error.code = "auth/user-not-found"; throw error; }
     return record;
   }
   async setCustomUserClaims(uid, claims) {
@@ -348,6 +354,7 @@ const fakes = {
         file: filePath => ({
           async exists() { return [Boolean(world.files[filePath])]; },
           async delete() {
+            if (world.failFileDeletionPaths.has(filePath)) throw new Error('Temporary Storage deletion failure');
             if (!world.files[filePath]) throw new Error("No such object");
             delete world.files[filePath];
           },

@@ -93,7 +93,7 @@ test("group first load: today's posts when there are at least 25", async () => {
 
 test('ten-job pages retain timestamp ties across cached and database pages', async () => {
   addUser('u1');
-  for (let i = 0; i < 65; i++) seedJob(`same${String(i).padStart(3, '0')}`, { createdAt: 1000 });
+  for (let i = 0; i < 65; i++) seedJob(`same${String(i).padStart(3, '0')}`, { createdAt: Date.now() - 1000 });
   const ids = [];
   let cursor;
   do {
@@ -157,10 +157,10 @@ test("groups list: latest post and post count kept on the group, most recently a
 
 test("getMyJobs: own jobs only, closed included, removed left out", async () => {
   addUser("p1");
-  seedJob("mine1", { posterId: "p1", createdAt: 3 });
-  seedJob("mine2", { posterId: "p1", createdAt: 2, closed: true });
-  seedJob("gone", { posterId: "p1", createdAt: 1, removed: true });
-  seedJob("theirs", { posterId: "p2", createdAt: 4 });
+  seedJob("mine1", { posterId: "p1", createdAt: Date.now() - 100 + 3 });
+  seedJob("mine2", { posterId: "p1", createdAt: Date.now() - 100 + 2, closed: true });
+  seedJob("gone", { posterId: "p1", createdAt: Date.now() - 100 + 1, removed: true });
+  seedJob("theirs", { posterId: "p2", createdAt: Date.now() - 100 + 4 });
   const { jobs } = await fns.getMyJobs(asUser("p1"));
   assert.deepEqual(jobs.map(j => j.id), ["mine1", "mine2"]);
 });

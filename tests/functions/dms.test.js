@@ -7,7 +7,7 @@ const fns = loadFolder('functions-groups');
 const req = (uid, extra = {}) => asUser(uid, { data: { jobId: 'j', applicantId: 'a', ...extra } });
 beforeEach(() => {
   world.reset(); for (const uid of ['p', 'a', 'outsider']) addUser(uid);
-  world.seed('jobs/j', { title: 'Same title', posterId: 'p', posterName: 'Poster', removed: false, closed: false });
+  world.seed('jobs/j', { createdAt: Date.now(), title: 'Same title', posterId: 'p', posterName: 'Poster', removed: false, closed: false });
   world.seed('jobs/j/applications/a', { jobId: 'j', applicantId: 'a', applicantName: 'Applicant', posterId: 'p', status: 'accepted' });
 });
 const send = (uid, text) => fns.sendJobMessage(req(uid, { text }));
@@ -24,7 +24,7 @@ test('messages create both DM inboxes; preferences and newest-first order come f
   const opened = await fns.getJobChat(req('a'));
   assert.equal(opened.application.jobId, 'j'); assert.equal(opened.job.title, 'Same title');
   const copy = inboxRef(getFirestore(), 'a', 'other', 'a');
-  world.seed('jobs/other', { title: 'Same title', posterId: 'p' });
+  world.seed('jobs/other', { createdAt: Date.now(), title: 'Same title', posterId: 'p' });
   world.seed('jobs/other/applications/a', { applicantId: 'a', posterId: 'p', status: 'accepted' });
   await copy.set({ jobId: 'other', applicantId: 'a', otherId: 'p', visible: true, pinned: false, lastMessageAt: Date.now() + 100000 });
   assert.equal((await list('a')).chats[0].jobId, 'j');
@@ -74,7 +74,7 @@ test('existing-chat indexing continues beyond 500 applications', async () => {
     const id = `old${String(i).padStart(3, '0')}`;
     world.seed(`jobs/${id}/applications/a`, { jobId: id, applicantId: 'a', posterId: 'p', status: 'accepted' });
   }
-  world.seed('jobs/old504', { title: 'Older job', posterId: 'p' });
+  world.seed('jobs/old504', { createdAt: Date.now(), title: 'Older job', posterId: 'p' });
   world.seed('jobs/old504/threads/a', { lastMessageAt: 10, lastMessageText: 'From the far end' });
   let result, pages = 0;
   do { result = await list('a'); pages++; } while (result.indexing && pages < 20);

@@ -1,9 +1,10 @@
-const { getStorage } = require('firebase-admin/storage');
 const { FieldPath } = require('firebase-admin/firestore');
 const { HttpsError } = require('firebase-functions/v2/https');
 const { loadActiveProfile, writeAudit } = require('./guards');
 const active = app => ['applied', 'accepted'].includes(app.status);
 const { inboxRef } = require('./dms');
+const { jobExpired } = require('./retention');
+const { purgeJobAttachment } = require('./file-cleanup');
 
 module.exports = ({ notify, bucketName }) => {
   const eachPage = async (query, visit) => {
@@ -37,7 +38,7 @@ module.exports = ({ notify, bucketName }) => {
       });
     }
     // The removal flag blocks new applications/messages while this retryable purge runs.
-    if (data.attachmentPath) await getStorage().bucket(bucketName).file(data.attachmentPath).delete({ ignoreNotFound: true }).catch(error => { if (error.code !== 404 && !/No such object/.test(error.message || '')) throw error; });
+    if (data.attachmentPath) await purgeJobAttachment(db, bucketName, data.attachmentPath);
     // Older preference-only inbox documents do not have a jobId field.
     const removeCopies = doc => drop(db, [inboxRef(db, data.posterId, jobId, doc.id), inboxRef(db, doc.id, jobId, doc.id)]);
     await eachPage(jobRef.collection('applications').orderBy(FieldPath.documentId()), removeCopies);
@@ -79,7 +80,7 @@ module.exports = ({ notify, bucketName }) => {
       }
       if (!task.exists) {
         tx.create(taskRef, { posterId: data.posterId, title: data.title || '', groupId: data.groupId || null,
-          reason: reason || (auto?.quietSince ? 'Removed after 60 days without activity.' : 'Removed by the poster.'), attachmentPath: data.attachment?.path || '', createdAt: Date.now(), notifyUsers: !auto, notified: false });
+          reason: reason || (auto?.quietSince ? 'Removed after 60 days without activity.' : 'Removed by the poster.'), attachmentPath: data.attachment?.path || '', createdAt: Number(data.removedAt) || Date.now(), notifyUsers: !auto, notified: false });
         if (byStaff) await writeAudit(tx, { actor, action: 'removeJob', targetType: 'job', targetId: jobId, detail: { reason, posterId: data.posterId } });
       }
       return { id: jobId, removed: true, removedAt: Date.now(), purged: true, attachment: null };
@@ -96,7 +97,7 @@ module.exports = ({ notify, bucketName }) => {
         const job = current.data();
         if (pending) tx.update(doc.ref, { closed: true, posterDeletionPending: true, posterDeletionAfter: user.data().deleteAfter,
           closedBeforePosterDeletion: job.posterDeletionPending ? Boolean(job.closedBeforePosterDeletion) : Boolean(job.closed), updatedAt: Date.now() });
-        else if (job.posterDeletionPending) tx.update(doc.ref, { closed: Boolean(job.closedBeforePosterDeletion), posterDeletionPending: false, posterDeletionAfter: null, closedBeforePosterDeletion: null, updatedAt: Date.now() });
+        else if (job.posterDeletionPending) tx.update(doc.ref, { closed: jobExpired(job) || Boolean(job.closedBeforePosterDeletion), posterDeletionPending: false, posterDeletionAfter: null, closedBeforePosterDeletion: null, updatedAt: Date.now() });
       });
       await eachPage(doc.ref.collection('applications').orderBy(FieldPath.documentId()), async app => db.runTransaction(async tx => {
         const user = await tx.get(db.collection('users').doc(uid)), job = await tx.get(doc.ref), current = await tx.get(app.ref);

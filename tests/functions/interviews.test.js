@@ -7,11 +7,35 @@ const fields = extra => ({ jobId: 'job', requestId: 'invite1', days: 1, dates: [
 beforeEach(() => {
   world.reset();
   for (const uid of ['poster', 'a1', 'a2', 'waiting', 'stranger']) addUser(uid);
-  world.seed('jobs/job', { posterId: 'poster', title: 'Trainer', removed: false, closed: false });
+  world.seed('jobs/job', { createdAt: Date.now(), posterId: 'poster', title: 'Trainer', removed: false, closed: false });
   for (const uid of ['a1', 'a2', 'waiting']) world.seed(`jobs/job/applications/${uid}`, { jobId: 'job', applicantId: uid, posterId: 'poster', status: uid === 'waiting' ? 'applied' : 'accepted' });
 });
 const invite = extra => fns.createJobInterview(asUser('poster', { data: fields(extra) }));
 const book = (uid, slotId) => fns.bookJobInterview(asUser(uid, { data: { jobId: 'job', slotId } }));
+
+test('withdrawal immediately releases the future slot atomically; five-day cleanup removes the booking and conversation', async () => {
+  await invite();
+  const slotId = Object.keys(world.get('jobs/job/interviewSlots/current').slots)[0];
+  await book('a1', slotId);
+  await fns.withdrawApplication(asUser('a1', { data: { jobId: 'job' } }));
+  assert.equal(world.get('jobs/job/interviewSlots/current').slots[slotId].booked, false);
+  assert.ok(world.get('jobs/job/interviewBookings/a1').releasedAt);
+  await book('a2', slotId);
+  assert.equal(world.get('jobs/job/interviewSlots/current').slots[slotId].booked, true);
+  const now = Date.now, later = now() + 6 * 86400000;
+  Date.now = () => later;
+  try { await fns.dailyCleanup({}); } finally { Date.now = now; }
+  assert.equal(world.get('jobs/job/applications/a1'), undefined);
+  assert.equal(world.get('jobs/job/interviewBookings/a1'), undefined);
+  assert.equal(world.list('jobs/job/threads/a1/messages').length, 0);
+  // Purging the former applicant must not free the slot now owned by a2.
+  assert.equal(world.get('jobs/job/interviewSlots/current').slots[slotId].booked, true);
+});
+
+test('interview dates cannot outlive the original job deadline', async () => {
+  world.get('jobs/job').firstPostedAt = Date.now() - 59 * 86400000;
+  await expectCode(invite(), 'invalid-argument');
+});
 
 test('only accepted applicants receive one compact invitation; retries do not duplicate it', async () => {
   assert.equal((await invite()).invited, 2);

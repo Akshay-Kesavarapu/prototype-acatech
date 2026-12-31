@@ -22,7 +22,7 @@ function seedJob(id, fields = {}) {
   });
 }
 
-test("removed jobs are processed in bounded runs, keeping reports without retaining jobs", async () => {
+test("all removed jobs are processed daily, keeping reports without retaining jobs", async () => {
   const old = Date.now() - 30 * DAY;
   for (let i = 0; i < 210; i++) {
     seedJob(`r${i}`, { removed: true, removedAt: old + i });
@@ -31,10 +31,10 @@ test("removed jobs are processed in bounded runs, keeping reports without retain
   seedJob("late", { removed: true, removedAt: old + 1000 });
 
   const summary = await run();
-  assert.equal(summary.jobsDeleted, 200);
+  assert.equal(summary.jobsDeleted, 211);
   assert.equal(world.get('jobs/r0'), undefined);
   assert.ok(world.get('reports/rep0'));
-  assert.equal((await run()).jobsDeleted, 11);
+  assert.equal((await run()).jobsDeleted, 0);
   assert.equal(world.get('jobs/late'), undefined);
 });
 
@@ -53,7 +53,7 @@ test("an unused attachment listed after 1100 files in use is deleted in one run"
   assert.equal(world.get("system/orphanFilesCleanup").pageTokens.jobFiles, null, "reached the end, starts again next time");
 });
 
-test("when the bucket is too big for one run, the next run carries on where it stopped", async () => {
+test("daily upload sweep checks beyond 2000 live attachments without postponing abandoned ones", async () => {
   const old = new Date(Date.now() - 2 * DAY).toISOString();
   for (let i = 0; i < 2100; i++) {
     const id = `req-${String(i).padStart(4, "0")}`;
@@ -62,9 +62,9 @@ test("when the bucket is too big for one run, the next run carries on where it s
   }
   world.files["jobFiles/p1/zzz-orphan"] = { size: 10, timeCreated: old };
 
-  assert.equal((await run()).filesDeleted, 0);
-  assert.ok(world.get("system/orphanFilesCleanup").pageTokens.jobFiles, "remembers where it stopped");
   assert.equal((await run()).filesDeleted, 1);
+  assert.equal(world.get("system/orphanFilesCleanup").pageTokens.jobFiles, null);
+  assert.equal((await run()).filesDeleted, 0);
   assert.equal(world.files["jobFiles/p1/zzz-orphan"], undefined);
 });
 

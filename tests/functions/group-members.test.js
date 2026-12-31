@@ -12,7 +12,7 @@ beforeEach(() => {
   world.seed("groups/g1", { name: "Java", type: "technical", createdAt: 1, updatedAt: 1 });
   world.seed("groups/g2", { name: "Design", type: "non-technical", createdAt: 2, updatedAt: 2 });
   world.seed("jobs/j1", { id: "j1", title: "Spring", groupId: "g1", removed: false, closed: false,
-    posterId: "p9", createdAt: 5, updatedAt: 5 });
+    posterId: "p9", createdAt: Date.now() - 5, updatedAt: Date.now() - 5 });
 });
 
 test("join and leave: signed-out and unknown groups are refused", async () => {
