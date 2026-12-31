@@ -18,6 +18,8 @@
 
 (function(window) {
   'use strict';
+  // Capture the URL while this classic script is executing. Async callbacks have no currentScript.
+  const firebaseDataScriptUrl = typeof document !== 'undefined' ? document.currentScript?.src || document.baseURI : '';
 
   function delay(ms = 180) {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -57,7 +59,7 @@
   async function getFirebaseDataModules() {
     if (!firebaseDataModulesPromise) {
       firebaseDataModulesPromise = Promise.all([
-        import('./firebase.js'),
+        import(new URL('./firebase.js', firebaseDataScriptUrl).href),
         import('https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js'),
         import('https://www.gstatic.com/firebasejs/11.10.0/firebase-functions.js'),
         import('https://www.gstatic.com/firebasejs/11.10.0/firebase-storage.js')
@@ -66,7 +68,7 @@
         ...firestore,
         ...functionsApi,
         storageApi
-      }));
+      })).catch(error => { firebaseDataModulesPromise = null; throw error; });
     }
 
     return firebaseDataModulesPromise;

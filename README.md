@@ -96,6 +96,9 @@ continues to use its existing job list. DMs include only existing job conversati
 The server returns pinned chats first, then latest-message order, with cursor pagination.
 Existing threads are indexed in batches of 100 applications, without a 500-item cutoff.
 The UI checks for new inbox activity every five seconds, pausing while a menu/dialog is open.
+On desktop the inbox and selected conversation share a split view. On phones the selected
+conversation fills the screen; Back returns to the inbox. Switching conversations preserves
+each draft. Inbox refreshes update the list independently of the open chat.
 
 Pin and mute preferences belong to one participant and one job conversation. Blocking
 still blocks the person across job conversations. "Delete my chat" permanently removes

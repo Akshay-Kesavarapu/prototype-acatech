@@ -1,5 +1,9 @@
 let dmInboxStop = null;
-function stopDmInbox() { if (dmInboxStop) dmInboxStop(); dmInboxStop = null; }
+let closeDmSelection = null;
+function stopDmInbox() {
+  if (dmInboxStop) dmInboxStop(); dmInboxStop = null; closeDmSelection = null;
+  if (chatContext?.embeddedDM) stopChatLive();
+}
 function syncDmChatMenu() {
   const state = chatLive.chat;
   if (!state) return;
@@ -23,8 +27,42 @@ function renderDmsInbox(mount) {
   stopDmInbox();
   const session = STATE;
   let chats = [], cursor = null, busy = false, indexing = true;
+  let selectionRequest = 0;
   const current = () => STATE === session && mount.isConnected && currentView === 'jobs' && jobsSegment === 'dms';
-  mount.innerHTML = '<section class="dm-inbox"><h2>Direct Messages</h2><p class="text-xs text-muted">Your job-related conversations, newest messages first.</p><div class="dm-status" role="status">Loading chats…</div><div class="dm-list"></div><button class="btn btn-sm btn-ghost" data-dm-more hidden>Load older chats</button></section>';
+  mount.innerHTML = '<div class="dm-workspace"><section class="dm-inbox" aria-label="Conversations"><h2>Direct Messages</h2><p class="text-xs text-muted">Your job-related conversations, newest messages first.</p><div class="dm-status" role="status">Loading chats…</div><div class="dm-list"></div><button class="btn btn-sm btn-ghost" data-dm-more hidden>Load older chats</button></section><section class="dm-detail" aria-label="Selected job conversation"><div class="detail-empty">Select a conversation to start chatting.</div></section></div>';
+  const workspace = mount.querySelector('.dm-workspace'), detail = mount.querySelector('.dm-detail');
+  const markSelection = () => list.querySelectorAll('[data-dm-open]').forEach(button => {
+    const row = chats.find(item => item.id === button.dataset.dmOpen);
+    const active = chatContext?.embeddedDM && row?.jobId === chatContext.jobId && `${row.jobId}_${row.applicantId}` === chatContext.applicationId;
+    button.setAttribute('aria-pressed', String(Boolean(active)));
+    button.closest('.dm-row').classList.toggle('selected', Boolean(active));
+  });
+  const closeSelection = () => {
+    selectionRequest++; stopChatLive(); chatContext = null;
+    workspace.classList.remove('has-selection');
+    detail.innerHTML = '<div class="detail-empty">Select a conversation to start chatting.</div>';
+    markSelection(); updateImmersiveMode();
+  };
+  closeDmSelection = closeSelection;
+  const drawSelection = () => {
+    if (!chatContext?.embeddedDM || !current()) return;
+    workspace.classList.add('has-selection');
+    renderChatView(detail); markSelection(); updateImmersiveMode();
+  };
+  const openSelection = async (row, button) => {
+    const request = ++selectionRequest;
+    if (button) button.disabled = true;
+    const response = await API.getJobChat(row.jobId, row.applicantId);
+    if (button?.isConnected) button.disabled = false;
+    if (!current() || request !== selectionRequest) return;
+    if (!response.ok) { toast(response.error, 'error'); return; }
+    rememberJobs([response.job]);
+    STATE.applications = [...(STATE.applications || []).filter(item => item.id !== response.application.id), response.application];
+    stopChatLive();
+    chatContext = { jobId: row.jobId, applicationId: response.application.id, returnToDMs: true, embeddedDM: true };
+    drawSelection();
+    detail.querySelector('#chat-input, #chat-back-btn')?.focus({ preventScroll: true });
+  };
   const status = mount.querySelector('.dm-status'), list = mount.querySelector('.dm-list'), more = mount.querySelector('[data-dm-more]');
   const refresh = async (append = false, background = false) => {
     if (!current() || busy) return;
@@ -46,27 +84,25 @@ function renderDmsInbox(mount) {
     status.textContent = indexing ? 'Finding your existing conversations…' : chats.length ? '' : 'No job chats yet. Open Chat from an application, or wait for an interview invitation.';
     more.hidden = !cursor || indexing;
     list.innerHTML = chats.map(row => `<article class="dm-row"><button class="dm-open" data-dm-open="${escHtml(row.id)}"><strong>${escHtml(row.otherName)}</strong><span>${jobLabelHtml({ title: row.jobTitle, id: row.jobId })}</span><small>${escHtml(row.preview || '')}</small><small>${row.pinned ? '📌 Pinned · ' : ''}${row.muted ? 'Muted · ' : ''}${row.blocked ? 'Blocked · ' : ''}${escHtml(timeAgo(row.lastMessageAt))}</small></button><details class="group-tools-menu"><summary class="group-tool-btn" aria-label="Chat options for ${escHtml(row.jobTitle)}">⋮</summary><div class="group-tools-items">${[['pin', row.pinned ? 'Unpin chat' : 'Pin chat'], ['mute', row.muted ? 'Unmute notifications' : 'Mute notifications'], ['block', row.blocked ? 'Unblock person' : 'Block person'], ['delete', 'Delete my chat']].map(([action,label]) => `<button type="button" data-dm-action="${action}" data-dm-id="${escHtml(row.id)}" ${action === 'delete' ? 'class="danger"' : ''}>${label}</button>`).join('')}</div></details></article>`).join('');
+    markSelection();
     list.querySelectorAll('[data-dm-open]').forEach(button => button.addEventListener('click', async () => {
       const row = chats.find(item => item.id === button.dataset.dmOpen);
-      button.disabled = true;
-      const response = await API.getJobChat(row.jobId, row.applicantId);
-      if (!current()) return;
-      button.disabled = false;
-      if (!response.ok) { toast(response.error, 'error'); return; }
-      rememberJobs([response.job]);
-      STATE.applications = [...(STATE.applications || []).filter(item => item.id !== response.application.id), response.application];
-      chatContext = { jobId: row.jobId, applicationId: response.application.id, returnToDMs: true }; currentView = 'chat'; render();
+      await openSelection(row, button);
     }));
     list.querySelectorAll('[data-dm-action]').forEach(button => button.addEventListener('click', async () => {
       const row = chats.find(item => item.id === button.dataset.dmId), action = button.dataset.dmAction;
       button.closest('details').open = false;
-      if (action === 'delete') return deleteMyChat(row.jobId, row.applicantId, () => refresh());
+      if (action === 'delete') return deleteMyChat(row.jobId, row.applicantId, () => {
+        if (chatContext?.embeddedDM && chatContext.jobId === row.jobId && chatContext.applicationId === `${row.jobId}_${row.applicantId}`) closeSelection();
+        refresh();
+      });
       const save = async () => {
         const response = action === 'block' ? await API.setBlocked(row.otherId, !row.blocked) : await API.setJobChatPreference(row.jobId, row.applicantId, action === 'pin' ? { pinned: !row.pinned } : { muted: !row.muted });
         if (!current()) return;
         if (!response.ok) { toast(response.error, 'error'); return false; }
         if (action === 'block') myPeopleList.uid = null;
         await refresh();
+        if (chatContext?.embeddedDM && (action === 'block' || (chatContext.jobId === row.jobId && chatContext.applicationId === `${row.jobId}_${row.applicantId}`))) { stopChatLive(); drawSelection(); }
       };
       if (action === 'block' && !row.blocked) showModal({ title: `Block ${escHtml(row.otherName)}?`, body: 'All job chats with this person become read-only until you unblock them.', actions: [{ id: 'block', label: 'Block', cls: 'btn-danger', fn: save }, { id: 'cancel', label: 'Cancel' }] });
       else await save();
@@ -75,9 +111,13 @@ function renderDmsInbox(mount) {
   };
   more.addEventListener('click', () => refresh(true));
   refresh();
+  if (chatContext?.embeddedDM) {
+    const application = (STATE.applications || []).find(item => item.id === chatContext.applicationId);
+    if (application) openSelection({ jobId: chatContext.jobId, applicantId: application.applicantId });
+  }
   const timer = setInterval(() => {
     if (!current()) clearInterval(timer);
     else if (!mount.querySelector('details[open]') && !document.querySelector('.modal-overlay')) refresh(false, true);
   }, 5000);
-  dmInboxStop = () => clearInterval(timer);
+  dmInboxStop = () => { clearInterval(timer); selectionRequest++; };
 }

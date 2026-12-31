@@ -1282,7 +1282,8 @@ window.addEventListener('hashchange', handleHashRoute);
 function updateImmersiveMode() {
   const isImmersiveFeed = (currentView === 'groups' && Boolean(selectedGroupId)) || 
                           (currentView === 'groups' && Boolean(staffSelectedGroupId)) ||
-                          (currentView === 'chat' && Boolean(chatContext));
+                          (currentView === 'chat' && Boolean(chatContext)) ||
+                          (currentView === 'jobs' && jobsSegment === 'dms' && Boolean(chatContext?.embeddedDM));
 
   const isDetailScreen = !isImmersiveFeed && (
     (Boolean(selectedJobId) && (currentView === 'jobs' || currentView === 'postings' || currentView === 'applications')) ||
@@ -3972,7 +3973,7 @@ function renderChatView(main) {
 
   // Block and mute state for the ⋮ menu (loaded once per sign-in).
   if (myPeopleList.uid !== user.id) loadMyPeopleList().then(() => {
-    if (currentView === 'chat' && document.getElementById('chat-menu')) redrawKeepingFocus(() => renderChatView(main));
+    if (main.isConnected && (currentView === 'chat' || (currentView === 'jobs' && jobsSegment === 'dms' && chatContext?.embeddedDM)) && document.getElementById('chat-menu')) redrawKeepingFocus(() => renderChatView(main));
   });
 
   const key = `${jobId}_${app.applicantId}`;
@@ -4092,6 +4093,7 @@ function renderChatView(main) {
   });
 
   document.getElementById('chat-back-btn')?.addEventListener('click', () => {
+    if (chatContext?.embeddedDM && closeDmSelection) { closeDmSelection(); return; }
     currentView = chatContext?.returnToDMs ? 'jobs' : isPoster ? 'postings' : 'applications';
     if (chatContext?.returnToDMs) jobsSegment = 'dms';
     chatContext = null;

@@ -88,13 +88,14 @@ function formatFileSize(bytes) {
 
 let firebaseGoogleUser = null;
 let firebaseAuthReadyPromise = null;
+const firebaseAuthScriptUrl = typeof document !== 'undefined' ? document.currentScript?.src || document.baseURI : '';
 
 async function getFirebaseAuthModules() {
   if (!firebaseAuthReadyPromise) {
     firebaseAuthReadyPromise = Promise.all([
-      import('./firebase.js'),
+      import(new URL('./firebase.js', firebaseAuthScriptUrl).href),
       import('https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js')
-    ]).then(([config, api]) => ({ ...config, ...api }));
+    ]).then(([config, api]) => ({ ...config, ...api })).catch(error => { firebaseAuthReadyPromise = null; throw error; });
   }
   return firebaseAuthReadyPromise;
 }
@@ -126,7 +127,7 @@ function friendlyFirebaseAuthError(error) {
    ({ displayName, phone, photoURL, status }). Blank values never erase saved ones. */
 async function syncAccountWithServer(details = {}) {
   const [{ app }, functionsApi] = await Promise.all([
-    import('./firebase.js'),
+    import(new URL('./firebase.js', firebaseAuthScriptUrl).href),
     import('https://www.gstatic.com/firebasejs/11.10.0/firebase-functions.js')
   ]);
 
