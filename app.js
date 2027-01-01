@@ -9,7 +9,9 @@
 // groups list 5 min (2 min server + 3 min here). Your own actions show immediately.
 // Kept in sessionStorage so a page reload does not fetch everything again; it is
 // cleared when the tab closes or you sign out.
-const LIST_CACHE_MS = { jobs: 60 * 1000, groups: 3 * 60 * 1000 };
+// Personal lists stay fresh for 10 minutes: the "lists changed" marker makes them stale at once
+// when something actually happens to this person (smart refresh, 1 Jan 2027).
+const LIST_CACHE_MS = { jobs: 60 * 1000, groups: 3 * 60 * 1000, personal: 10 * 60 * 1000 };
 let listCache = { uid: null, jobsPage: null, groupsAt: 0, myJobsAt: 0, groupFeeds: {} };
 
 function listCacheKey(uid) { return `ht_lists_v1_${uid}`; }
@@ -87,7 +89,7 @@ async function ensureJobsPage({ force = false } = {}) {
 let applicationsAt = 0;
 async function ensureApplications({ force = false } = {}) {
   const session = STATE;
-  if (!force && isFresh(applicationsAt, LIST_CACHE_MS.jobs)) return false;
+  if (!force && isFresh(applicationsAt, LIST_CACHE_MS.personal)) return false;
   const applications = await API.getApplications();
   if (STATE !== session) return false;
   if (!Array.isArray(applications)) return false;
@@ -129,7 +131,7 @@ async function ensureGroups({ force = false } = {}) {
 
 async function ensureMyJobs({ force = false } = {}) {
   const session = STATE;
-  if (!force && isFresh(listCache.myJobsAt, LIST_CACHE_MS.jobs)) return;
+  if (!force && isFresh(listCache.myJobsAt, LIST_CACHE_MS.personal)) return;
   const jobs = await API.getMyJobs();
   if (STATE !== session) return false;
   if (!Array.isArray(jobs)) return null;
@@ -1746,21 +1748,24 @@ function startNotificationWatch() {
   };
   const poll = () => {
     if (notifState.pollTimer) return;
+    // Fallback only when the live bell is unavailable: every 3 minutes, only while visible.
     const refresh = async () => {
+      if (document.hidden) return;
       const res = await API.getNotifications();
       if (res.ok) { notifState.unread = res.unread; notifState.items = res.notifications; updateBellBadge(); }
     };
     refresh();
-    notifState.pollTimer = setInterval(refresh, 60000);
+    notifState.pollTimer = setInterval(refresh, 180000);
   };
   API.watchNotificationCount(
-    (count, latestAt) => {
+    (count, latestAt, listsChangedAt) => {
       if (notifState.forUid !== user.id) return;
       notifState.unread = count;
       updateBellBadge();
       if (latestAt > latestArrival) { latestArrival = latestAt; refreshOpenList(); }
+      noteListsChanged(listsChangedAt);
     },
-    () => poll()
+    () => { smartRefresh.signalLive = false; poll(); }
   ).then(stop => { notifState.stop = stop; }).catch(() => poll());
 }
 
@@ -2173,6 +2178,7 @@ function renderGroupsView(main) {
       const opened = (STATE.groups || []).find(g => g.id === selectedGroupId);
       if (opened?.unread) { opened.unread = false; saveListCache(); }
       if (typeof groupSearch !== 'undefined' && groupSearch?.gid !== selectedGroupId) groupSearch = null;
+      smartRefresh.quietChecks = 0; noteGroupInteraction();   // a newly opened group starts at 60 s
       updateImmersiveMode();
       renderGroupsView(main);
     });
@@ -2406,6 +2412,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
 
     // Scrolling to the top loads older posts (the button does the same).
     feedEl.addEventListener('scroll', () => {
+      noteGroupInteraction();   // someone reading keeps the 60-second refresh
       if (feedEl.scrollTop < 60 && listCache.groupFeeds[gid]?.nextCursor && !listCache.groupFeeds[gid].loading) {
         loadOlderInGroup(pane, gid);
       }
@@ -2419,6 +2426,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
   });
   ['composer-title', 'composer-template'].forEach(id => {
     document.getElementById(id)?.addEventListener('input', () => {
+      noteGroupInteraction();
       composerDrafts[gid] = {
         title: document.getElementById('composer-title')?.value || '',
         template: document.getElementById('composer-template')?.value || ''
@@ -3903,7 +3911,8 @@ function startChatLive(key, jobId, applicantId, onChange) {
   const startPolling = () => {
     if (!isCurrent() || chatLive.poll) return;
     poll();
-    chatLive.poll = setInterval(poll, 10000);
+    // Fallback while live chat is unavailable: every 10 s, only while the tab is visible.
+    chatLive.poll = setInterval(() => { if (!document.hidden) poll(); }, 10000);
   };
 
   chatLive.fallbackTimer = setTimeout(() => { if (!chatLive.gotLive) startPolling(); }, 5000);
@@ -8294,51 +8303,107 @@ function keepGroupFeedScroll(redraw) {
   if (keep !== null && after) after.scrollTop = keep;
 }
 
-// Refresh the visible lists periodically. Avoid replacing a form while it is being edited.
-let visibleRefreshBusy = false;
-let pendingVisibleRefresh = false;
-setInterval(async () => {
+// ── Smart refresh (owner rule, 1 Jan 2027; docs/COST-PLAN-2027-01-01.md) ────────────────────
+// Only the screen the person is looking at refreshes, and only while the browser tab is visible.
+// Each screen has its own interval; when the person comes back to the tab or the screen after
+// that interval has passed, it refreshes at once (otherwise it waits the remaining time).
+// - Group feed: every 60 s; every 2 min after three quiet checks, back to 60 s on a new post
+//   or when the person scrolls or types in the group. Shared server cache, so busy groups cost
+//   the same per viewer however many posts arrive.
+// - Groups list ("New" dots): every 3 min from the shared cache.
+// - Applied / Posted / chat lists: only when this person's own "lists changed" marker moves
+//   (applications, accept/reject, interviews; not chat messages), at most every 30 s. If the
+//   live marker is unavailable, every 3 min instead.
+// - My Learning and the staff Jobs list: every 3 min.
+const SMART_REFRESH = { groupFeed: 60000, groupFeedQuiet: 120000, quietAfter: 3, interactionHold: 120000, groupsList: 180000, personalGap: 30000, personalFallback: 180000, learning: 180000, staffJobs: 180000 };
+const smartRefresh = { quietChecks: 0, interactedAt: 0, personalDirty: false, personalAt: 0, listsChangedAt: 0, signalLive: false, learningAt: 0, busy: false, pendingRender: false };
+
+function noteGroupInteraction() { smartRefresh.interactedAt = Date.now(); }
+function groupFeedInterval() {
+  const quiet = smartRefresh.quietChecks >= SMART_REFRESH.quietAfter && Date.now() - smartRefresh.interactedAt > SMART_REFRESH.interactionHold;
+  return quiet ? SMART_REFRESH.groupFeedQuiet : SMART_REFRESH.groupFeed;
+}
+// The bell's live document carries listsChangedAt; a newer value marks this person's lists stale.
+function noteListsChanged(at) {
+  smartRefresh.signalLive = true;
+  if (!at || at <= smartRefresh.listsChangedAt) return;
+  const first = smartRefresh.listsChangedAt === 0;
+  smartRefresh.listsChangedAt = at;
+  if (first) return;                       // the first value only sets the starting point
+  smartRefresh.personalDirty = true;
+  applicationsAt = 0; listCache.myJobsAt = 0;   // the next visit loads fresh
+  smartRefreshTick();
+}
+
+// What the current screen needs: [name, due?, refresh()] entries.
+function smartScreenTasks(now) {
+  const view = currentView, staffView = view === 'staff' ? staffSubTab : view, tasks = [];
+  if (staffView === 'groups') {
+    tasks.push(['groupsList', now - (listCache.groupsAt || 0) >= SMART_REFRESH.groupsList, () => ensureGroups({ force: true })]);
+    const gid = view === 'staff' ? staffSelectedGroupId : selectedGroupId;
+    const searching = typeof groupSearch !== 'undefined' && groupSearch;
+    if (gid && !searching) {
+      const at = listCache.groupFeeds[gid]?.at || 0;
+      tasks.push(['groupFeed', now - at >= groupFeedInterval(), async () => {
+        const changed = await ensureGroupFeed(gid, { force: true });
+        smartRefresh.quietChecks = changed ? 0 : smartRefresh.quietChecks + 1;
+        return changed;
+      }]);
+    }
+  } else if (view === 'staff' && staffSubTab === 'jobs') {
+    tasks.push(['staffJobs', now - (listCache.jobsPage?.at || 0) >= SMART_REFRESH.staffJobs, () => ensureJobsPage({ force: true })]);
+  } else if ((view === 'jobs' && jobsSegment !== 'dms') || ['postings', 'applications', 'chat'].includes(view)) {
+    // The 30-second limit counts from the last personal reload, not from the data's age (a change
+    // marks the data stale at once, so the next visit elsewhere also loads fresh).
+    const due = smartRefresh.personalDirty
+      ? now - smartRefresh.personalAt >= SMART_REFRESH.personalGap
+      : !smartRefresh.signalLive && now - (applicationsAt || 0) >= SMART_REFRESH.personalFallback;
+    tasks.push(['personal', due, async () => {
+      smartRefresh.personalDirty = false;
+      smartRefresh.personalAt = Date.now();
+      const changes = [await ensureApplications({ force: true })];
+      if (view === 'postings' || jobsSegment === 'posted') changes.push(await ensureMyJobs({ force: true }));
+      return changes.some(Boolean);
+    }]);
+  } else if (view === 'learning') {
+    tasks.push(['learning', now - smartRefresh.learningAt >= SMART_REFRESH.learning, async () => {
+      smartRefresh.learningAt = Date.now();
+      const before = JSON.stringify([STATE.enrollments, STATE.privateLinks, STATE.learningHistory]);
+      await loadMyLearning();
+      return before !== JSON.stringify([STATE.enrollments, STATE.privateLinks, STATE.learningHistory]);
+    }]);
+  }
+  return tasks;
+}
+
+async function smartRefreshTick() {
   const user = me();
   const editing = () => Boolean(document.querySelector('.modal-overlay, .enroll-sheet-overlay, details[open]') ||
     ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName));
-  if (!user || visibleRefreshBusy || slideoverOpen || editing()) return;
+  if (!user || document.hidden || smartRefresh.busy || slideoverOpen) return;
   const view = currentView;
-  const staffView = view === 'staff' ? staffSubTab : view;
-  if (!['groups', 'jobs', 'postings', 'applications', 'learning', 'chat'].includes(staffView)) return;
-  visibleRefreshBusy = true;
+  const due = smartScreenTasks(Date.now()).filter(([, isDue]) => isDue);
+  if (!due.length && !smartRefresh.pendingRender) return;
+  smartRefresh.busy = true;
   try {
-    let changes = [];
-    if (staffView === 'groups') {
-      changes.push(await ensureGroups());
-      const gid = view === 'staff' ? staffSelectedGroupId : selectedGroupId;
-      if (gid) changes.push(await ensureGroupFeed(gid, { force: true }));
-    } else if (staffView === 'jobs') {
-      if (jobsSegment !== 'dms') changes.push(await ensureMyJobs());
-      changes.push(await ensureApplications({ force: true }));
-      if (jobsSegment === 'posted') changes.push(await ensureMyJobs({ force: true }));
-    } else if (['postings', 'applications', 'chat'].includes(staffView)) {
-      changes.push(await ensureApplications({ force: true }));
-      if (staffView === 'postings') changes.push(await ensureMyJobs({ force: true }));
-    } else if (staffView === 'learning') {
-      const before = JSON.stringify([STATE.enrollments, STATE.privateLinks, STATE.learningHistory]);
-      await loadMyLearning();
-      changes.push(before !== JSON.stringify([STATE.enrollments, STATE.privateLinks, STATE.learningHistory]));
-    }
+    for (const [, , run] of due) smartRefresh.pendingRender = Boolean(await run()) || smartRefresh.pendingRender;
     if (me()?.id !== user.id || currentView !== view) return;
-    pendingVisibleRefresh ||= changes.some(Boolean);
-    // DMs keep themselves current (their own inbox refresh and live chat), and open group
-    // search must not be replaced, so those screens are not redrawn here.
+    // DMs keep themselves current (live inbox and chat); open group search must not be replaced.
     const selfUpdating = (view === 'jobs' && jobsSegment === 'dms') || (typeof groupSearch !== 'undefined' && groupSearch);
-    if (pendingVisibleRefresh && !editing() && !slideoverOpen && view !== 'chat' && !selfUpdating) {
-      pendingVisibleRefresh = false;
+    if (smartRefresh.pendingRender && !editing() && !slideoverOpen && view !== 'chat' && !selfUpdating) {
+      smartRefresh.pendingRender = false;
       keepGroupFeedScroll(render);
     }
   } catch (error) {
-    console.warn('Visible list refresh failed:', error);
+    console.warn('Smart refresh failed:', error);
   } finally {
-    visibleRefreshBusy = false;
+    smartRefresh.busy = false;
   }
-}, 60000);
+}
+setInterval(smartRefreshTick, 15000);
+// Back on the tab: refresh at once whatever has gone past its interval.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) smartRefreshTick(); });
+window.addEventListener('focus', () => smartRefreshTick());
 
 // ── 11. LIVE COUNTDOWN TICKER ────────────────────────────────────────────────
 setInterval(() => {

@@ -165,7 +165,10 @@ function renderDmsInbox(mount) {
     drawList();
   };
   API.watchMyJobChats(50, applyLive, () => { if (current()) startFallback(); })
-    .then(stop => { if (current()) stopLive = stop; else stop(); })
+    .then(stop => {
+      if (typeof stop !== 'function') { if (current()) startFallback(); return; }   // no live listener
+      if (current()) stopLive = stop; else stop();
+    })
     .catch(() => { if (current()) startFallback(); });
-  dmInboxStop = () => { if (timer) clearInterval(timer); if (stopLive) stopLive(); selectionRequest++; };
+  dmInboxStop = () => { if (timer) clearInterval(timer); if (typeof stopLive === 'function') stopLive(); stopLive = null; selectionRequest++; };
 }

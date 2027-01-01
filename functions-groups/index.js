@@ -182,8 +182,10 @@ function notify(transaction, db, userId, fields, recipientProfile = null) {
     expireAt: new Date(now + NOTIFICATION_TTL_MS),
     ...fields
   });
+  // listsChangedAt tells this person's open app to reload their Applied/Posted/Learning lists.
+  // Chat messages do not set it (they are live in the chat), so busy chats cause no reloads.
   transaction.set(db.collection("notifications").doc(userId),
-    { unread: FieldValue.increment(1), latestAt: now }, { merge: true });
+    { unread: FieldValue.increment(1), latestAt: now, ...(fields.type === "chat_message" ? {} : { listsChangedAt: now }) }, { merge: true });
 }
 
 // Chat messages give ONE notification per conversation (owner decision): "3 new messages".
@@ -1014,6 +1016,10 @@ async function readFeed(db, feedId, { fullQuery, changedQuery, keep, sortKey, si
   }
 
   const born = feed ? cacheBirth(feed, snapshot) : now;
+  // Written only when something changed (cost plan): a quiet group's cache is not rewritten every
+  // minute. The next reader simply re-checks for changes (1 small read) instead.
+  const unchanged = feed && JSON.stringify(feed.items || []) === JSON.stringify(items) && Boolean(feed.mayHaveMore) === mayHaveMore;
+  if (unchanged) return { items, mayHaveMore };
   // Firestore TTL deletes a cache a day after it was first built.
   await ref.set({ items, mayHaveMore, builtAt: now, cacheCreatedAt: born, expireAt: new Date(born + DAY) });
   return { items, mayHaveMore };

@@ -129,7 +129,8 @@ function ensureInterviewLive(userId) {
     drawChatMessages(userId, 'No messages yet.');
   };
   state.refresh = refresh;
-  const fallback = () => { if (current() && !state.timer && !state.stopped) state.timer = setInterval(refresh, 10000); };
+  // Fallback while live updates are unavailable: every 10 s, only while the tab is visible.
+  const fallback = () => { if (current() && !state.timer && !state.stopped) state.timer = setInterval(() => { if (!document.hidden) refresh(); }, 10000); };
   refresh();
   state.fallbackTimer = setTimeout(fallback, 5000);
   API.watchJobInterview(chatLive.jobId, () => { if (current()) { clearTimeout(state.fallbackTimer); refresh(); } }, fallback)

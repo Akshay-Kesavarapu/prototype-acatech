@@ -1277,7 +1277,7 @@
       if (!currentUserId) throw new Error('Not signed in.');
       return onSnapshot(
         doc(db, 'notifications', currentUserId),
-        snapshot => onCount(Math.max(0, Number(snapshot.data()?.unread) || 0), Number(snapshot.data()?.latestAt) || 0),
+        snapshot => onCount(Math.max(0, Number(snapshot.data()?.unread) || 0), Number(snapshot.data()?.latestAt) || 0, Number(snapshot.data()?.listsChangedAt) || 0),
         error => onError && onError(error)
       );
     },
