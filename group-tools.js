@@ -41,7 +41,7 @@ async function changeGroupPreference(gid, changes) {
   if (group) Object.assign(group, { pinned: result.pinned, muted: result.muted, muteUntil: result.muteUntil });
   saveListCache();
   const main = document.getElementById('main-content');
-  if (main && currentView === 'groups') renderGroupsView(main);
+  if (main && currentView === 'groups') keepGroupFeedScroll(() => renderGroupsView(main));
   toast(changes.pinned !== undefined ? result.pinned ? 'Group pinned' : 'Group unpinned' : result.muted ? 'Group notifications muted. Private chats stay on.' : 'Group notifications unmuted', 'success');
   return true;
 }

@@ -27,7 +27,7 @@ module.exports = ({ notify, bucketName }) => {
       const [liveTask, sent, application] = await Promise.all([tx.get(taskRef), tx.get(marker), applicationRef ? tx.get(applicationRef) : Promise.resolve(null)]);
       if (!liveTask.exists || liveTask.data().purged || sent.exists || (application && (!application.exists || !active(application.data())))) return;
       tx.create(marker, { sent: true });
-      notify(tx, db, uid, { type: 'job_removed', title: uid === data.posterId ? 'Your job was removed' : 'Job removed',
+      notify(tx, db, uid, { type: 'job_removed', forPoster: uid === data.posterId, title: uid === data.posterId ? 'Your job was removed' : 'Job removed',
         message: `${data.title || 'Job posting'} · Job ID: ${jobId} was permanently removed${data.reason ? `. ${data.reason}` : '.'}`, jobId, jobTitle: data.title || 'Job posting' });
     });
     if (data.notifyUsers && !data.notified && !data.purged) {

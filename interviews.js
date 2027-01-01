@@ -117,15 +117,23 @@ function ensureInterviewLive(userId) {
     if (!current()) return;
     state.loading = false;
     if (res.ok) { state.plan = res.plan; state.booking = res.booking; state.error = ''; }
-    else state.error = res.error;
+    else {
+      // The interview is no longer available (withdrawn, rejected, blocked, job gone): stop
+      // checking every 10 seconds. The card's Retry button can still check again.
+      state.error = res.error;
+      if (state.timer) { clearInterval(state.timer); state.timer = null; }
+      clearTimeout(state.fallbackTimer);
+      if (state.stop) { state.stop(); state.stop = null; }
+      state.stopped = true;
+    }
     drawChatMessages(userId, 'No messages yet.');
   };
   state.refresh = refresh;
-  const fallback = () => { if (current() && !state.timer) state.timer = setInterval(refresh, 10000); };
+  const fallback = () => { if (current() && !state.timer && !state.stopped) state.timer = setInterval(refresh, 10000); };
   refresh();
   state.fallbackTimer = setTimeout(fallback, 5000);
   API.watchJobInterview(chatLive.jobId, () => { if (current()) { clearTimeout(state.fallbackTimer); refresh(); } }, fallback)
-    .then(stop => { if (current()) state.stop = stop; else stop(); }).catch(fallback);
+    .then(stop => { if (current() && !state.stopped) state.stop = stop; else stop(); }).catch(fallback);
 }
 
 function interviewDateLabel(date) {
@@ -180,7 +188,7 @@ function wireInterviewCards(container, userId) {
     state.selectedSlot = '';
     drawChatMessages(userId, 'No messages yet.');
   }));
-  container.querySelectorAll('[data-interview-retry]').forEach(btn => btn.addEventListener('click', state.refresh));
+  container.querySelectorAll('[data-interview-retry]').forEach(btn => btn.addEventListener('click', () => { state.stopped = false; state.refresh(); }));
   container.querySelectorAll('[data-interview-book]').forEach(btn => btn.addEventListener('click', async () => {
     if (state.busy || state.booking) return;   // one booking each; it is final
     const slotId = btn.closest('.interview-card').querySelector('select')?.value;

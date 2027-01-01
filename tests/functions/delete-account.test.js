@@ -169,3 +169,12 @@ test('a stale token cannot recreate a deleted profile', async () => {
   assert.equal(world.get('users/u1'), undefined);
   assert.equal(world.get('accountDeletions/u1').status, 'deleted');
 });
+
+// 1 Jan 2027: a disabled account cannot cancel its own deletion with a token it still holds.
+test('a disabled account cannot cancel its deletion', async () => {
+  addUser('dis');
+  Object.assign(world.get('users/dis'), { status: 'deletion_pending', deleteAfter: Date.now() + 86400000 });
+  world.authUsers.get('dis').disabled = true;
+  await expectCode(fns.cancelAccountDeletion(asUser('dis')), 'permission-denied', 'ACCOUNT_DISABLED');
+  assert.equal(world.get('users/dis').status, 'deletion_pending');
+});

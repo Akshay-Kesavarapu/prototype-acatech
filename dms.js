@@ -136,11 +136,16 @@ function renderDmsInbox(mount) {
   refresh();
   if (chatContext?.embeddedDM) {
     const application = (STATE.applications || []).find(item => item.id === chatContext.applicationId);
-    if (application) openSelection({ jobId: chatContext.jobId, applicantId: application.applicantId });
+    const applicantId = chatContext.applicantId || application?.applicantId;
+    if (applicantId) openSelection({ jobId: chatContext.jobId, applicantId });
   }
+  // Inbox refresh: every 10 seconds, only while this tab is visible and the list is on screen
+  // (on a phone the list is hidden behind an open chat). The open chat has its own live updates.
   const timer = setInterval(() => {
-    if (!current()) clearInterval(timer);
-    else if (!mount.querySelector('details[open]') && !document.querySelector('.modal-overlay')) refresh(false, true);
-  }, 5000);
+    if (!current()) { clearInterval(timer); return; }
+    const listHidden = workspace.classList.contains('has-selection') && window.matchMedia('(max-width: 767px)').matches;
+    if (document.hidden || listHidden) return;
+    if (!mount.querySelector('details[open]') && !document.querySelector('.modal-overlay')) refresh(false, true);
+  }, 10000);
   dmInboxStop = () => { clearInterval(timer); selectionRequest++; };
 }

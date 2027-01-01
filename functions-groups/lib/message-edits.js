@@ -4,6 +4,7 @@ const { requireVerified, loadActiveProfile } = require('./guards');
 const { prepareInbox } = require('./dms');
 const { assertJobLive, all } = require('./retention');
 const WINDOW = 2 * 60 * 60 * 1000;
+const MAX_EDITS = 10, EDIT_GAP_MS = 3000;
 const editable = at => Number(at) > 0 && Date.now() >= Number(at) && Date.now() - Number(at) < WINDOW;
 function checkWindow(at) {
   if (!editable(at)) throw new HttpsError('failed-precondition', 'Messages can only be edited within 2 hours of sending.', { reason: 'EDIT_EXPIRED' });
@@ -68,7 +69,11 @@ module.exports = ({ onCall, cleanId, assertNoInviteLinks, loadThread, chatState,
       assertJobLive(data); checkWindow(data.createdAt);
       if (changes.onBehalf !== undefined && Boolean(changes.onBehalf) !== Boolean(data.onBehalf)) throw new HttpsError('invalid-argument', 'The application method cannot be changed after publication.');
       if (changes.spotsTotal && changes.spotsTotal < (data.spotsFilled || 0)) throw new HttpsError('invalid-argument', 'Spots cannot be less than accepted applicants.');
-      const saved = { ...changes, editedAt: Date.now(), updatedAt: Date.now(), editSyncPending: true };
+      // Limits per publication: 10 edits, at least 3 seconds apart (each edit updates every copy).
+      const edits = Number(data.editCountFor) === Number(data.createdAt) ? Number(data.editCount) || 0 : 0;
+      if (edits >= MAX_EDITS) throw new HttpsError('resource-exhausted', 'This post has been edited the maximum number of times.');
+      if (Date.now() - (Number(data.editedAt) || 0) < EDIT_GAP_MS) throw new HttpsError('resource-exhausted', 'You are editing too fast. Wait a moment.');
+      const saved = { ...changes, editedAt: Date.now(), updatedAt: Date.now(), editSyncPending: true, editCount: edits + 1, editCountFor: Number(data.createdAt) || 0 };
       tx.update(ref, saved);
       return { ...data, ...saved, id: jobId };
     });
@@ -97,7 +102,11 @@ module.exports = ({ onCall, cleanId, assertNoInviteLinks, loadThread, chatState,
       if (Number(mine?.deletedBefore || 0) >= data.sentAt) throw new HttpsError('not-found', 'Message was deleted.');
       if (!chatState(job, application, blockBetween(profile, uid, other.data() || {}, otherId)).open || ['deleting', 'deletion_pending'].includes(other.data()?.status)) throw new HttpsError('failed-precondition', 'This chat is read-only.');
       checkWindow(data.sentAt);
-      const editedAt = Date.now(), changes = { text: text.trim(), editedAt };
+      // Limits: 10 edits per message, at least 3 seconds apart (each edit updates the other
+      // person's screen live).
+      if ((Number(data.editCount) || 0) >= MAX_EDITS) throw new HttpsError('resource-exhausted', 'This message has been edited the maximum number of times.');
+      if (Date.now() - (Number(data.editedAt) || 0) < EDIT_GAP_MS) throw new HttpsError('resource-exhausted', 'You are editing too fast. Wait a moment.');
+      const editedAt = Date.now(), changes = { text: text.trim(), editedAt, editCount: (Number(data.editCount) || 0) + 1 };
       tx.update(ref, changes);
       if (thread.data()?.lastMessageAt === data.sentAt && thread.data()?.lastSenderId === uid) tx.update(threadRef, { lastMessageText: changes.text.slice(0, 180) });
       for (const copy of prepared.copies) {

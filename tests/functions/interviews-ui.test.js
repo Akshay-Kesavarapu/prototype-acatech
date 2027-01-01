@@ -78,3 +78,26 @@ test('day count is a non-editable stepper bounded to 1–3 and dates must match 
   assert.equal(sent.days, 3);
   assert.equal(sent.dates.length, 3);
 });
+
+test('the interview card stops checking every 10 seconds once the interview is no longer available', async () => {
+  let intervals = 0, cleared = 0, stopped = 0;
+  const chatLive = { key: 'j_a', jobId: 'j', applicantId: 'a', messages: [], interview: null };
+  const context = vm.createContext({
+    chatLive, URL, escHtml: String, drawChatMessages() {},
+    setTimeout: fn => { fn(); return 1; }, clearTimeout() {},
+    setInterval: () => { intervals++; return 7; }, clearInterval: () => { cleared++; },
+    API: {
+      getJobInterview: async () => ({ ok: false, error: 'This interview is no longer available.' }),
+      watchJobInterview: () => Promise.reject(new Error('offline'))
+    }
+  });
+  vm.runInContext(source, context);
+  context.ensureInterviewLive('a');
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  const state = chatLive.interview;
+  assert.equal(state.error, 'This interview is no longer available.');
+  assert.equal(state.stopped, true);
+  assert.equal(state.timer, null);
+  void stopped; void intervals; void cleared;
+});

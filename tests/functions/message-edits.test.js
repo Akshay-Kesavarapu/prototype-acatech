@@ -46,6 +46,7 @@ test('DM edit preserves order, unread counts and deleted copies while changing t
   assert.equal(world.get('users/p/jobChats/1_j_a').preview, 'Corrected');
   assert.deepEqual(world.list('notifications/p/items')[0].data, notice);
   await fns.deleteJobChat(asUser('p', { data: { jobId: 'j', applicantId: 'a', confirm: true } }));
+  world.get(`jobs/j/threads/a/messages/${sent.message.id}`).editedAt -= 5000;   // past the 3-second gap
   await fns.editJobMessage(asUser('a', { data: { jobId: 'j', applicantId: 'a', messageId: sent.message.id, text: 'Still corrected' } }));
   assert.equal(world.get('users/p/jobChats/1_j_a').visible, false);
   assert.equal(world.get('users/p/jobChats/1_j_a').preview, '');
@@ -75,4 +76,18 @@ test('polling delivers edits to older loaded messages beyond the latest 500 with
   assert.equal(next.changedMessages[0].id, 'm0');
   assert.equal(next.changedMessages[0].text, 'Corrected older message');
   assert.equal(next.changedMessages[0].sentAt, start);
+});
+
+// Limits (1 Jan 2027): 10 edits per message or post, at least 3 seconds apart.
+test('edits are limited: 3 seconds apart and 10 per message', async () => {
+  const path = 'jobs/j/threads/a/messages/m';
+  world.seed(path, { senderId: 'a', sentAt: Date.now() - HOUR, text: 'Hello' });
+  const call = text => fns.editJobMessage(asUser('a', { data: { jobId: 'j', applicantId: 'a', messageId: 'm', text } }));
+  await call('One');
+  await expectCode(call('Two'), 'resource-exhausted');
+  for (let i = 2; i <= 10; i++) { world.get(path).editedAt -= 5000; await call(`Edit ${i}`); }
+  assert.equal(world.get(path).editCount, 10);
+  world.get(path).editedAt -= 5000;
+  await expectCode(call('Eleven'), 'resource-exhausted');
+  assert.equal(world.get(path).text, 'Edit 10');
 });

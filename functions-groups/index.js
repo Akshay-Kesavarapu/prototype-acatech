@@ -3197,6 +3197,11 @@ exports.requestAccountDeletion = onCall(async (request) => {
 // Keeps the account. Deliberately does not use loadActiveProfile (which refuses locked accounts).
 exports.cancelAccountDeletion = onCall(async (request) => {
   const uid = requireSignedIn(request);
+  // An account that staff disabled cannot undo its deletion with a token it still holds.
+  const authUser = await getAuth().getUser(uid).catch(() => null);
+  if (!authUser || authUser.disabled) {
+    throw new HttpsError("permission-denied", "This account is disabled.", { reason: "ACCOUNT_DISABLED" });
+  }
   const db = getFirestore();
   const ref = db.collection("users").doc(uid);
   const now = Date.now();

@@ -3,43 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-test('Jobs keeps a ten-job paging control outside the scrolling list', () => {
+// The user "Browse" jobs list was removed on 1 Jan 2027 (owner rule); its paging test went with it.
+test('the removed all-jobs Browse list and its search are gone from the website', () => {
   const source = fs.readFileSync('app.js', 'utf8');
-  const code = source.slice(source.indexOf('function renderJobsView('), source.indexOf('function renderJobDetail('));
-  const jobs = Array.from({ length: 10 }, (_, i) => ({ id: `j${i}`, title: `Job ${i}`, createdAt: i + 1 }));
-  const page = { ids: jobs.map(j => j.id), at: 100, nextCursor: { at: 1, id: 'j0' } };
-  const main = { innerHTML: '', querySelectorAll: () => [] };
-  const context = vm.createContext({
-    listCache: { jobsPage: page }, STATE: { jobs, groups: [] },
-    isFresh: () => true, LIST_CACHE_MS: { jobs: 1 },
-    jobsRefreshing: false, jobsPageError: '', jobFilter: 'all', jobSearch: '',
-    selectedJobId: null, jobSearchLoading: false, JOB_SEARCH_MAX: 200,
-    escHtml: String, timeAgo: () => 'now', isJobFull: () => false,
-    ICONS: {}, document: { getElementById: () => null }
-  });
-  vm.runInContext(code, context);
-  vm.runInContext(source.slice(source.indexOf('function jobLabelHtml('), source.indexOf('function escHtml(')), context);
-  context.renderJobsView(main);
-  assert.equal((main.innerHTML.match(/class="list-row /g) || []).length, 10);
-  assert.match(main.innerHTML, /aria-label="Next jobs page"/);
-  assert.match(main.innerHTML, /Page 1/);
-  assert.match(main.innerHTML, /<\/div>\s*<nav class="jobs-pagination"/);
-  page.nextCursor = null;
-  context.renderJobsView(main);
-  assert.match(main.innerHTML, /id="jobs-load-more-btn"[^>]*disabled/);
-  assert.match(main.innerHTML, /Page 1 of 1/);
-  for (let i = 10; i < 23; i++) { jobs.push({ id: `j${i}`, title: `Job ${i}`, createdAt: i + 1 }); page.ids.push(`j${i}`); }
-  page.displayPage = 1;
-  context.renderJobsView(main);
-  assert.equal((main.innerHTML.match(/class="list-row /g) || []).length, 10);
-  assert.match(main.innerHTML, /Page 2 of 3/);
-  page.displayPage = 2;
-  context.renderJobsView(main);
-  assert.equal((main.innerHTML.match(/class="list-row /g) || []).length, 3);
-  assert.match(main.innerHTML, /Page 3 of 3/);
-  page.displayPage = 0;
-  context.renderJobsView(main);
-  assert.equal((main.innerHTML.match(/class="list-row /g) || []).length, 10);
+  assert.doesNotMatch(source, /function renderJobsView\(|job-search-input|let jobSearch =/);
 });
 
 test('refresh keeps already-loaded older jobs that share the first page timestamp', async () => {

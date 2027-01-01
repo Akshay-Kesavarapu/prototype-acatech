@@ -54,7 +54,9 @@ module.exports = function dataCleanup() {
       ['processing', async () => {
         // These records contain progress, not financial receipts, wallet state or
         // authorization. Losing them safely restarts a source-driven scan.
-        for (const query of [db.collection('pendingIntents'), db.collection('system'), db.collectionGroup('dmState'), db.collectionGroup('groupActivity'), db.collectionGroup('intents')]) {
+        // dmState is not here: it is a small permanent "inbox already indexed" marker, and
+        // deleting it forced every inbox to be rebuilt each week.
+        for (const query of [db.collection('pendingIntents'), db.collection('system'), db.collectionGroup('groupActivity'), db.collectionGroup('intents')]) {
           for await (const doc of all(query)) {
             const data = doc.data();
             if (doc.ref.path.startsWith('system/') && !['orphanFilesCleanup', 'orphanFileDocumentsCleanup', 'rejectedWithdrawnCleanupV1'].includes(doc.id) && !data.processingCreatedAt) continue;

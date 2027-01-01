@@ -229,6 +229,20 @@ function showMyRepostedJob(job) {
 const REPOST_GAP_MS = 2 * 60 * 60 * 1000;
 
 // Every time a job was posted (first post, then reposts). Old jobs have only createdAt.
+// Jobs this person applied to earlier whose application was later cleaned up (5 days after a
+// rejection or withdrawal). The server keeps a no-reapply receipt, so the Apply link is
+// replaced by "You applied earlier". Remembered per account on this device.
+function appliedEarlierKey() { return `ht_applied_earlier_${me()?.id || ''}`; }
+function appliedEarlier(jobId) {
+  try { return JSON.parse(localStorage.getItem(appliedEarlierKey()) || '[]').includes(jobId); } catch { return false; }
+}
+function rememberAppliedEarlier(jobId) {
+  try {
+    const ids = JSON.parse(localStorage.getItem(appliedEarlierKey()) || '[]').filter(id => id !== jobId);
+    localStorage.setItem(appliedEarlierKey(), JSON.stringify([...ids, jobId].slice(-500)));
+  } catch { /* storage full or blocked: the server still refuses a second application */ }
+}
+
 function postedTimesOf(job) {
   const times = Array.isArray(job.postedTimes) ? job.postedTimes.map(Number).filter(Number.isFinite) : [];
   return times.length ? times : [Number(job.createdAt) || 0];
@@ -559,8 +573,9 @@ function resetSessionState() {
   currentView = 'groups'; staffSubTab = 'overview'; superAdminInApp = false;
   selectedGroupId = null; selectedJobId = null; selectedPostingId = null; selectedAppId = null;
   if (typeof groupSearch !== 'undefined') groupSearch = null;
+  editingTrainingId = null; approvingTrainingRequest = null;   // staff forms never carry over to the next person
   chatContext = null; selectedTrainingId = null; staffSelectedGroupId = null; staffSelectedJobId = null;
-  jobSearch = ''; jobFilter = 'all'; staffJobSearch = ''; trainingsSearch = ''; jobsSegment = 'dms';
+  staffJobSearch = ''; trainingsSearch = ''; jobsSegment = 'dms';
   notifState.items = []; notifState.unread = 0; slideoverOpen = false;
   Object.keys(composerDrafts).forEach(key => delete composerDrafts[key]);
   Object.keys(chatDrafts).forEach(key => delete chatDrafts[key]);
@@ -1930,11 +1945,18 @@ async function openNotification(nid) {
   // The outcome is in the notice itself; the reporter may never have applied to that job.
   if (n.type === 'report_resolved') return;
   if (n.type === 'chat_message' && n.jobId && n.applicantId) {
-    chatContext = { jobId: n.jobId, applicationId: `${n.jobId}_${n.applicantId}` };
-    currentView = 'chat';
-  } else if (n.type === 'application' || n.type === 'application_withdrawn' || n.type === 'job_quiet_warning' || (n.type === 'job_removed' && myJob)) {
+    // Opened inside DMs, which loads the job and chat from the server first (no false
+    // "this job was deleted" while loading), and Back returns to DMs.
+    chatContext = { jobId: n.jobId, applicationId: `${n.jobId}_${n.applicantId}`, applicantId: n.applicantId, returnToDMs: true, embeddedDM: true };
+    currentView = 'jobs'; jobsSegment = 'dms';
+  } else if (n.type === 'job_removed') {
+    // The job is gone; the notice says why. The poster lands on Posted, applicants on Applied.
+    const forPoster = n.forPoster === true || n.title === 'Your job was removed';
+    currentView = 'jobs'; jobsSegment = forPoster ? 'posted' : 'applied';
+    selectedPostingId = null; selectedAppId = null;
+  } else if (n.type === 'application' || n.type === 'application_withdrawn') {
     currentView = 'postings';
-    selectedPostingId = n.type === 'job_removed' ? null : n.jobId;
+    selectedPostingId = n.jobId;
   } else if (n.jobId && iApplied) {
     currentView = 'applications';
     selectedAppId = `${n.jobId}_${user.id}`;
@@ -2262,7 +2284,8 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     const spotsFilled = j.spotsFilled || 0;
     const spotsTotal = j.spotsTotal || 1;
     const myApplication = (STATE.applications || []).find(a => a.jobId === j.id && a.applicantId === user.id);
-    const canApply = !isMine && !isStaff(user) && hasAvailableSlot(j) && !j.onBehalf && !myApplication;
+    const earlier = !myApplication && appliedEarlier(j.id);
+    const canApply = !isMine && !isStaff(user) && hasAvailableSlot(j) && !j.onBehalf && !myApplication && !earlier;
     const appsCount = Number(j.applicantCount) || 0;
     const closedText = j.closed ? 'Applications closed' : !hasAvailableSlot(j) ? 'Currently filled — may reopen' : '';
 
@@ -2297,6 +2320,8 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
             <a href="#" class="bubble-footer-link apply-link" data-jid="${j.id}">${ICONS.paperclip} Attach resume to apply</a>
           ` : myApplication ? `
             <span class="text-xs text-muted">You applied</span>
+          ` : earlier ? `
+            <span class="text-xs text-muted">You applied earlier</span>
           ` : `
             <span class="text-xs text-muted">${closedText}</span>
           `}
@@ -2972,6 +2997,11 @@ function applyToJob(jid, options = {}) {
                 result.error || 'Could not submit your application.',
                 'error'
               );
+              if (/already applied/i.test(result.error || '')) {
+                rememberAppliedEarlier(jid);
+                const pane = document.getElementById('groups-detail-pane');
+                if (pane && selectedGroupId) setTimeout(() => redrawGroupFeed(pane, selectedGroupId, 'stay'), 0);
+              }
 
               if (submitButton) {
                 submitButton.disabled = false;
@@ -3123,164 +3153,9 @@ function applyToJob(jid, options = {}) {
 // ═══════════════════════════════════════════════════════════════════════════════
 // JOBS SCREEN (USER & ADMIN VIEW)
 // ═══════════════════════════════════════════════════════════════════════════════
-let jobFilter = 'all'; // all | technical | non-technical
-let jobSearch = '';
-// While searching, older pages are loaded too (up to this many jobs), so a search is not
-// limited to the 20 newest.
-const JOB_SEARCH_MAX = 200;
-let jobSearchLoading = false;
-
-async function loadJobsForSearch(main) {
-  if (jobSearchLoading) return;
-  jobSearchLoading = true;
-  try {
-    while (jobSearch.trim() && listCache.jobsPage?.nextCursor && listCache.jobsPage.ids.length < JOB_SEARCH_MAX) {
-      const before = listCache.jobsPage.ids.length;
-      await loadMoreJobs();
-      if (!listCache.jobsPage || listCache.jobsPage.ids.length === before) break;   // error or nothing new
-    }
-  } finally {
-    jobSearchLoading = false;
-  }
-  if (currentView === 'jobs' && document.getElementById('job-search-input')) redrawKeepingFocus(() => renderJobsView(main));
-}
-
-function renderJobsView(main) {
-  // Only the pages loaded so far (10 per page). Search and filters apply to these.
-  const page = listCache.jobsPage;
-  if ((!page || !isFresh(page.at, LIST_CACHE_MS.jobs)) && !jobsRefreshing && !(jobsPageError && !page)) {
-    jobsRefreshing = true;
-    ensureJobsPage({ force: true }).then(changed => {
-      jobsRefreshing = false;
-      if (changed && currentView === 'jobs' && main.isConnected) redrawKeepingFocus(() => renderJobsView(main));
-    });
-  }
-  const pageIds = page ? page.ids : [];
-  const byId = new Map((STATE.jobs || []).map(j => [j.id, j]));
-  const jobs = pageIds.map(id => byId.get(id)).filter(j => j && !j.removed && !j.closed);
-
-  const filtered = jobs.filter(j => {
-    const group = (STATE.groups || []).find(g => g.id === j.groupId);
-    if (jobFilter === 'technical' && group?.type !== 'technical') return false;
-    if (jobFilter === 'non-technical' && group?.type !== 'non-technical') return false;
-    if (jobSearch.trim() && !matchesSearch(jobSearch, [
-      j.title, j.description, j.template, j.location, j.pay, posterNameOf(j), j.onBehalf?.name,
-      group?.name, ...(j.skills || [])
-    ])) return false;
-    return true;
-  }).sort((a, b) => b.createdAt - a.createdAt);
-  const searching = Boolean(jobSearch.trim());
-  if (searching && page && page.nextCursor && page.ids.length < JOB_SEARCH_MAX && !jobSearchLoading) {
-    loadJobsForSearch(main);
-  }
-  const searchNote = !searching || !page ? ''
-    : jobSearchLoading ? 'Searching older jobs too…'
-    : page.nextCursor ? `Searched the newest ${page.ids.length} jobs.` : '';
-
-  // No auto-selection: show list first on mobile and empty placeholder on desktop
-
-  const filterKey = `${jobFilter}:${jobSearch.trim()}`;
-  if (page && page.filterKey !== filterKey) { page.displayPage = 0; page.filterKey = filterKey; }
-  const pageIndex = Math.max(0, Math.min(page?.displayPage || 0, Math.max(0, Math.ceil(filtered.length / 10) - 1)));
-  if (page) page.displayPage = pageIndex;
-  const visibleJobs = filtered.slice(pageIndex * 10, (pageIndex + 1) * 10);
-  const hasNextPage = (pageIndex + 1) * 10 < filtered.length || Boolean(page?.nextCursor);
-  const listRows = visibleJobs.map(j => {
-    const isSelected = (j.id === selectedJobId);
-    return `
-    <div class="list-row ${isSelected ? 'selected' : ''}" data-jid="${j.id}">
-      <div class="list-row-content">
-        <div class="list-row-title">${jobLabelHtml(j)}</div>
-        <div class="list-row-meta">${escHtml(j.location || 'Remote')} · ${timeAgo(j.createdAt)}</div>
-      </div>
-      <div class="list-row-right">
-        ${j.onBehalf ? '<span class="badge badge-neutral">Contact to apply</span>'
-          : `<span class="badge ${isJobFull(j) ? 'badge-neutral' : 'badge-green'}">${(Number(j.spotsTotal) || 0) > 0 ? `${j.spotsFilled || 0}/${j.spotsTotal} spots` : 'Unlimited spots'}</span>`}
-      </div>
-    </div>`;
-  }).join('');
-
-  main.innerHTML = `
-  <div class="list-pane">
-    <div class="list-pane-header jobs-pane-header">
-      <div class="jobs-title-row">
-        <span class="list-pane-title">Jobs</span>
-        <button class="btn btn-sm btn-primary" id="jobs-post-btn">${ICONS.plus} Post</button>
-      </div>
-      <div class="search-wrap jobs-search-wrap">
-        ${ICONS.search}
-        <input class="input" type="text" id="job-search-input" placeholder="Search trainers, skills, locations…" value="${escHtml(jobSearch)}">
-      </div>
-      <div class="jobs-filter-row">
-        <button class="chip ${jobFilter === 'all' ? 'active' : ''}" data-filter="all">All</button>
-        <button class="chip ${jobFilter === 'technical' ? 'active' : ''}" data-filter="technical">Technical</button>
-        <button class="chip ${jobFilter === 'non-technical' ? 'active' : ''}" data-filter="non-technical">Non-technical</button>
-      </div>
-    </div>
-    <div class="list-pane-body">
-      ${searchNote ? `<div class="text-xs text-muted" style="padding:8px 16px">${searchNote}</div>` : ''}
-      ${!page && jobsPageError ? `<div class="text-sm text-muted" style="padding:24px;text-align:center">${escHtml(jobsPageError)}<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" id="jobs-retry-btn">Try again</button></div></div>`
-        : !page ? '<div class="text-sm text-muted" style="padding:24px;text-align:center">Loading jobs…</div>'
-        : filtered.length === 0 ? `<div class="text-sm text-muted" style="padding:24px;text-align:center">${searching ? 'No jobs match your search.' : 'No jobs found matching criteria.'}</div>` : listRows}
-    </div>
-    ${page ? `<nav class="jobs-pagination" aria-label="Jobs pagination">
-      <button class="btn btn-ghost btn-sm" id="jobs-prev-page-btn" aria-label="Previous jobs page" ${pageIndex === 0 ? 'disabled' : ''}>&#8592;</button>
-      <span class="text-xs text-muted" role="status">Page ${pageIndex + 1}${!page.nextCursor ? ` of ${Math.max(1, Math.ceil(filtered.length / 10))}` : ''}</span>
-      <button class="btn btn-ghost btn-sm" id="jobs-load-more-btn" aria-label="Next jobs page" ${!hasNextPage || jobSearchLoading ? 'disabled' : ''}>&#8594;</button>
-    </nav>` : ''}
-  </div>
-  <div class="detail-pane ${selectedJobId ? 'open' : ''}" id="jobs-detail-pane"></div>`;
-
-  document.getElementById('job-search-input')?.addEventListener('input', (e) => {
-    jobSearch = e.target.value;
-    redrawKeepingFocus(() => renderJobsView(main));
-  });
-
-  main.querySelectorAll('.chip[data-filter]').forEach(chip => {
-    chip.addEventListener('click', () => {
-      jobFilter = chip.dataset.filter;
-      renderJobsView(main);
-    });
-  });
-
-  document.getElementById('jobs-post-btn')?.addEventListener('click', () => {
-    openJobFormModal();
-  });
-  document.getElementById('jobs-retry-btn')?.addEventListener('click', () => {
-    jobsPageError = '';
-    renderJobsView(main);
-  });
-
-  document.getElementById('jobs-prev-page-btn')?.addEventListener('click', () => {
-    if (!page || page.displayPage <= 0) return;
-    page.displayPage--;
-    selectedJobId = null;
-    saveListCache();
-    renderJobsView(main);
-  });
-  document.getElementById('jobs-load-more-btn')?.addEventListener('click', async (e) => {
-    if (!page || !hasNextPage) return;
-    const session = STATE;
-    e.currentTarget.disabled = true;
-    if ((pageIndex + 1) * 10 >= filtered.length && page.nextCursor) await loadMoreJobs();
-    if (STATE !== session || !main.isConnected) return;
-    page.displayPage = pageIndex + 1;
-    selectedJobId = null;
-    saveListCache();
-    renderJobsView(main);
-  });
-
-  main.querySelectorAll('.list-row[data-jid]').forEach(row => {
-    row.addEventListener('click', () => {
-      selectedJobId = row.dataset.jid;
-      renderJobsView(main);
-    });
-  });
-
-  const detailPane = document.getElementById('jobs-detail-pane');
-  if (detailPane) renderJobDetail(detailPane, selectedJobId);
-}
-
+// The old all-jobs "Browse" list and its search were removed on 1 Jan 2027 (owner rule: people
+// find jobs in groups and use WhatsApp-style group search). renderJobDetail below is still used
+// for a job's detail (group search, notifications, staff).
 function renderJobDetail(pane, jid) {
   const job = (STATE.jobs || []).find(j => j.id === jid);
   if (!job) {
@@ -3358,6 +3233,9 @@ function renderJobDetail(pane, jid) {
         <span class="badge badge-accent">Your posting</span>
       ` : existingApp ? `
         <span class="badge ${existingApp.status === 'Accepted' || existingApp.status === 'Under review' ? 'badge-green' : 'badge-neutral'}">Applied (${existingApp.status})</span>
+        <button class="btn btn-ghost" id="job-report-btn" style="min-height:clamp(38px, 5.5vw, 44px); padding:clamp(6px, 1.5vw, 8px) clamp(14px, 3vw, 20px); font-size:clamp(12px, 2vw, 13px); color:var(--bad);">🚩 Report</button>
+      ` : appliedEarlier(job.id) ? `
+        <span class="badge badge-neutral">You applied earlier</span>
         <button class="btn btn-ghost" id="job-report-btn" style="min-height:clamp(38px, 5.5vw, 44px); padding:clamp(6px, 1.5vw, 8px) clamp(14px, 3vw, 20px); font-size:clamp(12px, 2vw, 13px); color:var(--bad);">🚩 Report</button>
       ` : isStaff(user) ? `
         <span class="badge badge-neutral">Staff accounts do not apply</span>
@@ -3641,7 +3519,7 @@ function renderPostingDetail(pane, pid) {
             const res = await API.removeJob(job.id);
             if (!res.ok) {
               toast(res.error, 'error');
-              return;
+              return false;   // keep the box open so the poster can try again
             }
             Object.assign(job, res.job);
             STATE.applications = (STATE.applications || []).filter(a => a.jobId !== job.id);
@@ -4106,7 +3984,7 @@ function renderChatView(main) {
         <button class="btn-icon" id="chat-menu-btn" aria-label="More options" title="More options" aria-haspopup="true">${ICONS.more}</button>
         <div class="chat-menu" id="chat-menu" hidden role="menu">
           <button role="menuitem" id="chat-menu-pin">Pin chat</button>
-          <button role="menuitem" id="chat-menu-mute">${isMutedPerson(otherUserId) ? 'Unmute notifications' : 'Mute notifications'}</button>
+          <button role="menuitem" id="chat-menu-mute">${chatLive.key === `${jobId}_${app.applicantId}` && chatLive.chat?.muted ? 'Unmute notifications' : 'Mute notifications'}</button>
           <button role="menuitem" id="chat-menu-block">${isBlockedPerson(otherUserId) ? 'Unblock' : 'Block'}</button>
           <button role="menuitem" id="chat-menu-delete" class="danger">Delete my chat</button>
           ${isBlockedPerson(otherUserId) ? '' : '<button role="menuitem" id="chat-menu-block-delete" class="danger">Block and delete</button>'}
@@ -4822,6 +4700,8 @@ let staffSelectedJobId = null;
 // Staff Jobs: the open jobs list (refreshed like the Jobs page), "Load next 10", and older
 // pages loaded while searching, so staff can find any job to moderate.
 let staffJobsLoading = false;
+// While staff search, older pages load too (up to this many jobs).
+const JOB_SEARCH_MAX = 200;
 async function staffLoadJobsForSearch(mount) {
   if (staffJobsLoading) return;
   staffJobsLoading = true;
@@ -4861,7 +4741,7 @@ function renderStaffJobsView(mount) {
     if (staffJobModeFilter === 'offline' && isRemote) return false;
 
     if (staffJobSearch.trim() && !matchesSearch(staffJobSearch, [
-      j.title, j.template, j.location, j.pay, posterNameOf(j), j.onBehalf?.name, group?.name, ...(j.skills || [])
+      j.id, j.title, j.template, j.location, j.pay, posterNameOf(j), j.onBehalf?.name, group?.name, ...(j.skills || [])
     ])) return false;
     return true;
   });
@@ -6871,8 +6751,8 @@ function renderTrainingDescriptionView(main, tid) {
         </div>
       </div>` : ''}
 
-      <!-- h. SESSION LINK CARD (THE GATED PART) -->
-      ${!enrolled && !isTrainer ? `
+      <!-- h. SESSION LINK CARD (THE GATED PART). Staff see the link through the menu, never an enrol card. -->
+      ${!enrolled && !isTrainer && !isStaff(me()) ? `
         <!-- LOCKED: Real link is NOT in DOM -->
         <div class="session-link-card locked" id="locked-session-card">
           <div class="locked-lock-icon">${ICONS.lock}</div>
@@ -7397,7 +7277,9 @@ function legacyTrainingSchedule(course) {
   if (!course?.startDate || !course?.endDate) return [];
   const result = [];
   for (let at = Date.parse(`${course.startDate}T00:00:00Z`); at <= Date.parse(`${course.endDate}T00:00:00Z`) && result.length < 366; at += 86400000) {
-    result.push({ date: new Date(at).toISOString().slice(0, 10), description: course.content || '', assignment: '', startTime: course.startTime, endTime: course.endTime });
+    // The old single description goes on the first day only; copying it to every day could
+    // make a long course too large to approve.
+    result.push({ date: new Date(at).toISOString().slice(0, 10), description: result.length ? 'Continued from day 1.' : course.content || '', assignment: '', startTime: course.startTime, endTime: course.endTime });
   }
   return result;
 }
@@ -8379,12 +8261,22 @@ function renderPostTrainingView(main) {
   });
 }
 
+// Redraws without moving a reader who scrolled up in a group (new posts arrive at the bottom,
+// so the same scroll position still shows the same posts). Near the bottom it follows new posts.
+function keepGroupFeedScroll(redraw) {
+  const before = document.getElementById('group-feed-container');
+  const keep = before && before.scrollHeight - before.scrollTop - before.clientHeight > 80 ? before.scrollTop : null;
+  redraw();
+  const after = document.getElementById('group-feed-container');
+  if (keep !== null && after) after.scrollTop = keep;
+}
+
 // Refresh the visible lists periodically. Avoid replacing a form while it is being edited.
 let visibleRefreshBusy = false;
 let pendingVisibleRefresh = false;
 setInterval(async () => {
   const user = me();
-  const editing = () => Boolean(document.querySelector('.modal-overlay, .enroll-sheet-overlay') ||
+  const editing = () => Boolean(document.querySelector('.modal-overlay, .enroll-sheet-overlay, details[open]') ||
     ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName));
   if (!user || visibleRefreshBusy || slideoverOpen || editing()) return;
   const view = currentView;
@@ -8411,9 +8303,12 @@ setInterval(async () => {
     }
     if (me()?.id !== user.id || currentView !== view) return;
     pendingVisibleRefresh ||= changes.some(Boolean);
-    if (pendingVisibleRefresh && !editing() && !slideoverOpen && view !== 'chat') {
+    // DMs keep themselves current (their own inbox refresh and live chat), and open group
+    // search must not be replaced, so those screens are not redrawn here.
+    const selfUpdating = (view === 'jobs' && jobsSegment === 'dms') || (typeof groupSearch !== 'undefined' && groupSearch);
+    if (pendingVisibleRefresh && !editing() && !slideoverOpen && view !== 'chat' && !selfUpdating) {
       pendingVisibleRefresh = false;
-      render();
+      keepGroupFeedScroll(render);
     }
   } catch (error) {
     console.warn('Visible list refresh failed:', error);

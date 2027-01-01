@@ -82,7 +82,7 @@ test('frequent cache rebuilds and processing updates do not extend their origina
   assert.equal(world.get('feeds/old'), undefined);
   assert.ok(world.get('feeds/current'));
   assert.equal(world.get('system/unfinished'), undefined);
-  assert.equal(world.get('users/a/dmState/index'), undefined);
+  assert.ok(world.get('users/a/dmState/index'));   // permanent "inbox indexed" marker (1 Jan 2027)
   assert.ok(world.get('system/current'));
 });
 test('expired security markers are removed only after Auth is gone; stale tokens still cannot recreate profiles', async () => {
