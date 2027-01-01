@@ -61,9 +61,13 @@ test('anonymous and unverified users read nothing', async () => {
   await assertFails(getDoc(doc(unverified('u'), 'jobs/open1')));
 });
 
-test('verified users read groups and open jobs', async () => {
-  await assertSucceeds(getDoc(doc(as('u'), 'groups/g1')));
-  await assertSucceeds(getDoc(doc(as('u'), 'jobs/open1')));
+test('group posts are private: normal users cannot read groups or jobs directly', async () => {
+  await assertFails(getDoc(doc(as('u'), 'groups/g1')));
+  await assertFails(getDoc(doc(as('u'), 'jobs/open1')));
+  await assertFails(getDocs(query(collection(as('u'), 'jobs'), where('removed', '==', false))));
+  await assertSucceeds(getDoc(doc(as('poster'), 'jobs/open1')));
+  await assertSucceeds(getDoc(doc(as('boss', { role: 'admin' }), 'groups/g1')));
+  await assertSucceeds(getDoc(doc(as('boss', { role: 'admin' }), 'jobs/open1')));
 });
 
 test('removed jobs: only the poster and staff can read them', async () => {

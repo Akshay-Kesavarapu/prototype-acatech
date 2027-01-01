@@ -8,7 +8,7 @@ training courses, referrals, and staff moderation.
 - `app.js`: browser screens, routing, and in-memory state.
 - `auth.js`: registration, sign-in, email verification, and session cleanup.
 - `api.js`: browser adapters for callable functions and live Firestore listeners.
-- `interviews.js`: interview setup, live slot cards, booking, and rescheduling.
+- `interviews.js`: interview setup, live slot cards and booking (no rescheduling).
 - `group-tools.js`: group menu, search, pinning, mute, and exit controls.
 - `dms.js`: server-loaded job chat inbox and chat controls.
 - `functions/`: staff account administration.
@@ -43,9 +43,10 @@ See [review fixes and rollout notes](docs/REVIEW-FIXES-2026-12-28.md) and the
 
 Job posters can invite accepted applicants to select a 30-minute slot across 1–3
 selected dates. All times use IST. Applicants receive the interview link after booking
-and can change to any remaining future slot. Booking and rescheduling update a shared
-slot dictionary and the applicant's single booking in one Firestore transaction.
-Failed changes preserve the original booking.
+Each applicant books once and the booking is final: there is no rescheduling (owner
+rule, 1 Jan 2027). Booking updates a shared slot dictionary and the applicant's single
+booking in one Firestore transaction. If either person has blocked the other, or the chat
+is closed, no invitation card, slot list, link or booking goes through.
 
 The schedule is fixed once invitations are sent. The same action can invite newly
 accepted applicants without duplicating existing cards. The meeting link is kept in
@@ -54,7 +55,7 @@ server-only configuration; other applicants cannot read each other's booking rec
 Deploy the `groups` functions codebase and Firestore rules before publishing the updated
 browser assets. This adds `createJobInterview`, `getJobInterview`, and `bookJobInterview`
 callables; it requires no Storage rules or IAM changes. Function tests cover concurrent
-booking and rescheduling, UI tests cover date counts and compact cards, and rule emulator
+booking, final bookings and blocks, UI tests cover date counts and compact cards, and rule emulator
 tests cover availability access and private configuration.
 
 ## Group controls

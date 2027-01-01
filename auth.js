@@ -219,8 +219,15 @@ async function startAccountCompletion(saved) {
     email: fbUser.email || '',
     photo: saved.photoURL || fbUser.photoURL || ''
   };
-  signupMethod = 'google';
-  completingAccount = { phone: saved.phone || '' };
+  signupMethod = 'google';   // the "finish an existing account" path (works for any sign-in method)
+  // A referral code is accepted only in the first hour after the account was created (server
+  // rule), so page 2 offers the box only inside that hour.
+  const createdAt = Date.parse(fbUser.metadata?.creationTime || '') || 0;
+  completingAccount = {
+    phone: saved.phone || '',
+    viaGoogle: (fbUser.providerData || []).some(p => p?.providerId === 'google.com'),
+    referralOpen: Boolean(createdAt) && Date.now() - createdAt < REFERRAL_WINDOW_MS
+  };
   currentUserId = null;
   if (window.API && typeof API.setCurrentUser === 'function') API.setCurrentUser(null);
   authScreen = 'signup2';
@@ -411,6 +418,8 @@ async function syncFirebaseRole(firebaseUser, profile) {
 
 // Version of terms.html and privacy.html. Keep in step with TERMS_VERSION in functions-accounts.
 const TERMS_VERSION = '2026-12-20';
+// Same as REFERRAL_WINDOW_MS in functions-groups: a code can be added only in the first hour.
+const REFERRAL_WINDOW_MS = 60 * 60 * 1000;
 // Set when the sign-up tick box is ticked; sent with the next account save, then cleared.
 let termsAcceptedVersion = '';
 const signupLinkParams = new URLSearchParams((window.location.hash.split('?')[1] || ''));
@@ -435,6 +444,8 @@ function signupResumeNeedsReselect() {
 }
 
 function resetSignupState() {
+  // A tick belongs to one sign-up attempt only: never carry it to a later sign-in in this tab.
+  termsAcceptedVersion = '';
   signupMethod = 'email';
   signupDraft = { name: '', email: '', pass: '' };
   googleSignupProfile = null;
@@ -685,6 +696,9 @@ function signUpStep1HTML() {
    The email path and the Google path share this page. */
 function signUpStep2HTML() {
   const isGoogle = signupMethod === 'google';
+  // Finishing an existing account: say "Google" only if it really signs in with Google.
+  const showsGoogle = completingAccount ? completingAccount.viaGoogle : isGoogle;
+  const referralHidden = completingAccount && !completingAccount.referralOpen;
   const name  = isGoogle ? (googleSignupProfile?.name || '')  : signupDraft.name;
   const email = isGoogle ? (googleSignupProfile?.email || '') : signupDraft.email;
   const photo = isGoogle ? (googleSignupProfile?.photo || '') : '';
@@ -698,7 +712,7 @@ function signUpStep2HTML() {
       ${avatar}
       <div class="google-profile-meta">
         <div class="google-profile-name">${escHtml(name)}</div>
-        <div class="google-profile-email">${escHtml(email)}${isGoogle ? ' <span class="google-badge-connected">Google connected</span>' : ''}</div>
+        <div class="google-profile-email">${escHtml(email)}${showsGoogle ? ' <span class="google-badge-connected">Google connected</span>' : ''}</div>
       </div>
       ${isGoogle ? '' : '<a href="#" class="signup-who-edit" id="s2-edit-link">Edit</a>'}
     </div>`;
@@ -707,7 +721,7 @@ function signUpStep2HTML() {
     <div class="signup-hero">
       <div class="signup-hero-badge">HIRETRAINERS</div>
       <h1 class="signup-hero-title">${isGoogle ? 'Almost there!' : 'One more step'}</h1>
-      <p class="signup-hero-sub">${isGoogle ? 'Your Google account is connected. Add a few details to finish.' : 'Add a few details to finish your account.'}</p>
+      <p class="signup-hero-sub">${showsGoogle ? 'Your Google account is connected. Add a few details to finish.' : 'Add a few details to finish your account.'}</p>
     </div>
 
     <div class="signup-sheet" id="signup-sheet">
@@ -761,9 +775,9 @@ function signUpStep2HTML() {
           </div>
         </div>
 
-        <div class="auth-field" ${completingAccount ? 'hidden' : ''}>
+        <div class="auth-field" ${referralHidden ? 'hidden' : ''}>
           <label class="auth-label" for="s2-refcode">Referral code <span class="optional-tag">Optional</span></label>
-          <input class="input signup-input" type="text" id="s2-refcode" value="${escHtml(signupLinkCode)}" placeholder="e.g. PRIYA42" maxlength="11" autocomplete="off" style="text-transform:uppercase;">
+          <input class="input signup-input" type="text" id="s2-refcode" value="${referralHidden ? '' : escHtml(signupLinkCode)}" ${referralHidden ? 'disabled' : ''} placeholder="e.g. PRIYA42" maxlength="11" autocomplete="off" style="text-transform:uppercase;">
           <div id="s2-refcode-msg" style="display:none; font-size:12px; margin-top:4px;"></div>
           <div style="font-size:11px; color:var(--muted); margin-top:4px;">A code can only be added now, while signing up.</div>
         </div>
@@ -1113,6 +1127,7 @@ function attachAuthEvents() {
 /* ───────────────────────── Actions: sign in ───────────────────────── */
 
 async function doSignIn() {
+  if (authFlowBusy) return;   // Enter pressed twice, or Enter while the button is working
   const email = document.getElementById('si-email')?.value.trim();
   const pass = document.getElementById('si-pass')?.value;
 
@@ -1271,7 +1286,9 @@ async function finishRegistration(firebaseUser, { name, phone }) {
 
   // Referral (owner decision): used once, now, on the server. The coins arrive when the email
   // is verified (at once for Google sign-ups).
-  const refCode = document.getElementById('s2-refcode')?.value.trim().toUpperCase();
+  // Only a box the person can see counts: a hidden box (too late for a code) is never used.
+  const refInput = document.getElementById('s2-refcode');
+  const refCode = refInput && !refInput.disabled && !refInput.closest('[hidden]') ? refInput.value.trim().toUpperCase() : '';
   if (refCode && window.API && typeof API.applyReferralCode === 'function') {
     const refRes = await API.applyReferralCode(refCode);
     if (!refRes.ok) {
@@ -1297,6 +1314,7 @@ async function finishRegistration(firebaseUser, { name, phone }) {
 
 /* Page 2 submit (both doors). */
 async function doSignUpFinish() {
+  if (authFlowBusy) return;   // a second Enter in the mobile box must not create the account twice
   const phone = document.getElementById('s2-phone')?.value.trim() || '';
   if (!phone || !isValidIndianPhone(phone)) {
     return signupFail('Please enter a valid 10-digit Indian mobile number');
@@ -1366,6 +1384,7 @@ async function doSignUpFinish() {
     renderAuthScreen();
   } catch (error) {
     console.error('Registration failed:', error);
+    termsAcceptedVersion = '';   // the tick must be given again on the next attempt
     signupFail(friendlyFirebaseAuthError(error));
     if (error?.code === 'auth/email-already-in-use' || error?.code === 'auth/invalid-email') {
       // The email is the problem, so send them back to page 1 to change it.
@@ -1423,7 +1442,20 @@ async function doInboxResend() {
   }
 }
 
+let inboxContinueBusy = false;
 async function doInboxContinue() {
+  if (inboxContinueBusy) return;   // a double tap must not upload the resume twice
+  inboxContinueBusy = true;
+  const btn = document.getElementById('inbox-continue-btn');
+  if (btn) btn.disabled = true;
+  try {
+    await inboxContinueOnce();
+  } finally {
+    inboxContinueBusy = false;
+    if (btn && btn.isConnected) btn.disabled = false;
+  }
+}
+async function inboxContinueOnce() {
   try {
     const { auth } = await getFirebaseAuthModules();
 

@@ -110,7 +110,7 @@ async function showInterviewSetup(job) {
 function ensureInterviewLive(userId) {
   if (!chatLive.key || chatLive.interview) return;
   const key = chatLive.key;
-  const state = chatLive.interview = { plan: null, booking: null, day: 0, error: '', loading: true, busy: false, stop: null, timer: null, fallbackTimer: null };
+  const state = chatLive.interview = { plan: null, booking: null, day: 0, selectedSlot: '', error: '', loading: true, busy: false, stop: null, timer: null, fallbackTimer: null };
   const current = () => chatLive.key === key && chatLive.interview === state;
   const refresh = async () => {
     const res = await API.getJobInterview(chatLive.jobId, chatLive.applicantId);
@@ -149,10 +149,9 @@ function interviewCardHtml(message, userId) {
     <div class="interview-card-nav"><button type="button" class="btn btn-ghost btn-sm" data-interview-prev aria-label="Previous interview date" ${state.day === 0 ? 'disabled' : ''}>←</button>
       <span>${escHtml(interviewDateLabel(date))}<small>${available.length} slots available · IST</small></span>
       <button type="button" class="btn btn-ghost btn-sm" data-interview-next aria-label="Next interview date" ${state.day >= dates.length - 1 ? 'disabled' : ''}>→</button></div>
-    ${booking && !state.rescheduling ? `<div class="interview-booked">Booked · ${escHtml(interviewDateLabel(booking.date))}<br>${format(booking.startAt)}–${format(booking.endAt)} IST</div>${!confirmed ? interviewJoinLink(booking.link) : ''}${own ? '<button class="btn btn-ghost btn-sm" data-interview-change>Change slot</button>' : ''}` :
-      available.length ? `<div class="interview-card-book"><select class="input interview-slot-select" aria-label="Available interview slots" ${state.busy ? 'disabled' : ''}>${available.map((s, i) => `<option value="${escHtml(s.id)}">Slot ${i + 1} · ${format(s.startAt)}–${format(s.endAt)}</option>`).join('')}</select>
-      ${own ? `<button class="btn btn-primary btn-sm" data-interview-book ${state.busy ? 'disabled' : ''}>${state.busy ? 'Booking…' : booking ? 'Confirm change' : 'Book'}</button>` : ''}</div>` : '<div class="text-xs text-muted">No slots available on this date.</div>'}
-    ${state.rescheduling ? '<button class="btn btn-ghost btn-sm" data-interview-cancel-change>Keep current slot</button>' : ''}
+    ${booking ? `<div class="interview-booked">Booked · ${escHtml(interviewDateLabel(booking.date))}<br>${format(booking.startAt)}–${format(booking.endAt)} IST</div>${!confirmed ? interviewJoinLink(booking.link) : ''}` :
+      available.length ? `<div class="interview-card-book"><select class="input interview-slot-select" aria-label="Available interview slots" ${state.busy ? 'disabled' : ''}>${available.map((s, i) => `<option value="${escHtml(s.id)}" ${s.id === state.selectedSlot ? 'selected' : ''}>Slot ${i + 1} · ${format(s.startAt)}–${format(s.endAt)}</option>`).join('')}</select>
+      ${own ? `<button class="btn btn-primary btn-sm" data-interview-book ${state.busy ? 'disabled' : ''}>${state.busy ? 'Booking…' : 'Book'}</button>` : ''}</div>` : '<div class="text-xs text-muted">No slots available on this date.</div>'}
     ${!own ? '<small>Applicant selects their slot.</small>' : ''}</div>`;
 }
 
@@ -163,25 +162,27 @@ function interviewJoinLink(link) {
 
 function interviewConfirmationHtml(interview) {
   if (!interview) return 'Interview booked.';
+  // The link shows only while this booking is still the live one (it disappears once the
+  // booking is released by a withdrawal or rejection, or if an older card is not the booking).
   const active = chatLive.interview?.booking;
-  const previous = active && (active.slotId !== interview.slotId || active.bookedAt !== interview.bookedAt);
-  return `<div class="interview-card"><strong>${previous ? 'Previous booking · changed' : interview.rescheduled ? 'Interview rescheduled ✓' : 'Interview booked ✓'}</strong><div>${escHtml(interviewDateLabel(interview.date))} · ${escHtml(interview.startTime)}–${escHtml(interview.endTime)} IST</div>${previous ? '' : interviewJoinLink(interview.link)}</div>`;
+  const live = active && active.slotId === interview.slotId && active.bookedAt === interview.bookedAt && !active.releasedAt;
+  return `<div class="interview-card"><strong>Interview booked ✓</strong><div>${escHtml(interviewDateLabel(interview.date))} · ${escHtml(interview.startTime)}–${escHtml(interview.endTime)} IST</div>${live ? interviewJoinLink(interview.link) : ''}</div>`;
 }
 
 function wireInterviewCards(container, userId) {
   const state = chatLive.interview;
   if (!state) return;
-  container.querySelectorAll('[data-interview-change], [data-interview-cancel-change]').forEach(btn => btn.addEventListener('click', () => {
-    state.rescheduling = btn.hasAttribute('data-interview-change');
-    drawChatMessages(userId, 'No messages yet.');
-  }));
+  // Remember the chosen slot so a background redraw (live updates, polling) does not jump
+  // the picker back to Slot 1 and book the wrong time.
+  container.querySelectorAll('.interview-slot-select').forEach(select => select.addEventListener('change', () => { state.selectedSlot = select.value; }));
   container.querySelectorAll('[data-interview-prev], [data-interview-next]').forEach(btn => btn.addEventListener('click', () => {
     state.day += btn.hasAttribute('data-interview-prev') ? -1 : 1;
+    state.selectedSlot = '';
     drawChatMessages(userId, 'No messages yet.');
   }));
   container.querySelectorAll('[data-interview-retry]').forEach(btn => btn.addEventListener('click', state.refresh));
   container.querySelectorAll('[data-interview-book]').forEach(btn => btn.addEventListener('click', async () => {
-    if (state.busy || (state.booking && !state.rescheduling)) return;
+    if (state.busy || state.booking) return;   // one booking each; it is final
     const slotId = btn.closest('.interview-card').querySelector('select')?.value;
     if (!slotId) return;
     const key = chatLive.key;
@@ -190,7 +191,7 @@ function wireInterviewCards(container, userId) {
     const res = await API.bookJobInterview(chatLive.jobId, slotId);
     if (chatLive.key !== key || chatLive.interview !== state) return;
     state.busy = false;
-    if (res.ok) { state.booking = res.booking; state.rescheduling = false; toast('Interview confirmed. Your link is ready.', 'success'); }
+    if (res.ok) { state.booking = res.booking; state.selectedSlot = ''; toast('Interview confirmed. Your link is ready.', 'success'); }
     else toast(res.error, 'error');
     await state.refresh();
     if (res.ok && chatLive.key === key) {

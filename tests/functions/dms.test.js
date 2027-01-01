@@ -82,3 +82,22 @@ test('existing-chat indexing continues beyond 500 applications', async () => {
   assert.ok(pages > 5);
   assert.equal(result.chats[0].jobId, 'old504');
 });
+
+// Owner rule (1 Jan 2027): Block and delete. The chat leaves my DMs, the other person sees
+// "You have been blocked by …" (read-only), and it returns with only new messages after unblock.
+test('block and delete: hidden from my DMs, read-only for the other person, back with only new messages after unblock', async () => {
+  await send('p', 'Old message');
+  await fns.setBlocked(asUser('a', { data: { userId: 'p', blocked: true } }));
+  await fns.deleteJobChat(req('a', { confirm: true }));
+  assert.equal((await list('a')).chats.length, 0);
+  assert.equal((await read('p')).chat.reason, 'blocked_by_them');
+  assert.equal((await read('p')).chat.open, false);
+  await expectCode(send('p', 'Are you there?'), 'failed-precondition', 'blocked_by_them');
+  assert.equal((await list('a')).chats.length, 0);        // nothing can bring it back while blocked
+
+  await fns.setBlocked(asUser('a', { data: { userId: 'p', blocked: false } }));
+  const now = Date.now; Date.now = () => now() + 60000;
+  try { await send('p', 'New message'); } finally { Date.now = now; }
+  assert.equal((await list('a')).chats.length, 1);
+  assert.deepEqual((await read('a')).messages.map(m => m.text), ['New message']);
+});

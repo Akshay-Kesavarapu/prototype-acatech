@@ -13,7 +13,7 @@ const goodJob = { title: "Python trainer", groupId: "", skills: ["python"], spot
 // ── Caller checks (apply to every function) ─────────────────────────────────
 
 test("every user function refuses signed-out callers", async () => {
-  for (const name of ["ensureMyWallet", "getMyWallet", "createJob", "getPublicJobs",
+  for (const name of ["ensureMyWallet", "getMyWallet", "createJob",
     "saveDriveFileMetadata", "createJobApplication"]) {
     await expectCode(fns[name](anonymous({})), "unauthenticated");
   }
@@ -21,7 +21,7 @@ test("every user function refuses signed-out callers", async () => {
 
 test("every user function refuses an unverified email", async () => {
   addUser("u1", { verified: false });
-  for (const name of ["ensureMyWallet", "getMyWallet", "createJob", "getPublicJobs",
+  for (const name of ["ensureMyWallet", "getMyWallet", "createJob",
     "saveDriveFileMetadata", "createJobApplication"]) {
     await expectCode(fns[name](asUser("u1", { verified: false, data: {} })),
       "failed-precondition", "EMAIL_NOT_VERIFIED");
@@ -35,7 +35,6 @@ test("a person with no profile record is refused (sign in again to create it)", 
 test("a disabled account is refused", async () => {
   addUser("u1", { status: "disabled" });
   await expectCode(fns.ensureMyWallet(asUser("u1")), "permission-denied", "ACCOUNT_DISABLED");
-  await expectCode(fns.getPublicJobs(asUser("u1")), "permission-denied", "ACCOUNT_DISABLED");
 });
 
 // ── Wallet ──────────────────────────────────────────────────────────────────
@@ -169,25 +168,25 @@ test("createJob: input checks", async () => {
 });
 
 test("getPublicJobs: removed and closed jobs are hidden; 10 per page with a cursor", async () => {
-  addUser("u1");
+  addUser("u1", { role: "admin" });
   for (let i = 1; i <= 45; i++) {
     world.seed(`jobs/j${i}`, {
       id: `j${i}`, title: `Job ${i}`, createdAt: Date.now() - 10000 + i, updatedAt: Date.now() - 10000 + i,
       removed: i === 45, closed: i === 44
     });
   }
-  const page1 = await fns.getPublicJobs(asUser("u1"));
+  const page1 = await fns.getPublicJobs(asUser("u1", { role: "admin" }));
   assert.equal(page1.jobs.length, 10);
   assert.equal(page1.jobs[0].id, "j43");
   assert.deepEqual(page1.nextCursor, { at: page1.jobs[9].createdAt, id: page1.jobs[9].id });
 
-  const page2 = await fns.getPublicJobs(asUser("u1", { data: { cursor: page1.nextCursor } }));
+  const page2 = await fns.getPublicJobs(asUser("u1", { role: "admin", data: { cursor: page1.nextCursor } }));
   assert.deepEqual(page2.jobs.map(j => j.id), Array.from({ length: 10 }, (_, k) => `j${33 - k}`));
 
-  const page3 = await fns.getPublicJobs(asUser("u1", { data: { cursor: page2.nextCursor } }));
+  const page3 = await fns.getPublicJobs(asUser("u1", { role: "admin", data: { cursor: page2.nextCursor } }));
   assert.deepEqual(page3.jobs.map(j => j.id), Array.from({ length: 10 }, (_, k) => `j${23 - k}`));
-  const page4 = await fns.getPublicJobs(asUser('u1', { data: { cursor: page3.nextCursor } }));
-  const page5 = await fns.getPublicJobs(asUser('u1', { data: { cursor: page4.nextCursor } }));
+  const page4 = await fns.getPublicJobs(asUser('u1', { role: 'admin', data: { cursor: page3.nextCursor } }));
+  const page5 = await fns.getPublicJobs(asUser('u1', { role: 'admin', data: { cursor: page4.nextCursor } }));
   assert.deepEqual(page5.jobs.map(j => j.id), ['j3', 'j2', 'j1']);
   assert.equal(page5.nextCursor, null);
 });

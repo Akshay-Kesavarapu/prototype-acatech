@@ -149,8 +149,8 @@ test("remove by poster: permanently deleted, poster and active applicants told",
   assert.equal(notes("a2").length, before);       // already withdrew: not told again
   assert.equal(world.list("auditLog").length, 0); // poster's own removal is not audited
 
-  addUser("viewer");
-  const { jobs } = await fns.getPublicJobs(asUser("viewer"));
+  addUser("viewer", { role: "admin" });
+  const { jobs } = await fns.getPublicJobs(asUser("viewer", { role: "admin" }));
   assert.equal(jobs.length, 0);
 });
 

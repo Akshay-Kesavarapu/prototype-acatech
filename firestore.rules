@@ -51,19 +51,21 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Group documents carry the latest post title, so only staff read them directly.
+    // Everyone else gets the groups list from getGroups, which hides post text of
+    // groups they have not joined.
     match /groups/{groupId} {
-      allow read: if verified();
+      allow read: if isStaff();
       allow write: if false;
     }
 
-    // One record per job. The Jobs list and a group's feed are two queries over it.
-    // Removed jobs are visible only to their poster and to staff. A list query must
-    // therefore include where("removed", "==", false) when a normal user runs it.
+    // One record per job. Group posts are private to group members (owner rule, 1 Jan 2027),
+    // so members read them only through the server (getGroupJobs / searchGroupJobs check
+    // membership). Directly, only the job's poster (before its deadline) and staff may read.
     match /jobs/{jobId} {
-      allow read: if verified() && beforeDeadline(resource.data)
-        && (resource.data.removed == false
-            || resource.data.posterId == request.auth.uid
-            || isStaff());
+      allow read: if isStaff()
+        || (verified() && beforeDeadline(resource.data)
+            && resource.data.posterId == request.auth.uid);
       allow write: if false;
 
       // Shared availability contains no meeting link or other applicants' identities.

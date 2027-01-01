@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync('interviews.js', 'utf8');
 const futureDates = () => [2, 3, 4].map(days => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10));
 
-test('invitation cards show one date page and only remaining slots, with a reschedule option', () => {
+test('invitation cards show one date page and only remaining slots, with no reschedule option', () => {
   const dates = futureDates();
   const start = Date.parse(`${dates[0]}T09:00:00+05:30`);
   const slots = {
@@ -21,10 +21,28 @@ test('invitation cards show one date page and only remaining slots, with a resch
   assert.ok(!html.includes(context.interviewDateLabel(dates[1])) && !html.includes(context.interviewDateLabel(dates[2])));
   assert.match(html, /value="available"/);
   assert.doesNotMatch(html, /value="taken"/);
+  // The chosen slot stays selected across redraws (it used to jump back to Slot 1).
+  state.plan.slots.second = { id: 'second', date: dates[0], startAt: start + 3600000, endAt: start + 5400000, booked: false };
+  state.selectedSlot = 'second';
+  assert.match(context.interviewCardHtml({}, 'app'), /value="second" selected/);
+  assert.doesNotMatch(context.interviewCardHtml({}, 'app'), /value="available" selected/);
+  // Once booked, the card shows the booking only: no way to change it.
   state.booking = { ...slots.available, slotId: 'available', date: dates[0], link: 'https://example.com/meet' };
-  assert.match(context.interviewCardHtml({}, 'app'), /Change slot/);
-  state.rescheduling = true;
-  assert.match(context.interviewCardHtml({}, 'app'), /Confirm change/);
+  const booked = context.interviewCardHtml({}, 'app');
+  assert.match(booked, /Booked/);
+  assert.doesNotMatch(booked, /Change slot|Confirm change|Keep current slot|<select/);
+});
+
+test('an old confirmation card hides the link once the booking is released', () => {
+  const state = { booking: { slotId: 's1', bookedAt: 5, releasedAt: 9 } };
+  const context = vm.createContext({ chatLive: { interview: state, messages: [] }, escHtml: String, URL });
+  vm.runInContext(source, context);
+  const card = { slotId: 's1', bookedAt: 5, date: '2099-01-01', startTime: '09:00', endTime: '09:30', link: 'https://example.com/meet' };
+  assert.doesNotMatch(context.interviewConfirmationHtml(card), /example\.com/);
+  delete state.booking.releasedAt;
+  assert.match(context.interviewConfirmationHtml(card), /example\.com/);
+  state.booking = null;   // still loading or withdrawn
+  assert.doesNotMatch(context.interviewConfirmationHtml(card), /example\.com/);
 });
 
 test('day count is a non-editable stepper bounded to 1–3 and dates must match it', async () => {

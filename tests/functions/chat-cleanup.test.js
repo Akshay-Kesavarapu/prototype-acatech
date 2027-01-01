@@ -105,13 +105,12 @@ test('open reports remain independent while rejected conversations expire in the
   assert.equal(world.get('jobs/j1/threads/a2/messages/m1'), undefined);
 });
 
-test('a failed message purge remains retryable and cannot accept new messages or reports', async () => {
+test('a failed message purge remains retryable and cannot accept new messages', async () => {
   seed(); world.failRecursiveDelete = true;
   const failed = await run();
   assert.ok(failed.failed.includes('jobs/j1/applications/a1'));
   assert.equal(world.get('jobs/j1/applications/a1').chatCleanupPending, true);
   await expectCode(fns.sendJobMessage(asUser('a1', { data: { jobId: 'j1', applicantId: 'a1', text: 'Too late' } })), 'failed-precondition', 'deleted');
-  await expectCode(fns.submitReport(asUser('a1', { data: { targetType: 'chat', jobId: 'j1', applicantId: 'a1', category: 'Spam or unwanted advertising' } })), 'failed-precondition');
   world.failRecursiveDelete = false;
   assert.equal((await run()).chatsDeleted, 1);
   assert.equal(world.get('jobs/j1/applications/a1'), undefined);

@@ -25,48 +25,48 @@ function seedJob(id, fields) {
 }
 
 test("jobs feed is reused for 1 minute, then refreshed by reading only changed jobs", async () => {
-  addUser("u1");
+  addUser("u1", { role: "admin" });
   const t0 = 10 * DAY;
   for (let i = 1; i <= 30; i++) seedJob(`j${i}`, { createdAt: t0 - i * MIN, updatedAt: t0 - i * MIN });
 
-  const first = await at(t0, () => fns.getPublicJobs(asUser("u1")));
+  const first = await at(t0, () => fns.getPublicJobs(asUser("u1", { role: "admin" })));
   assert.equal(first.jobs[0].id, "j1");
 
   seedJob("new", { createdAt: t0 + MIN, updatedAt: t0 + MIN });
 
-  // Within 1 minute: same answer, and only the profile and the feed document are read.
+  // Within 1 minute: same answer, and only the feed document is read (the staff check uses Auth).
   world.reads = 0;
-  const cached = await at(t0 + 50 * 1000, () => fns.getPublicJobs(asUser("u1")));
+  const cached = await at(t0 + 50 * 1000, () => fns.getPublicJobs(asUser("u1", { role: "admin" })));
   assert.equal(cached.jobs[0].id, "j1");
-  assert.equal(world.reads, 2);
+  assert.equal(world.reads, 1);
 
   // After the minute: the new job shows, and the refresh read just the one changed job.
   world.reads = 0;
-  const fresh = await at(t0 + 3 * MIN, () => fns.getPublicJobs(asUser("u1")));
+  const fresh = await at(t0 + 3 * MIN, () => fns.getPublicJobs(asUser("u1", { role: "admin" })));
   assert.equal(fresh.jobs[0].id, "new");
-  assert.equal(world.reads, 3);   // profile + feed document + 1 changed job
+  assert.equal(world.reads, 2);   // feed document + 1 changed job
 });
 
 test("a job closed or removed drops out of the jobs feed at the next refresh", async () => {
-  addUser("u1");
+  addUser("u1", { role: "admin" });
   const t0 = 10 * DAY;
   for (let i = 1; i <= 5; i++) seedJob(`j${i}`, { createdAt: t0 - i * MIN, updatedAt: t0 - i * MIN });
-  await at(t0, () => fns.getPublicJobs(asUser("u1")));
+  await at(t0, () => fns.getPublicJobs(asUser("u1", { role: "admin" })));
 
   Object.assign(world.get("jobs/j1"), { closed: true, updatedAt: t0 + MIN });
   Object.assign(world.get("jobs/j2"), { removed: true, updatedAt: t0 + MIN });
-  const { jobs } = await at(t0 + 3 * MIN, () => fns.getPublicJobs(asUser("u1")));
+  const { jobs } = await at(t0 + 3 * MIN, () => fns.getPublicJobs(asUser("u1", { role: "admin" })));
   assert.deepEqual(jobs.map(j => j.id), ["j3", "j4", "j5"]);
 });
 
 test("when the feed shrinks below its size and older jobs exist, it is rebuilt in full", async () => {
-  addUser("u1");
+  addUser("u1", { role: "admin" });
   const t0 = 10 * DAY;
   for (let i = 1; i <= 45; i++) seedJob(`j${i}`, { createdAt: t0 - i * MIN, updatedAt: t0 - i * MIN });
-  await at(t0, () => fns.getPublicJobs(asUser("u1")));           // feed holds the newest 40
+  await at(t0, () => fns.getPublicJobs(asUser("u1", { role: "admin" })));           // feed holds the newest 40
 
   Object.assign(world.get("jobs/j1"), { removed: true, updatedAt: t0 + MIN });
-  await at(t0 + 3 * MIN, () => fns.getPublicJobs(asUser("u1")));
+  await at(t0 + 3 * MIN, () => fns.getPublicJobs(asUser("u1", { role: "admin" })));
   const feed = world.get("feeds/jobs");
   assert.equal(feed.items.length, 40);
   assert.equal(feed.items[39].id, "j41");                        // refilled from older jobs
@@ -92,12 +92,12 @@ test("group first load: today's posts when there are at least 25", async () => {
 });
 
 test('ten-job pages retain timestamp ties across cached and database pages', async () => {
-  addUser('u1');
+  addUser('u1', { role: 'admin' });
   for (let i = 0; i < 65; i++) seedJob(`same${String(i).padStart(3, '0')}`, { createdAt: Date.now() - 1000 });
   const ids = [];
   let cursor;
   do {
-    const page = await fns.getPublicJobs(asUser('u1', { data: cursor ? { cursor } : {} }));
+    const page = await fns.getPublicJobs(asUser('u1', { role: 'admin', data: cursor ? { cursor } : {} }));
     assert.ok(page.jobs.length <= 10);
     ids.push(...page.jobs.map(j => j.id));
     cursor = page.nextCursor;
@@ -174,3 +174,47 @@ test("groups list is reused for 2 minutes on the server", async () => {
   assert.equal((await at(t0 + 90 * 1000, () => fns.getGroups(asUser("u1")))).groups.length, 1);
   assert.equal((await at(t0 + 3 * MIN, () => fns.getGroups(asUser("u1")))).groups.length, 2);
 });
+
+// Owner rule (1 Jan 2027): users read group posts only inside groups they joined.
+test("getPublicJobs (every group's jobs) is for staff only", async () => {
+  addUser("u1", { joinedGroups: ["g1"] });
+  seedJob("j1", { groupId: "g1", createdAt: Date.now() });
+  await assert.rejects(fns.getPublicJobs(asUser("u1")), err => err.code === "permission-denied");
+});
+
+test("groups list hides the latest post title of groups the user has not joined", async () => {
+  addUser("u1", { joinedGroups: ["g1"] });
+  world.seed("groups/g1", { name: "Java", createdAt: 1, lastPostAt: 5, lastPostTitle: "Java trainer" });
+  world.seed("groups/g2", { name: "SAP", createdAt: 2, lastPostAt: 6, lastPostTitle: "SAP trainer" });
+  const { groups } = await fns.getGroups(asUser("u1"));
+  const byId = Object.fromEntries(groups.map(g => [g.id, g]));
+  assert.equal(byId.g1.lastPostTitle, "Java trainer");
+  assert.equal(byId.g2.lastPostTitle, "");
+  assert.equal(byId.g2.joined, false);
+});
+
+// Owner rule (1 Jan 2027): joining shows the group's whole history, not only posts after joining.
+test("a new member can read every post made before they joined, back to the first", async () => {
+  addUser("late");
+  world.seed("groups/g1", { name: "Java", createdAt: 1, memberCount: 0 });
+  const t0 = 30 * DAY;
+  for (let i = 1; i <= 60; i++) seedJob(`old${i}`, { groupId: "g1", createdAt: t0 - i * DAY / 4, updatedAt: t0 - i * DAY / 4 });
+
+  await at(t0, () => expectJoinRequired(fns.getGroupJobs(asUser("late", { data: { groupId: "g1" } }))));
+  await at(t0 + HOUR_MS, () => fns.joinGroup(asUser("late", { data: { groupId: "g1" } })));
+
+  const ids = [];
+  let before;
+  do {
+    const page = await at(t0 + 2 * HOUR_MS, () => fns.getGroupJobs(asUser("late", { data: before ? { groupId: "g1", before } : { groupId: "g1" } })));
+    ids.push(...page.jobs.map(j => j.id));
+    before = page.nextCursor;
+  } while (before);
+  assert.equal(new Set(ids).size, 60);
+  assert.ok(ids.includes("old60"));   // the oldest post, made long before joining
+});
+
+const HOUR_MS = 60 * MIN;
+async function expectJoinRequired(promise) {
+  await assert.rejects(promise, err => err.details?.reason === "JOIN_REQUIRED");
+}

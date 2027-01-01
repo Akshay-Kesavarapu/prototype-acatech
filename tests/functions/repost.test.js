@@ -55,9 +55,10 @@ test("repost: same job posted again (new message), keeps applicants, restarts th
   assert.equal(world.get("groups/g1").lastPostAt, T0 + 2 * DAY);
   assert.equal(world.get("groups/g1").postCount, 1);          // still one post
 
-  // It is the newest on the Jobs page.
+  // It is the newest on the staff Jobs page.
+  addUser("boss", { role: "admin" });
   await at(T0 + 3 * DAY, () => fns.createJob(asUser("poster", { data: { title: "Other" } })));
-  const { jobs } = await at(T0 + 3 * DAY + HOUR, () => fns.getPublicJobs(asUser("a1")));
+  const { jobs } = await at(T0 + 3 * DAY + HOUR, () => fns.getPublicJobs(asUser("boss", { role: "admin" })));
   assert.deepEqual(jobs.map(j => j.title), ["Other", "Java trainer"]);
 });
 

@@ -1127,7 +1127,7 @@ textarea.input { resize: none; }
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 200;
+  z-index: 1100; /* above full-screen phone chat (1000) */
   padding: 16px;
 }
 .modal {
@@ -1173,7 +1173,7 @@ textarea.input { resize: none; }
   position: fixed;
   bottom: 24px;
   right: 24px;
-  z-index: 300;
+  z-index: 1200;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1206,7 +1206,7 @@ textarea.input { resize: none; }
 .slideover-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 150;
+  z-index: 1050;
   background: transparent;
 }
 .slideover {
@@ -1221,7 +1221,7 @@ textarea.input { resize: none; }
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  z-index: 160;
+  z-index: 1060;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.08);
   transform-origin: top right;
   animation: notifDropIn 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -4131,7 +4131,7 @@ textarea.input { resize: none; }
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  z-index: 200;
+  z-index: 1100;
   padding: 0;
   backdrop-filter: blur(2px);
 }

@@ -66,13 +66,9 @@ test('a shared dictionary transaction allows just one applicant to book the same
   const confirmation = world.list(`jobs/job/threads/${winner}/messages`).filter(m => m.data.kind === 'interview_confirmation');
   assert.equal(confirmation.length, 1);
   assert.equal(confirmation[0].data.interview.link, booked.link);
-  const second = Object.keys(world.get('jobs/job/interviewSlots/current').slots)[1];
-  await book(winner, second);
-  assert.equal(world.get('jobs/job/interviewSlots/current').slots[slotId].booked, false);
-  assert.equal(world.get('jobs/job/interviewSlots/current').slots[second].booked, true);
   const other = winner === 'a1' ? 'a2' : 'a1';
   const state = await fns.getJobInterview(asUser(other, { data: { jobId: 'job', applicantId: other } }));
-  assert.equal(state.plan.slots[second].booked, true);
+  assert.equal(state.plan.slots[slotId].booked, true);
   assert.equal(JSON.stringify(state).includes('meet.example.com'), false);
 });
 
@@ -108,18 +104,56 @@ test('chat reads retain invitation and booked-link card fields', async () => {
   assert.ok(chat.messages.some(m => m.kind === 'interview_confirmation' && m.interview.link));
 });
 
-test('rescheduling to a taken slot preserves the original; racing for a new slot stays unique', async () => {
+// Owner rule (1 Jan 2027): a booking is final. There is no reschedule.
+test('a booking is final: a second slot is refused and the first stays reserved', async () => {
   await invite();
   const slots = Object.keys(world.get('jobs/job/interviewSlots/current').slots);
   await book('a1', slots[0]);
-  await book('a2', slots[1]);
-  await expectCode(book('a1', slots[1]), 'failed-precondition', 'SLOT_UNAVAILABLE');
+  await expectCode(book('a1', slots[2]), 'failed-precondition', 'ALREADY_BOOKED');
   assert.equal(world.get('jobs/job/interviewBookings/a1').slotId, slots[0]);
-  const results = await Promise.allSettled([book('a1', slots[2]), book('a2', slots[2])]);
-  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
-  const current = world.list('jobs/job/interviewBookings').map(r => r.data.slotId);
-  assert.equal(new Set(current).size, 2);
-  for (const [key, slot] of Object.entries(world.get('jobs/job/interviewSlots/current').slots)) assert.equal(slot.booked, current.includes(key));
+  const plan = world.get('jobs/job/interviewSlots/current').slots;
+  assert.equal(plan[slots[0]].booked, true);
+  assert.equal(plan[slots[2]].booked, false);
+  assert.equal(world.list('jobs/job/threads/a1/messages').filter(m => m.data.kind === 'interview_confirmation').length, 1);
+  assert.equal(world.get('jobs/job/interviewBookings/a1').rescheduled, undefined);
+});
+
+// Owner rule (1 Jan 2027): blocked users never get the interview card, link or a booking.
+test('blocked either way: no invitation card or notice, no slots or link, no booking', async () => {
+  world.get('users/a1').blocked = ['poster'];     // applicant blocked the poster
+  world.get('users/poster').blocked = ['a2'];     // poster blocked the other applicant
+  assert.equal((await invite()).invited, 0);
+  for (const uid of ['a1', 'a2']) {
+    assert.equal(world.list(`jobs/job/threads/${uid}/messages`).length, 0);
+    assert.equal(world.get(`jobs/job/applications/${uid}`).interviewInvited, undefined);
+    assert.equal(world.list(`notifications/${uid}/items`).length, 0);
+  }
+  // Even if an invitation was sent before the block, nothing more goes through.
+  world.get('jobs/job/applications/a1').interviewInvited = true;
+  const slotId = Object.keys(world.get('jobs/job/interviewSlots/current').slots)[0];
+  await expectCode(fns.getJobInterview(asUser('a1', { data: { jobId: 'job', applicantId: 'a1' } })), 'failed-precondition');
+  await expectCode(fns.getJobInterview(asUser('poster', { data: { jobId: 'job', applicantId: 'a1' } })), 'failed-precondition');
+  await expectCode(book('a1', slotId), 'permission-denied');
+  assert.equal(world.get('jobs/job/interviewSlots/current').slots[slotId].booked, false);
+  // After unblocking, the poster can send the card with "Invite newly accepted applicants".
+  world.get('users/a1').blocked = [];
+  const res = await fns.createJobInterview(asUser('poster', { data: { jobId: 'job', requestId: 'again', reuseExisting: true } }));
+  assert.equal(res.invited, 0);   // a1 was already marked invited above by this test
+  world.get('jobs/job/applications/a1').interviewInvited = false;
+  assert.equal((await fns.createJobInterview(asUser('poster', { data: { jobId: 'job', requestId: 'again2', reuseExisting: true } }))).invited, 1);
+});
+
+test('a chat closed by staff gets no interview card', async () => {
+  world.get('jobs/job/applications/a1').chatClosedByStaff = true;
+  assert.equal((await invite()).invited, 1);   // only a2
+  assert.equal(world.list('jobs/job/threads/a1/messages').length, 0);
+});
+
+test('the booking notice respects the poster muting that applicant', async () => {
+  world.get('users/poster').muted = ['a1'];
+  await invite();
+  await book('a1', Object.keys(world.get('jobs/job/interviewSlots/current').slots)[0]);
+  assert.equal(world.list('notifications/poster/items').length, 0);
 });
 
 test('newly accepted applicants can receive the existing plan without affecting bookings', async () => {

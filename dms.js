@@ -23,6 +23,25 @@ function deleteMyChat(jobId, applicantId, done) {
     } }, { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }]
   });
 }
+// Block the person, then delete my copy of this chat (owner rule: Block, Delete, Block and delete).
+function blockAndDeleteChat(jobId, applicantId, otherId, otherName, done) {
+  showModal({ title: `Block ${escHtml(otherName || 'this person')} and delete this chat?`,
+    body: 'All your job chats with this person become read-only and they will see that you blocked them. Your message history in this chat is permanently removed from your account; the other person keeps their copy. You can unblock any time from Me.',
+    actions: [{ id: 'block-delete', label: 'Block and delete', cls: 'btn-danger', fn: async () => {
+      const session = STATE;
+      const blocked = await API.setBlocked(otherId, true);
+      if (STATE !== session) return;
+      if (!blocked.ok) { toast(blocked.error, 'error'); return false; }
+      setPersonFlag(otherId, 'blocked', true, otherName);
+      const result = await API.deleteJobChat(jobId, applicantId);
+      if (STATE !== session) return;
+      if (!result.ok) { toast(`Blocked, but the chat could not be deleted: ${result.error}`, 'error'); done(); return; }
+      delete chatDrafts[`${jobId}_${applicantId}`];
+      if (chatLive.jobId === jobId && chatLive.applicantId === applicantId) stopChatLive();
+      done(); toast('Blocked and your chat history was deleted.', 'success');
+    } }, { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }]
+  });
+}
 function renderDmsInbox(mount) {
   stopDmInbox();
   const session = STATE;
@@ -83,7 +102,7 @@ function renderDmsInbox(mount) {
     cursor = result.nextCursor; indexing = result.indexing;
     status.textContent = indexing ? 'Finding your existing conversations…' : chats.length ? '' : 'No job chats yet. Open Chat from an application, or wait for an interview invitation.';
     more.hidden = !cursor || indexing;
-    list.innerHTML = chats.map(row => `<article class="dm-row"><button class="dm-open" data-dm-open="${escHtml(row.id)}"><strong>${escHtml(row.otherName)}</strong><span>${jobLabelHtml({ title: row.jobTitle, id: row.jobId })}</span><small>${escHtml(row.preview || '')}</small><small>${row.pinned ? '📌 Pinned · ' : ''}${row.muted ? 'Muted · ' : ''}${row.blocked ? 'Blocked · ' : ''}${escHtml(timeAgo(row.lastMessageAt))}</small></button><details class="group-tools-menu"><summary class="group-tool-btn" aria-label="Chat options for ${escHtml(row.jobTitle)}">⋮</summary><div class="group-tools-items">${[['pin', row.pinned ? 'Unpin chat' : 'Pin chat'], ['mute', row.muted ? 'Unmute notifications' : 'Mute notifications'], ['block', row.blocked ? 'Unblock person' : 'Block person'], ['delete', 'Delete my chat']].map(([action,label]) => `<button type="button" data-dm-action="${action}" data-dm-id="${escHtml(row.id)}" ${action === 'delete' ? 'class="danger"' : ''}>${label}</button>`).join('')}</div></details></article>`).join('');
+    list.innerHTML = chats.map(row => `<article class="dm-row"><button class="dm-open" data-dm-open="${escHtml(row.id)}"><strong>${escHtml(row.otherName)}</strong><span>${jobLabelHtml({ title: row.jobTitle, id: row.jobId })}</span><small>${escHtml(row.preview || '')}</small><small>${row.pinned ? '📌 Pinned · ' : ''}${row.muted ? 'Muted · ' : ''}${row.blocked ? 'Blocked · ' : ''}${escHtml(timeAgo(row.lastMessageAt))}</small></button><details class="group-tools-menu"><summary class="group-tool-btn" aria-label="Chat options for ${escHtml(row.jobTitle)}">⋮</summary><div class="group-tools-items">${[['pin', row.pinned ? 'Unpin chat' : 'Pin chat'], ['mute', row.muted ? 'Unmute notifications' : 'Mute notifications'], ['block', row.blocked ? 'Unblock person' : 'Block person'], ['delete', 'Delete my chat'], ...(row.blocked ? [] : [['block-delete', 'Block and delete']])].map(([action,label]) => `<button type="button" data-dm-action="${action}" data-dm-id="${escHtml(row.id)}" ${action.includes('delete') ? 'class="danger"' : ''}>${label}</button>`).join('')}</div></details></article>`).join('');
     markSelection();
     list.querySelectorAll('[data-dm-open]').forEach(button => button.addEventListener('click', async () => {
       const row = chats.find(item => item.id === button.dataset.dmOpen);
@@ -92,10 +111,14 @@ function renderDmsInbox(mount) {
     list.querySelectorAll('[data-dm-action]').forEach(button => button.addEventListener('click', async () => {
       const row = chats.find(item => item.id === button.dataset.dmId), action = button.dataset.dmAction;
       button.closest('details').open = false;
-      if (action === 'delete') return deleteMyChat(row.jobId, row.applicantId, () => {
+      const afterDelete = () => {
+        myPeopleList.uid = null;
         if (chatContext?.embeddedDM && chatContext.jobId === row.jobId && chatContext.applicationId === `${row.jobId}_${row.applicantId}`) closeSelection();
+        else if (action === 'block-delete' && chatContext?.embeddedDM) { stopChatLive(); drawSelection(); }
         refresh();
-      });
+      };
+      if (action === 'delete') return deleteMyChat(row.jobId, row.applicantId, afterDelete);
+      if (action === 'block-delete') return blockAndDeleteChat(row.jobId, row.applicantId, row.otherId, row.otherName, afterDelete);
       const save = async () => {
         const response = action === 'block' ? await API.setBlocked(row.otherId, !row.blocked) : await API.setJobChatPreference(row.jobId, row.applicantId, action === 'pin' ? { pinned: !row.pinned } : { muted: !row.muted });
         if (!current()) return;
@@ -104,7 +127,7 @@ function renderDmsInbox(mount) {
         await refresh();
         if (chatContext?.embeddedDM && (action === 'block' || (chatContext.jobId === row.jobId && chatContext.applicationId === `${row.jobId}_${row.applicantId}`))) { stopChatLive(); drawSelection(); }
       };
-      if (action === 'block' && !row.blocked) showModal({ title: `Block ${escHtml(row.otherName)}?`, body: 'All job chats with this person become read-only until you unblock them.', actions: [{ id: 'block', label: 'Block', cls: 'btn-danger', fn: save }, { id: 'cancel', label: 'Cancel' }] });
+      if (action === 'block' && !row.blocked) showModal({ title: `Block ${escHtml(row.otherName)}?`, body: 'All job chats with this person become read-only until you unblock them. They will see that you blocked them.', actions: [{ id: 'block', label: 'Block', cls: 'btn-danger', fn: save }, { id: 'cancel', label: 'Cancel' }] });
       else await save();
     }));
     if (indexing) setTimeout(() => refresh(), 50);

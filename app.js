@@ -2054,7 +2054,12 @@ async function joinGroupNow(gid) {
   if (!res.ok) { toast(res.error, 'error'); return false; }
   const group = (STATE.groups || []).find(g => g.id === gid);
   if (group) { group.joined = true; group.memberCount = res.memberCount; }
+  // Owner rule: a new member sees the group's whole history, not only posts after joining
+  // (unlike WhatsApp). The feed loads fresh from the newest post and scrolling up pages back
+  // to the very first post. The groups list is refreshed too, because the server sends the
+  // latest post title only to members.
   delete listCache.groupFeeds[gid];
+  listCache.groupsAt = 0;
   saveListCache();
   toast(`You joined ${group ? group.name : 'the group'}`, 'success');
   return true;
@@ -3842,7 +3847,8 @@ function localChatState(job, app) {
   return { open: true, reason: null };
 }
 
-function readOnlyChatNotice(reason, deleteAfter) {
+function readOnlyChatNotice(reason, deleteAfter, otherName = '') {
+  if (reason === 'blocked_by_them') return `You have been blocked by ${otherName || 'this person'}. This chat is read-only.`;
   if (reason === 'poster_deletion_pending') return 'The poster requested account deletion. This job is closed during the 7-day waiting period.';
   if (reason === 'job_removed') return 'This job and its chat were permanently deleted.';
   const when = deleteAfter ? ` It will be deleted on ${new Date(deleteAfter).toLocaleDateString()}.` : ' It will be deleted 5 days after rejection or withdrawal.';
@@ -3853,7 +3859,7 @@ function readOnlyChatNotice(reason, deleteAfter) {
     withdrawn: 'This application was withdrawn. Chat is read-only.',
     job_closed: 'This job was closed. Chat is read-only.',
     closed_by_staff: 'HireTrainers staff closed this chat after a report. Chat is read-only.',
-    you_blocked: 'You blocked this person. Unblock them to chat again.',
+    you_blocked: 'You blocked this person. This chat is read-only. Unblock them to chat again.',
     closed: 'This chat is closed.'
   }[reason] || 'Chat is read-only.';
   // A block can be undone, so a blocked chat is never deleted for that reason.
@@ -4071,7 +4077,7 @@ function renderChatView(main) {
   const local = localChatState(job, app);
   const state = chatLive.chat || local;
   const isReadOnly = !state.open;
-  const chatNotice = readOnlyChatNotice(state.reason, (chatLive.chat && chatLive.chat.deleteAfter) || app.chatDeleteAfter);
+  const chatNotice = readOnlyChatNotice(state.reason, (chatLive.chat && chatLive.chat.deleteAfter) || app.chatDeleteAfter, otherHandle);
   const emptyText = state.reason === 'deleted' ? 'No messages are retained for this chat.' : 'No messages yet. Send a message to start!';
 
   main.innerHTML = `
@@ -4091,8 +4097,8 @@ function renderChatView(main) {
           <button role="menuitem" id="chat-menu-pin">Pin chat</button>
           <button role="menuitem" id="chat-menu-mute">${isMutedPerson(otherUserId) ? 'Unmute notifications' : 'Mute notifications'}</button>
           <button role="menuitem" id="chat-menu-block">${isBlockedPerson(otherUserId) ? 'Unblock' : 'Block'}</button>
-          <button role="menuitem" id="chat-menu-report" class="danger">Report</button>
           <button role="menuitem" id="chat-menu-delete" class="danger">Delete my chat</button>
+          ${isBlockedPerson(otherUserId) ? '' : '<button role="menuitem" id="chat-menu-block-delete" class="danger">Block and delete</button>'}
         </div>
       </div>
     </div>
@@ -4119,7 +4125,8 @@ function renderChatView(main) {
   const msgContainer = document.getElementById('chat-messages-container');
   if (msgContainer) msgContainer.scrollTop = msgContainer.scrollHeight;
 
-  // ⋮ menu: mute notifications, block, report (owner decision).
+  // ⋮ menu: pin, mute, block, delete, block and delete (owner rule: chats cannot be reported;
+  // a real problem is reported on the job).
   const menu = document.getElementById('chat-menu');
   document.getElementById('chat-menu-btn')?.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -4156,7 +4163,7 @@ function renderChatView(main) {
     if (!blocking) { go(); return; }
     showModal({
       title: `Block ${escHtml(otherHandle)}?`,
-      body: 'All your chats with this person become read-only until you unblock them. They are not told. You can unblock any time from Me.',
+      body: 'All your chats with this person become read-only until you unblock them. They will see that you blocked them. You can unblock any time from Me.',
       actions: [
         { id: 'block', label: 'Block', cls: 'btn-danger', fn: go },
         { id: 'cancel', label: 'Cancel', cls: 'btn-ghost' }
@@ -4165,9 +4172,9 @@ function renderChatView(main) {
   };
   document.getElementById('chat-menu-block')?.addEventListener('click', toggleBlock);
   document.getElementById('chat-unblock-btn')?.addEventListener('click', toggleBlock);
-  document.getElementById('chat-menu-report')?.addEventListener('click', () => {
-    showReportModal({ targetType: 'chat', jobId, applicantId: app.applicantId });
-  });
+  document.getElementById('chat-menu-block-delete')?.addEventListener('click', () => blockAndDeleteChat(jobId, app.applicantId, otherUserId, otherHandle, () => {
+    chatContext = null; currentView = 'jobs'; jobsSegment = 'dms'; render();
+  }));
 
   document.getElementById('chat-back-btn')?.addEventListener('click', () => {
     if (chatContext?.embeddedDM && closeDmSelection) { closeDmSelection(); return; }
@@ -5081,7 +5088,7 @@ async function renderStaffReportsView(mount) {
               <div class="report-card-top">
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                   <span class="report-badge ${r.status === 'open' ? 'open' : 'resolved'}">${r.status === 'open' ? 'Open' : escHtml(OUTCOME_LABEL[r.outcome] || 'Closed')}</span>
-                  <span style="font-weight:700; color:var(--text); font-size:14px;">${r.targetType === 'chat' ? 'Chat' : 'Job post'}: ${jobLabelHtml(r, r.jobId)}</span>
+                  <span style="font-weight:700; color:var(--text); font-size:14px;">${r.targetType === 'chat' ? 'Chat (old report)' : 'Job post'}: ${jobLabelHtml(r, r.jobId)}</span>
                 </div>
                 <div style="font-size:11px; color:var(--muted);">${new Date(r.createdAt).toLocaleString('en-IN')}</div>
               </div>
@@ -5090,7 +5097,7 @@ async function renderStaffReportsView(mount) {
               ${r.details ? `<div style="font-size:12.5px; color:var(--text); background:var(--surface2); padding:8px 12px; border-radius:8px; white-space:pre-wrap;">${escHtml(r.details)}</div>` : ''}
               ${r.status !== 'open' ? `<div style="font-size:12px; color:var(--muted);">Staff note: ${escHtml(r.note || '—')}${r.resolvedAt ? ` · ${new Date(r.resolvedAt).toLocaleString('en-IN')}` : ''}</div>` : `
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                ${r.targetType === 'chat' ? `<button class="btn btn-sm btn-ghost report-view-chat" data-rid="${escHtml(r.id)}">Read the chat</button>` : `<button class="btn btn-sm btn-ghost report-view-job" data-rid="${escHtml(r.id)}">Open the job</button>`}
+                ${r.targetType === 'chat' ? '' : `<button class="btn btn-sm btn-ghost report-view-job" data-rid="${escHtml(r.id)}">Open the job</button>`}
                 <button class="btn btn-sm btn-primary report-resolve" data-rid="${escHtml(r.id)}">Close report</button>
               </div>`}
             </div>`).join('')}
@@ -5108,7 +5115,6 @@ async function renderStaffReportsView(mount) {
       draw();
     });
     mount.querySelectorAll('[data-rf]').forEach(btn => btn.addEventListener('click', () => { currentFilter = btn.dataset.rf; draw(); }));
-    mount.querySelectorAll('.report-view-chat').forEach(btn => btn.addEventListener('click', () => showReportedChat(btn.dataset.rid)));
     mount.querySelectorAll('.report-view-job').forEach(btn => btn.addEventListener('click', async () => {
       btn.disabled = true;
       const res = await API.getReportedJob(btn.dataset.rid);
@@ -5135,21 +5141,6 @@ async function renderStaffReportsView(mount) {
       const report = reports.find(r => r.id === btn.dataset.rid);
       if (report) showResolveReport(report);
     }));
-  }
-
-  async function showReportedChat(reportId) {
-    const chat = await API.getReportedChat(reportId);
-    if (!chat.ok) { toast(chat.error, 'error'); return; }
-    const rows = chat.messages.length ? chat.messages.map(m => `
-      <div class="reported-msg ${m.senderId === chat.applicantId ? 'from-applicant' : 'from-poster'}">
-        <div class="reported-msg-head"><strong>${escHtml(m.senderName)}</strong><span>${new Date(m.sentAt).toLocaleString('en-IN')}</span></div>
-        <div class="reported-msg-text">${readMoreHtml(m.text)}</div>
-      </div>`).join('') : '<div class="text-sm text-muted">This chat has no messages.</div>';
-    showModal({
-      title: `Reported chat: ${jobLabelHtml(chat, chat.jobId)}`,
-      body: `<div class="text-xs text-muted" style="margin-bottom:8px;">Read-only. Your viewing is recorded in the audit log.</div><div class="reported-chat">${rows}</div>`,
-      actions: [{ id: 'close', label: 'Close', cls: 'btn-ghost' }]
-    });
   }
 
   function showResolveReport(report) {
@@ -7979,15 +7970,14 @@ async function showBlockListModal() {
   });
 }
 
-function showReportModal({ targetType, jobId, applicantId }) {
-  const isChat = (targetType === 'chat');
-  const title = isChat ? 'Report Conversation' : 'Report Job Posting';
+// Jobs only: chats cannot be reported (owner rule, 1 Jan 2027).
+function showReportModal({ jobId }) {
+  const targetType = 'job';
+  const title = 'Report Job Posting';
 
   const bodyHtml = `
     <div style="font-size:13px; color:var(--muted); margin-bottom:14px; line-height:1.5;">
-      ${isChat 
-        ? 'Reports are reviewed confidentially by our staff. While the report is open, staff can read this whole conversation, and it is kept until they finish. The other person is not told.' 
-        : 'Please report postings that contain fraudulent information, suspicious contact requests, or violate community policies.'}
+      Please report postings that contain fraudulent information, suspicious contact requests, or violate community policies.
     </div>
 
     <div style="margin-bottom:12px;">
@@ -8011,11 +8001,6 @@ function showReportModal({ targetType, jobId, applicantId }) {
       <textarea id="report-details-input" class="input" rows="3" placeholder="Provide extra details to help staff investigate..." style="width:100%; box-sizing:border-box;"></textarea>
     </div>
 
-    ${isChat ? `
-      <div style="font-size:12px; color:var(--muted); line-height:1.5;">
-        To stop messages from this person, use Block in the chat's ⋮ menu.
-      </div>
-    ` : ''}
   `;
 
   showModal({
@@ -8036,7 +8021,7 @@ function showReportModal({ targetType, jobId, applicantId }) {
             return false;
           }
 
-          const res = await API.submitReport({ targetType, jobId, applicantId, category: cat, details: det });
+          const res = await API.submitReport({ targetType, jobId, category: cat, details: det });
           if (!res.ok) {
             toast(res.error || 'Failed to submit report', 'error');
             return false;

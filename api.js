@@ -1363,17 +1363,6 @@
       }
     },
 
-    async getReportedChat(reportId) {
-      try {
-        const data = await callServer('getReportedChat', { reportId });
-        return { ok: true, ...data };
-      } catch (error) {
-        console.error('Opening the reported chat failed:', error);
-        return { ok: false, error: error?.message || 'Could not open the chat.' };
-      }
-    },
-
-    // { note, chatAction: 'read_only'|'leave' } or { note, jobAction: 'keep'|'remove', removeReason }
     async resolveReport(reportId, choices = {}) {
       try {
         const data = await callServer('resolveReport', { reportId, ...choices });

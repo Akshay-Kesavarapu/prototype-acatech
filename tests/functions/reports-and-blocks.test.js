@@ -36,14 +36,14 @@ const staff = (data, role = "admin") => asUser("s1", { role, data });
 
 // ── Block ───────────────────────────────────────────────────────────────────
 
-test("block closes the chat both ways; the blocked person only sees 'closed'; unblock reopens", async () => {
+test("block closes the chat both ways; the blocked person is told who blocked them; unblock reopens", async () => {
   const jobId = await setup();
   await fns.setBlocked(asUser("poster", { data: { userId: "a1", blocked: true } }));
 
-  await expectCode(send("a1", jobId, "hi"), "failed-precondition", "closed");
+  await expectCode(send("a1", jobId, "hi"), "failed-precondition", "blocked_by_them");
   await expectCode(send("poster", jobId, "hi"), "failed-precondition", "you_blocked");
   assert.equal((await chatOf("poster", jobId)).chat.reason, "you_blocked");
-  assert.equal((await chatOf("a1", jobId)).chat.reason, "closed");
+  assert.equal((await chatOf("a1", jobId)).chat.reason, "blocked_by_them");
 
   // Applying is still allowed (owner decision): a second job by the same poster.
   const { job: job2 } = await fns.createJob(asUser("poster", { data: { title: "Kotlin trainer" } }));
@@ -101,31 +101,31 @@ test("report a job: one open report per person; not your own job; reason require
   assert.ok(!world.list("notifications/poster/items").some(n => n.data.type === "report_resolved"));
 });
 
-test("report a chat: only its two people; staff read the whole chat while open; audited", async () => {
+// Owner rule (1 Jan 2027): chats cannot be reported; staff no longer read chats.
+test("chats cannot be reported, and staff have no way to read a chat", async () => {
   const jobId = await setup();
   await send("a1", jobId, "first");
-  await send("poster", jobId, "pay me 500 first");
-  addUser("x");
-  await expectCode(fns.submitReport(asUser("x", { data: { targetType: "chat", jobId, applicantId: "a1", category: "Payment fraud or scam" } })),
-    "permission-denied");
-  const { reportId } = await fns.submitReport(asUser("a1", { data: { targetType: "chat", jobId, applicantId: "a1", category: "Payment fraud or scam" } }));
-  assert.equal(world.get(`jobs/${jobId}/applications/a1`).openReports, 1);
-
-  addUser("s1", { role: "admin" });
-  await expectCode(fns.getReportedChat(asUser("a1", { data: { reportId } })), "permission-denied");
-  const chat = await fns.getReportedChat(staff({ reportId }));
-  assert.deepEqual(chat.messages.map(m => `${m.senderName}: ${m.text}`), ["Asha: first", "Priya: pay me 500 first"]);
-  assert.ok(world.list("auditLog").some(e => e.data.action === "viewReportedChat"));
-
-  const { reports } = await fns.getReports(staff({}));
-  assert.equal(reports[0].id, reportId);
-  assert.equal(reports[0].status, "open");
+  await expectCode(fns.submitReport(asUser("a1", { data: { targetType: "chat", jobId, applicantId: "a1", category: "Payment fraud or scam" } })),
+    "invalid-argument", "CHAT_REPORTS_REMOVED");
+  assert.equal(world.list("reports").length, 0);
+  assert.equal(world.get(`jobs/${jobId}/applications/a1`).openReports, undefined);
+  assert.equal(fns.getReportedChat, undefined);
 });
 
-test("resolve a chat report: read-only closes the chat, reporter told the outcome, chat no longer readable", async () => {
+// A chat report made before 1 Jan 2027 is seeded straight into the database.
+function seedOldChatReport(jobId, reporterId, category) {
+  const id = `${reporterId}_chat_${jobId}_a1`;
+  world.seed(`reports/${id}`, { id, targetType: "chat", jobId, applicantId: "a1", jobTitle: "Java trainer", reporterId,
+    reporterName: "", reportedUserId: reporterId === "a1" ? "poster" : "a1", reportedName: "", category, details: "",
+    status: "open", submittedAt: Date.now(), createdAt: Date.now(), updatedAt: Date.now() });
+  world.get(`jobs/${jobId}/applications/a1`).openReports = 1;
+  return id;
+}
+
+test("an old chat report can still be closed: read-only closes the chat, reporter told the outcome", async () => {
   const jobId = await setup();
   await send("a1", jobId, "hello");
-  const { reportId } = await fns.submitReport(asUser("a1", { data: { targetType: "chat", jobId, applicantId: "a1", category: "Harassment or abusive conduct" } }));
+  const reportId = seedOldChatReport(jobId, "a1", "Harassment or abusive conduct");
   addUser("s1", { role: "admin" });
 
   await expectCode(fns.resolveReport(staff({ reportId, note: "ok", chatAction: "read_only" })), "invalid-argument");
@@ -141,7 +141,6 @@ test("resolve a chat report: read-only closes the chat, reporter told the outcom
   const told = world.list("notifications/a1/items").find(n => n.data.type === "report_resolved");
   assert.match(told.data.message, /the conversation was closed/);
   assert.ok(!world.list("notifications/poster/items").some(n => n.data.type === "report_resolved"));
-  await expectCode(fns.getReportedChat(staff({ reportId })), "failed-precondition");
   await expectCode(fns.resolveReport(staff({ reportId, note: "again", chatAction: "leave" })), "failed-precondition");
 });
 
@@ -159,9 +158,9 @@ test("resolve a job report: remove needs a reason, removes the job and tells the
   assert.ok(world.list("auditLog").some(e => e.data.action === "resolveReport"));
 });
 
-test("resolve 'leave' keeps the chat open; normal users cannot see or resolve reports", async () => {
+test("old chat report, 'leave' keeps the chat open; normal users cannot see or resolve reports", async () => {
   const jobId = await setup();
-  const { reportId } = await fns.submitReport(asUser("poster", { data: { targetType: "chat", jobId, applicantId: "a1", category: "Spam or unwanted advertising" } }));
+  const reportId = seedOldChatReport(jobId, "poster", "Spam or unwanted advertising");
   await expectCode(fns.getReports(asUser("a1")), "permission-denied");
   await expectCode(fns.resolveReport(asUser("a1", { data: { reportId, note: "nope", chatAction: "leave" } })), "permission-denied");
   addUser("s1", { role: "super-admin" });
