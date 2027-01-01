@@ -9,7 +9,7 @@ const fns = loadFolder("functions-groups");
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
-beforeEach(() => world.reset());
+beforeEach(() => { world.reset(); world.useTestGroup(); });
 
 async function at(ms, fn) {
   const real = Date.now;
@@ -57,7 +57,7 @@ test("repost: same job posted again (new message), keeps applicants, restarts th
 
   // It is the newest on the staff Jobs page.
   addUser("boss", { role: "admin" });
-  await at(T0 + 3 * DAY, () => fns.createJob(asUser("poster", { data: { title: "Other" } })));
+  await at(T0 + 3 * DAY, () => fns.createJob(asUser("poster", { data: { groupId: "g1", title: "Other" } })));
   const { jobs } = await at(T0 + 3 * DAY + HOUR, () => fns.getPublicJobs(asUser("boss", { role: "admin" })));
   assert.deepEqual(jobs.map(j => j.title), ["Other", "Java trainer"]);
 });

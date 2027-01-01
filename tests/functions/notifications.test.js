@@ -7,7 +7,7 @@ const { world, loadFolder, asUser, addUser, expectCode } = require("./fakes");
 
 const fns = loadFolder("functions-groups");
 
-beforeEach(() => world.reset());
+beforeEach(() => { world.reset(); world.useTestGroup(); });
 
 async function at(ms, fn) {
   const real = Date.now;
@@ -19,7 +19,7 @@ async function at(ms, fn) {
 async function setup() {
   addUser("poster");
   await fns.ensureMyWallet(asUser("poster"));
-  const { job } = await fns.createJob(asUser("poster", { data: { title: "Java trainer" } }));
+  const { job } = await fns.createJob(asUser("poster", { data: { groupId: "g0", title: "Java trainer" } }));
   addUser("a1");
   world.get("users/a1").displayName = "Asha";
   world.files["drive/a1/f1"] = { size: "1000", contentType: "application/pdf", metadata: { ownerUid: "a1", fileId: "f1" } };

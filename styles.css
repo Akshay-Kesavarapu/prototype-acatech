@@ -5494,3 +5494,8 @@ textarea.auto-grow {
 .group-search-row mark, .group-search-list mark { background: rgba(250, 204, 21, 0.35); color: inherit; border-radius: 2px; padding: 0 1px; }
 .bubble-wrap.post-flash .bubble-card { animation: post-flash 2.2s ease-out; }
 @keyframes post-flash { 0%, 40% { box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.75); } 100% { box-shadow: 0 0 0 0 rgba(250, 204, 21, 0); } }
+
+/* WhatsApp-style "New" marker on a group row (1 Jan 2027) */
+.group-new-dot { display: inline-block; min-width: 10px; padding: 1px 7px; border-radius: 999px; background: var(--primary, #22c55e); color: #fff; font-size: 10.5px; font-weight: 700; line-height: 16px; }
+.group-new-dot.muted { background: var(--muted, #6b7280); }
+.list-row.has-new .list-row-meta { color: var(--text); font-weight: 600; }

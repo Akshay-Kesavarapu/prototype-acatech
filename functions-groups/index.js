@@ -88,6 +88,13 @@ function isStaffCaller(request, profile) {
 const MAX_JOINED_GROUPS = 500;
 const joinedGroupsOf = profile => (Array.isArray(profile?.joinedGroups) ? profile.joinedGroups : []);
 
+// WhatsApp-style "New" dot (owner rule, 1 Jan 2027): the user's record keeps, per group, the
+// time of the newest post they have seen (groupSeenAt). It is written only when the group
+// really has something newer, inside calls that already run, so opening a group with nothing
+// new costs no write at all. There are no per-member "new post" notices any more.
+const groupSeenOf = (profile, groupId) => Number(profile?.groupSeenAt?.[groupId]) || 0;
+const withGroupSeen = (profile, groupId, at) => ({ ...(profile?.groupSeenAt || {}), [groupId]: at });
+
 function assertCanUseGroup(request, profile, groupId) {
   if (isStaffCaller(request, profile)) return;
   if (!joinedGroupsOf(profile).includes(groupId)) {
@@ -547,9 +554,11 @@ exports.leaveGroup = onCall(async (request) => {
     const now = Date.now();
     const groupMuteUntil = { ...(profile.groupMuteUntil || {}) };
     delete groupMuteUntil[groupId];
+    const groupSeenAt = { ...(profile.groupSeenAt || {}) };
+    delete groupSeenAt[groupId];
     transaction.update(userRef, { joinedGroups: joined.filter(id => id !== groupId),
       pinnedGroups: listOf(profile, 'pinnedGroups').filter(id => id !== groupId),
-      mutedGroups: listOf(profile, 'mutedGroups').filter(id => id !== groupId), groupMuteUntil, updatedAt: now });
+      mutedGroups: listOf(profile, 'mutedGroups').filter(id => id !== groupId), groupMuteUntil, groupSeenAt, updatedAt: now });
     if (groupSnapshot.exists) {
       const memberCount = Math.max(0, (Number(groupSnapshot.data().memberCount) || 0) - 1);
       transaction.update(groupRef, { memberCount, updatedAt: now });
@@ -778,6 +787,9 @@ exports.createJob = onCall(async (request) => {
   if (!title || title.length > 120) {
     throw new HttpsError("invalid-argument", "Job title must contain 1 to 120 characters.");
   }
+  // Every job belongs to a group (owner rule, 1 Jan 2027): jobs are found only through groups.
+  // The chat composer and the form both send the group.
+  if (!groupId) throw new HttpsError("invalid-argument", "Choose a group to post in.", { reason: "GROUP_REQUIRED" });
   assertNoInviteLinks(title, data.template, data.location, data.pay, data.endDate, data.attachmentName,
     ...(Array.isArray(data.skills) ? data.skills : []));
 
@@ -905,6 +917,8 @@ exports.createJob = onCall(async (request) => {
       transaction.update(wallet, { coins: nextBalance, updatedAt: FieldValue.serverTimestamp() });
     }
     transaction.create(jobRef, newJob);
+    // Your own post never marks your group as "New" for you.
+    transaction.update(db.collection("users").doc(uid), { groupSeenAt: withGroupSeen(profile, groupId, now) });
     // The groups list shows each group's latest post and post count without loading jobs.
     if (groupRef) {
       transaction.update(groupRef, {
@@ -1103,6 +1117,12 @@ exports.getGroupJobs = onCall(async (request) => {
     const todays = feed.items.filter(job => Number(job.createdAt) >= today);
     jobs = todays.length >= GROUP_FIRST_LOAD_MIN ? todays : feed.items.slice(0, GROUP_FIRST_LOAD_MIN);
     hasMore = feed.items.length > jobs.length || feed.mayHaveMore;
+    // Opening the group shows its newest posts: remember that, but only when there is
+    // something newer than last time (no write when nothing is new).
+    const newest = Math.max(0, ...feed.items.map(job => Number(job.createdAt) || 0));
+    if (newest > groupSeenOf(profile, groupId)) {
+      await db.collection("users").doc(uid).update({ groupSeenAt: withGroupSeen(profile, groupId, newest) });
+    }
   }
 
   return { success: true, jobs: jobs.filter(job => !jobExpired(job)), nextCursor: nextCursorOf(jobs, hasMore) };
@@ -1146,7 +1166,9 @@ exports.getGroups = onCall(async (request) => {
       muted: listOf(profile, 'mutedGroups').includes(group.id) && (!profile.groupMuteUntil?.[group.id] || profile.groupMuteUntil[group.id] > Date.now()),
       muteUntil: profile.groupMuteUntil?.[group.id] || 0,
       // Staff see every group; users see the posts of groups they joined.
-      joined: staff || joined.has(group.id)
+      joined: staff || joined.has(group.id),
+      // "New" dot: posts newer than the newest one this person has seen in the group.
+      unread: (staff || joined.has(group.id)) && (Number(group.lastPostAt) || 0) > groupSeenOf(profile, group.id)
     })),
     seesAllGroups: staff
   };
@@ -1701,6 +1723,7 @@ exports.repostJob = onCall(async (request) => {
     }
     if (groupRef && groupSnapshot.exists) {
       transaction.update(groupRef, { lastPostAt: now, lastPostTitle: job.title, updatedAt: now });
+      transaction.update(db.collection("users").doc(uid), { groupSeenAt: withGroupSeen(profile, job.groupId, now) });
     }
 
     return { success: true, job: { id: jobId, ...job, ...update }, reopened: reopening };

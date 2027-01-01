@@ -6,13 +6,13 @@ const { world, loadFolder, asUser, addUser, expectCode } = require("./fakes");
 
 const fns = loadFolder("functions-groups");
 
-beforeEach(() => world.reset());
+beforeEach(() => { world.reset(); world.useTestGroup(); });
 
 // A poster with a job of `spots` spots, and applicants a1..aN who applied with resume f1.
 async function setup({ spots = 2, applicants = 1 } = {}) {
   addUser("poster");
   await fns.ensureMyWallet(asUser("poster"));
-  const { job } = await fns.createJob(asUser("poster", { data: { title: "Java trainer", spotsTotal: spots } }));
+  const { job } = await fns.createJob(asUser("poster", { data: { groupId: "g0", title: "Java trainer", spotsTotal: spots } }));
   for (let i = 1; i <= applicants; i++) {
     const uid = `a${i}`;
     addUser(uid);

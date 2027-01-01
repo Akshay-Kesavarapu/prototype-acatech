@@ -7,12 +7,12 @@ const { world, loadFolder, asUser, addUser, expectCode } = require("./fakes");
 const fns = loadFolder("functions-groups");
 const FIVE_DAYS = 5 * 24 * 60 * 60 * 1000;
 
-beforeEach(() => world.reset());
+beforeEach(() => { world.reset(); world.useTestGroup(); });
 
 async function setup({ applicants = 1, spots = 0 } = {}) {
   addUser("poster");
   await fns.ensureMyWallet(asUser("poster"));
-  const { job } = await fns.createJob(asUser("poster", { data: { title: "Java trainer", spotsTotal: spots } }));
+  const { job } = await fns.createJob(asUser("poster", { data: { groupId: "g0", title: "Java trainer", spotsTotal: spots } }));
   for (let i = 1; i <= applicants; i++) {
     const uid = `a${i}`;
     addUser(uid);

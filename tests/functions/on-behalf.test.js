@@ -8,12 +8,12 @@ const { world, loadFolder, asUser, addUser, expectCode } = require("./fakes");
 const fns = loadFolder("functions-groups");
 
 beforeEach(async () => {
-  world.reset();
+  world.reset(); world.useTestGroup();
   addUser("poster");
   addUser("seeker");
   await fns.ensureMyWallet(asUser("poster"));
 });
-const post = data => fns.createJob(asUser("poster", { data: { title: "Java trainer", spotsTotal: 3, ...data } }));
+const post = data => fns.createJob(asUser("poster", { data: { groupId: "g0", title: "Java trainer", spotsTotal: 3, ...data } }));
 
 test("an on-behalf post stores the contact, has no spots, costs 1 coin like any post", async () => {
   const { job, coins } = await post({ onBehalf: { name: "  Ravi   Kumar ", phone: "+91 98765-43210" } });

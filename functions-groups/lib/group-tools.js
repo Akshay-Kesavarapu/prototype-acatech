@@ -1,5 +1,4 @@
 const { HttpsError } = require('firebase-functions/v2/https');
-const { onDocumentWritten } = require('firebase-functions/v2/firestore');
 const { getFirestore, FieldPath, FieldValue } = require('firebase-admin/firestore');
 const { requireVerified, loadActiveProfile } = require('./guards');
 const { jobExpired } = require('./retention');
@@ -74,41 +73,7 @@ module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
     return { success: true, jobs, nextCursor: snapshot.docs.length > size ? { at: Number(last.data().createdAt), id: last.id } : null };
   }),
 
-  // Group activity alerts are separate from private application/interview conversations.
-  // A checkpoint makes retries and out-of-order trigger deliveries idempotent.
-  notifyGroupPost: onDocumentWritten({ document: 'jobs/{jobId}', retry: true, timeoutSeconds: 540 }, async event => {
-    const after = event.data?.after, before = event.data?.before;
-    if (!after?.exists) return;
-    const post = after.data(), at = Number(post.createdAt);
-    if (!post.groupId || post.removed || jobExpired(post) || at < Date.now() - 30 * 86400000 || !Number.isFinite(at) || (before?.exists && Number(before.data().createdAt) === at)) return;
-    const db = getFirestore(), group = await db.collection('groups').doc(post.groupId).get();
-    if (!group.exists) return;
-    const key = `${String(at).padStart(16, '0')}_${event.params.jobId}`;
-    let cursor = null;
-    do {
-      let query = db.collection('users').where('joinedGroups', 'array-contains', post.groupId).orderBy(FieldPath.documentId());
-      if (cursor) query = query.startAfter(cursor);
-      const members = await query.limit(100).get();
-      for (let i = 0; i < members.docs.length; i += 10) await Promise.all(members.docs.slice(i, i + 10).map(member => db.runTransaction(async tx => {
-        const user = await tx.get(member.ref);
-        const checkpoint = member.ref.collection('groupActivity').doc(post.groupId);
-        const previous = await tx.get(checkpoint);
-        const notice = db.collection('notifications').doc(member.id).collection('items').doc(`group_${post.groupId}`);
-        const existing = await tx.get(notice);
-        const livePost = await tx.get(after.ref);
-        const profile = user.data();
-        if (!user.exists || (profile.status && profile.status !== 'active') || !list(profile, 'joinedGroups').includes(post.groupId) ||
-            !livePost.exists || livePost.data().removed || previous.data()?.key >= key) return;
-        tx.set(checkpoint, { key, processingCreatedAt: at });
-        if (member.id === post.posterId || muted(profile, post.groupId)) return;
-        const now = Date.now();
-        tx.set(notice, { id: notice.id, userId: member.id, type: 'group_post', groupId: post.groupId, jobId: event.params.jobId,
-          title: group.data().name || 'Group activity', message: `${post.title || 'New job post'} · Job ID: ${event.params.jobId}`, read: false, createdAt: now });
-        tx.set(db.collection('notifications').doc(member.id), {
-          unread: FieldValue.increment(existing.exists && existing.data().read !== true ? 0 : 1), latestAt: now
-        }, { merge: true });
-      })));
-      cursor = members.docs.length === 100 ? members.docs.at(-1).id : null;
-    } while (cursor);
-  })
+  // New posts no longer send a notice to every member (owner rule, 1 Jan 2027). The groups list
+  // shows a WhatsApp-style "New" dot instead (getGroups / getGroupJobs keep groupSeenAt).
+
 });

@@ -37,8 +37,10 @@ test("a user must join before reading a group's posts or posting in it", async (
   const { jobs } = await fns.getGroupJobs(asUser("u1", { data: { groupId: "g1" } }));
   assert.deepEqual(jobs.map(j => j.id), ["j1"]);
   await fns.createJob(asUser("u1", { data: { title: "Python", groupId: "g1" } }));
-  // A job with no group needs no membership.
-  await fns.createJob(asUser("u1", { data: { title: "Freelance" } }));
+  // Every job needs a group now (owner rule, 1 Jan 2027), and the poster must be a member.
+  await expectCode(fns.createJob(asUser("u1", { data: { title: "Freelance" } })), "invalid-argument", "GROUP_REQUIRED");
+  world.seed("groups/g9", { name: "Other", createdAt: 1 });
+  await expectCode(fns.createJob(asUser("u1", { data: { title: "Freelance", groupId: "g9" } })), "permission-denied", "JOIN_REQUIRED");
 });
 
 test("joining twice counts once; leaving takes the member off and is safe to repeat", async () => {

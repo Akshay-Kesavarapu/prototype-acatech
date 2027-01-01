@@ -6,9 +6,9 @@ const { world, loadFolder, asUser, anonymous, addUser, expectCode } = require(".
 
 const fns = loadFolder("functions-groups");
 
-beforeEach(() => world.reset());
+beforeEach(() => { world.reset(); world.useTestGroup(); });
 
-const goodJob = { title: "Python trainer", groupId: "", skills: ["python"], spotsTotal: 2 };
+const goodJob = { title: "Python trainer", groupId: "g0", skills: ["python"], spotsTotal: 2 };
 
 // ── Caller checks (apply to every function) ─────────────────────────────────
 
@@ -79,7 +79,7 @@ test("createGroup: staff create a group, the audit entry is written, duplicates 
   addUser("a1", { role: "admin" });
   const result = await fns.createGroup(asUser("a1", { role: "admin", data: { name: "  Java   Trainers ", type: "technical" } }));
   assert.equal(result.group.name, "Java Trainers");
-  assert.equal(world.list("groups").length, 1);
+  assert.equal(world.list("groups").length, 2);   // plus the test group g0
 
   const audit = world.list("auditLog");
   assert.equal(audit.length, 1);
@@ -89,7 +89,7 @@ test("createGroup: staff create a group, the audit entry is written, duplicates 
   await expectCode(
     fns.createGroup(asUser("a1", { role: "admin", data: { name: "java trainers", type: "technical" } })),
     "already-exists");
-  assert.equal(world.list("groups").length, 1);
+  assert.equal(world.list("groups").length, 2);   // still just the new group plus g0
 });
 
 test("createGroup: bad names and types are refused", async () => {
@@ -157,12 +157,12 @@ test("grantCoins refuses staff accounts", async () => {
 
 test("createJob: input checks", async () => {
   await funded("p1");
-  await expectCode(fns.createJob(asUser("p1", { data: { ...goodJob, title: "" } })), "invalid-argument");
-  await expectCode(fns.createJob(asUser("p1", { data: { ...goodJob, title: "x".repeat(121) } })), "invalid-argument");
-  await expectCode(fns.createJob(asUser("p1", { data: { ...goodJob, spotsTotal: "12abc" } })), "invalid-argument");
-  await expectCode(fns.createJob(asUser("p1", { data: { ...goodJob, spotsTotal: 10001 } })), "invalid-argument");
+  await expectCode(fns.createJob(asUser("p1", { data: { groupId: "g0", ...goodJob, title: "" } })), "invalid-argument");
+  await expectCode(fns.createJob(asUser("p1", { data: { groupId: "g0", ...goodJob, title: "x".repeat(121) } })), "invalid-argument");
+  await expectCode(fns.createJob(asUser("p1", { data: { groupId: "g0", ...goodJob, spotsTotal: "12abc" } })), "invalid-argument");
+  await expectCode(fns.createJob(asUser("p1", { data: { groupId: "g0", ...goodJob, spotsTotal: 10001 } })), "invalid-argument");
   await expectCode(fns.createJob(asUser("p1", { data: { ...goodJob, groupId: "nope" } })), "not-found");
-  const ok = await fns.createJob(asUser("p1", { data: { ...goodJob, spotsTotal: "5", skills: ["y".repeat(100)] } }));
+  const ok = await fns.createJob(asUser("p1", { data: { groupId: "g0", ...goodJob, spotsTotal: "5", skills: ["y".repeat(100)] } }));
   assert.equal(ok.job.spotsTotal, 5);
   assert.equal(ok.job.skills[0].length, 40);
 });
@@ -356,7 +356,7 @@ test("a freshly promoted admin (old token still says user) is also refused", asy
 test("createJob: the same requestId twice makes one job and charges one coin", async () => {
   addUser("u1");
   await fns.ensureMyWallet(asUser("u1"));
-  const send = () => fns.createJob(asUser("u1", { data: { title: "Python trainer", requestId: "req-1" } }));
+  const send = () => fns.createJob(asUser("u1", { data: { groupId: "g0", title: "Python trainer", requestId: "req-1" } }));
   const first = await send();
   const second = await send();
   assert.equal(second.job.id, first.job.id);
@@ -365,7 +365,7 @@ test("createJob: the same requestId twice makes one job and charges one coin", a
   assert.equal(world.get("wallets/u1").coins, 29);
   assert.equal(second.coins, 29);
   // A different post gets its own job.
-  await fns.createJob(asUser("u1", { data: { title: "Java trainer", requestId: "req-2" } }));
+  await fns.createJob(asUser("u1", { data: { groupId: "g0", title: "Java trainer", requestId: "req-2" } }));
   assert.equal(world.list("jobs").length, 2);
-  await expectCode(fns.createJob(asUser("u1", { data: { title: "x", requestId: "bad id!" } })), "invalid-argument");
+  await expectCode(fns.createJob(asUser("u1", { data: { groupId: "g0", title: "x", requestId: "bad id!" } })), "invalid-argument");
 });

@@ -9,8 +9,8 @@ stops safely, is listed as "unfinished" in the audit log, and continues the next
 - Never run plain `firebase deploy`. Always use `--only` with one target type at a time:
   `firestore:rules`, `firestore:indexes`, `storage`, or `functions:<codebase>[:<function>]`.
 - Never delete a deployed function unless the owner has approved that exact function.
-  Approved so far: `cleanupOrphanUploads` (deleted 1 Jan 2027) and `getReportedChat`
-  (approved 1 Jan 2027). If a deploy asks to delete **any other** function, answer **No**.
+  Approved so far: `cleanupOrphanUploads` (deleted 1 Jan 2027), `getReportedChat`
+  (approved 1 Jan 2027) and `notifyGroupPost` (approved 1 Jan 2027). If a deploy asks to delete **any other** function, answer **No**.
 - Deploy from an up-to-date copy: run `git pull` in the deploy folder first. A deploy from
   an old copy puts old code live.
 - Deploy the server first, then publish the website straight after.

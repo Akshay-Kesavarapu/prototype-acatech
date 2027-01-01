@@ -73,14 +73,16 @@ filter instantly as you type. Every word typed must appear in the post's title, 
 skills, location, pay, poster name or Job ID. Matches are highlighted, results are newest
 first, and tapping one jumps to that post in the group (loading older posts if needed).
 
-New posts and reposts produce one latest group-activity notice per joined member.
-Muted groups suppress these notices; private application/interview notices stay on.
-The job-write trigger pages through members, rechecks membership and mute settings,
-and uses private checkpoints to handle duplicate or out-of-order deliveries.
+New posts do not send bell notices (owner rule, 1 Jan 2027). Like WhatsApp, a group with
+posts newer than the newest one you have seen shows a "New" marker on its row (grey when the
+group is muted). Each user record keeps `groupSeenAt` per group; it is written only when the
+group actually has something new (when the group opens, or when you post or repost there),
+so opening a group with nothing new costs nothing. Private application, chat and interview
+notices stay in the bell. The old per-member `notifyGroupPost` trigger was removed.
 
 Deploy `functions:groups` before publishing `index.html`, `app.js`, `api.js`,
 `group-tools.js` and `styles.css`. New functions: `setGroupPreferences`,
-`searchGroupJobs`, `notifyGroupPost`, `getGroupInfo`; updated: `getGroups`, `leaveGroup`,
+`searchGroupJobs`, `getGroupInfo` (`notifyGroupPost` since removed); updated: `getGroups`, `leaveGroup`,
 `getMyNotifications`, `dailyCleanup`, `adminDeleteAccount`. Existing Firestore rules
 and indexes cover this feature; no Storage changes are needed.
 

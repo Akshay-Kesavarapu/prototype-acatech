@@ -202,13 +202,24 @@ test('interview availability is shared only with the poster and invited accepted
 });
 
 
+// Owner rule (1 Jan 2027): a job expires after 60 days WITHOUT ACTIVITY, so an expired job is
+// one whose last activity (and posting) is over 60 days old.
 test('expired jobs cannot expose cards, applications, messages or interview availability before the daily physical purge', async () => {
   await env.withSecurityRulesDisabled(async ctx => {
     const db = ctx.firestore();
-    await updateDoc(doc(db, 'jobs/open1'), { expiresAt: Date.now() - 1000 });
+    const quiet = Date.now() - 61 * 86400000;
+    await updateDoc(doc(db, 'jobs/open1'), { createdAt: quiet, firstPostedAt: quiet, lastActivity: quiet, expiresAt: Date.now() - 1000 });
     await setDoc(doc(db, 'jobs/open1/interviewSlots/current'), { slots: {} });
   });
   for (const uid of ['app1', 'poster']) for (const path of ['jobs/open1', 'jobs/open1/applications/app1', 'jobs/open1/threads/app1/messages/m1', 'jobs/open1/interviewSlots/current']) await assertFails(getDoc(doc(as(uid), path)));
+});
+
+test('recent activity keeps a job readable even if an older expiresAt was stored', async () => {
+  await env.withSecurityRulesDisabled(async ctx => {
+    await updateDoc(doc(ctx.firestore(), 'jobs/open1'), { createdAt: Date.now() - 100 * 86400000, lastActivity: Date.now() - 86400000, expiresAt: Date.now() - 1000 });
+  });
+  await assertSucceeds(getDoc(doc(as('app1'), 'jobs/open1/applications/app1')));
+  await assertSucceeds(getDoc(doc(as('poster'), 'jobs/open1')));
 });
 
 test('a partially purged or missing-parent conversation cannot be read directly', async () => {

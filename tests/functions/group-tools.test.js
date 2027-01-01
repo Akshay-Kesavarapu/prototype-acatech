@@ -55,41 +55,37 @@ test('group search reaches older posts with equal timestamps and excludes remove
   assert.equal(pages, 3); assert.equal(ids.length, 5); assert.equal(new Set(ids).size, 5);
 });
 
-async function postEvent(id, fields, previous = null) {
-  world.seed(`jobs/${id}`, { groupId: 'g', posterId: 'poster', removed: false, ...fields });
-  return { params: { jobId: id }, data: { before: { exists: Boolean(previous), data: () => previous }, after: await getFirestore().collection('jobs').doc(id).get() } };
-}
-
-test('group post alerts honour mute, membership and status; retry and old events do not duplicate alerts', async () => {
-  addUser('muted', { joinedGroups: ['g'] }); world.seed('users/muted', { ...world.get('users/muted'), mutedGroups: ['g'] });
-  addUser('locked', { joinedGroups: ['g'], status: 'disabled' });
-  const event = await postEvent('one', { createdAt: Date.now() - 100000, title: 'AWS trainer' });
-  await fns.notifyGroupPost(event); await fns.notifyGroupPost(event);
-  assert.equal(world.get('notifications/member').unread, 1);
-  assert.equal(world.get('notifications/muted'), undefined); assert.equal(world.get('notifications/outsider'), undefined);
-  assert.equal(world.get('notifications/locked'), undefined); assert.equal(world.get('notifications/poster'), undefined);
-  const notices = await fns.getMyNotifications(call({}));
-  assert.equal(notices.notifications[0].groupId, 'g');
-  await fns.notifyGroupPost(await postEvent('two', { createdAt: Date.now() - 90000, title: 'Java trainer' }));
-  await fns.notifyGroupPost(event);
-  assert.equal(world.get('notifications/member/items/group_g').message, 'Java trainer · Job ID: two');
-  assert.equal(world.get('notifications/member').unread, 1);
-  await fns.markNotificationsRead(call({ all: true }));
-  await fns.notifyGroupPost(await postEvent('three', { createdAt: Date.now() - 80000, title: 'Python trainer' }));
-  assert.equal(world.get('notifications/member').unread, 1);
-  assert.equal(world.get('users/muted/groupActivity/g').key.includes('three'), true);
-  await fns.setGroupPreferences(asUser('muted', { data: { groupId: 'g', muted: false } }));
-  await fns.notifyGroupPost(await postEvent('four', { createdAt: Date.now() - 70000, title: 'Cloud trainer' }));
-  assert.equal(world.get('notifications/muted').unread, 1);
+// Owner rule (1 Jan 2027): no per-member "new post" notices; a WhatsApp-style "New" dot instead.
+test('a new post sends no notices; members see a New dot until they open the group', async () => {
+  world.seed('wallets/poster', { coins: 10 });
+  const { job } = await fns.createJob(asUser('poster', { data: { title: 'AWS trainer', groupId: 'g' } }));
+  assert.equal(world.listGroup('items').length, 0);                 // nobody gets a bell notice
+  assert.equal(fns.notifyGroupPost, undefined);                     // the fan-out trigger is gone
+  const dot = async uid => (await fns.getGroups(asUser(uid))).groups.find(g => g.id === 'g').unread;
+  assert.equal(await dot('member'), true);
+  assert.equal(await dot('poster'), false);                          // your own post is not "new" to you
+  assert.equal(await dot('outsider'), false);                        // not a member
+  await fns.getGroupJobs(call({ groupId: 'g' }));                    // member opens the group
+  assert.equal(world.get('users/member').groupSeenAt.g, job.createdAt);
+  assert.equal(await dot('member'), false);
 });
 
-test('group alert fanout pages past 100 members and ignores content-only edits', async () => {
-  for (let i = 0; i < 101; i++) addUser(`joined${String(i).padStart(3, '0')}`, { joinedGroups: ['g'] });
-  await fns.notifyGroupPost(await postEvent('one', { createdAt: Date.now() - 100000, title: 'AWS trainer' }));
-  assert.equal(world.get('notifications/joined100').unread, 1);
-  const original = world.get('jobs/one').createdAt;
-  await fns.notifyGroupPost(await postEvent('one', { createdAt: original, title: 'Edited' }, { createdAt: original }));
-  assert.equal(world.get('notifications/joined100/items/group_g').message, 'AWS trainer · Job ID: one');
+test('opening a group with nothing new writes nothing', async () => {
+  world.seed('jobs/old', { groupId: 'g', title: 'Old', removed: false, closed: false, posterId: 'poster', createdAt: Date.now() - 1000, lastActivity: Date.now() - 1000 });
+  world.get('groups/g').lastPostAt = Date.now() - 1000;
+  await fns.getGroupJobs(call({ groupId: 'g' }));
+  const seen = world.get('users/member').groupSeenAt.g;
+  const updatedBefore = world.versions.get('users/member');
+  await fns.getGroupJobs(call({ groupId: 'g' }));
+  await fns.getGroupJobs(call({ groupId: 'g' }));
+  assert.equal(world.get('users/member').groupSeenAt.g, seen);
+  assert.equal(world.versions.get('users/member'), updatedBefore);   // no write at all
+});
+
+test('leaving a group forgets its New-dot record', async () => {
+  world.get('users/member').groupSeenAt = { g: 5, other: 7 };
+  await fns.leaveGroup(call({ groupId: 'g' }));
+  assert.deepEqual(world.get('users/member').groupSeenAt, { other: 7 });
 });
 
 test('group menu follows screenshot order and search has a separate header control', () => {
@@ -110,8 +106,6 @@ test('timed group mute expires on the server and group info is read from the ser
   assert.equal((await fns.getGroupInfo(call({ groupId: 'g' }))).group.muted, true);
   world.seed('users/member', { ...world.get('users/member'), groupMuteUntil: { g: start - 1 } });
   assert.equal((await fns.getGroupInfo(call({ groupId: 'g' }))).group.muted, false);
-  await fns.notifyGroupPost(await postEvent('expired', { createdAt: Date.now() - 1000000, title: 'New job' }));
-  assert.equal(world.get('notifications/member').unread, 1);
   await expectCode(fns.getGroupInfo(asUser('outsider', { data: { groupId: 'g' } })), 'permission-denied');
   await expectCode(fns.setGroupPreferences(call({ groupId: 'g', muted: true, muteFor: 'forever-ish' })), 'invalid-argument');
 });

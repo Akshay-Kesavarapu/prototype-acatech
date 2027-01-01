@@ -2127,8 +2127,11 @@ function renderGroupsView(main) {
     </div>`;
     }
 
+    // WhatsApp-style "New" dot (owner rule, 1 Jan 2027): posts newer than the newest one this
+    // person has seen here. Grey for a muted group. Hidden while the group is open.
+    const isNew = Boolean(g.unread) && !isSelected;
     return `
-    <div class="list-row ${isSelected ? 'selected' : ''}" data-gid="${g.id}">
+    <div class="list-row ${isSelected ? 'selected' : ''} ${isNew ? 'has-new' : ''}" data-gid="${g.id}">
       ${groupAvatarHtml(g)}
       <div class="list-row-content">
         <div class="list-row-title">${escHtml(g.name)}</div>
@@ -2136,6 +2139,7 @@ function renderGroupsView(main) {
       </div>
       <div class="list-row-right">
         <span class="list-row-time">${time}</span>
+        ${isNew ? `<span class="group-new-dot ${g.muted ? 'muted' : ''}" aria-label="New posts">New</span>` : ''}
         <span class="group-preference-icons">${g.pinned ? '<span title="Pinned group" aria-label="Pinned group">📌</span>' : ''}${g.muted ? '<span title="Notifications muted" aria-label="Notifications muted">🔕</span>' : ''}</span>
       </div>
     </div>`;
@@ -2165,6 +2169,9 @@ function renderGroupsView(main) {
   main.querySelectorAll('.list-row[data-gid]').forEach(row => {
     row.addEventListener('click', () => {
       selectedGroupId = row.dataset.gid;
+      // Opening the group shows its new posts; the server records it when it sends them.
+      const opened = (STATE.groups || []).find(g => g.id === selectedGroupId);
+      if (opened?.unread) { opened.unread = false; saveListCache(); }
       if (typeof groupSearch !== 'undefined' && groupSearch?.gid !== selectedGroupId) groupSearch = null;
       updateImmersiveMode();
       renderGroupsView(main);

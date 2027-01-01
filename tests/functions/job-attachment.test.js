@@ -9,7 +9,7 @@ const fns = loadFolder("functions-groups");
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 beforeEach(async () => {
-  world.reset();
+  world.reset(); world.useTestGroup();
   addUser("u1");
   await fns.ensureMyWallet(asUser("u1"));
 });
@@ -17,7 +17,7 @@ beforeEach(async () => {
 const upload = (requestId, contentType, size = 1000, uid = "u1") => {
   world.files[`jobFiles/${uid}/${requestId}`] = { size: String(size), contentType, metadata: {} };
 };
-const post = (data) => fns.createJob(asUser("u1", { data: { title: "Trainer", ...data } }));
+const post = (data) => fns.createJob(asUser("u1", { data: { groupId: "g0", title: "Trainer", ...data } }));
 
 test("a post with a good attachment stores its name, size and a link", async () => {
   upload("r1", XLSX, 2048);

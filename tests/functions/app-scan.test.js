@@ -7,13 +7,13 @@ const { world, loadFolder, asUser, addUser, expectCode } = require("./fakes");
 const fns = loadFolder("functions-groups");
 const staff = loadFolder("functions");
 
-beforeEach(() => world.reset());
+beforeEach(() => { world.reset(); world.useTestGroup(); });
 
 async function jobWithApplicant() {
   addUser("poster");
   world.get("users/poster").displayName = "Priya";
   await fns.ensureMyWallet(asUser("poster"));
-  const { job } = await fns.createJob(asUser("poster", { data: { title: "Java trainer", template: "Long text" } }));
+  const { job } = await fns.createJob(asUser("poster", { data: { groupId: "g0", title: "Java trainer", template: "Long text" } }));
   addUser("a1");
   world.files["drive/a1/f1"] = { size: "1000", contentType: "application/pdf", metadata: { ownerUid: "a1", fileId: "f1" } };
   world.seed("driveFiles/a1/files/f1", { ownerId: "a1", name: "cv.pdf" });

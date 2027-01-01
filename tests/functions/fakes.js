@@ -64,6 +64,7 @@ class World {
     this.failRecursiveDeletePaths = new Set();
     this.failFileDeletionPaths = new Set();
     this.failGetFilesPrefixes = new Set();
+    this.testGroup = false;
     this.version = 0;
     this.versions = new Map();
   }
@@ -83,6 +84,12 @@ class World {
     return [...this.docs.entries()]
       .filter(([p]) => parentOf(p).split("/").pop() === name)
       .map(([p, data]) => ({ id: p.split("/").pop(), path: p, data }));
+  }
+  // Every job belongs to a group (owner rule, 1 Jan 2027). Tests that post jobs without caring
+  // about groups call this: it creates group "g0" and new users join it by default.
+  useTestGroup() {
+    this.testGroup = true;
+    this.seed('groups/g0', { name: 'Test group', type: 'technical', createdAt: 1, memberCount: 0 });
   }
   addAuthUser(uid, record = {}) {
     this.authUsers.set(uid, {
@@ -408,7 +415,7 @@ function anonymous(data = {}) { return { auth: null, app: { appId: "test-app" },
 function addUser(uid, { role = "user", status = "active", verified = true, joinedGroups } = {}) {
   world.addAuthUser(uid, { emailVerified: verified, customClaims: { role } });
   world.seed(`users/${uid}`, {
-    uid, role, status, email: `${uid}@example.com`, phone: '9876543210', termsVersion: '2027-01-01', ...(joinedGroups ? { joinedGroups } : {})
+    uid, role, status, email: `${uid}@example.com`, phone: '9876543210', termsVersion: '2027-01-01', ...(joinedGroups ? { joinedGroups } : world.testGroup ? { joinedGroups: ['g0'] } : {})
   });
 }
 

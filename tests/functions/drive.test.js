@@ -7,7 +7,7 @@ const { world, loadFolder, asUser, addUser, expectCode } = require("./fakes");
 const fns = loadFolder("functions-groups");
 const MB = 1024 * 1024;
 
-beforeEach(() => world.reset());
+beforeEach(() => { world.reset(); world.useTestGroup(); });
 
 function upload(uid, fileId, size, type = "application/pdf") {
   world.files[`drive/${uid}/${fileId}`] = {
@@ -107,7 +107,7 @@ test("upload backstop: a direct upload that goes over 10 MB is deleted, with its
 async function applied(uid, fileId) {
   addUser("poster");
   await fns.ensureMyWallet(asUser("poster"));
-  const { job } = await fns.createJob(asUser("poster", { data: { title: "Java trainer", spotsTotal: 1 } }));
+  const { job } = await fns.createJob(asUser("poster", { data: { groupId: "g0", title: "Java trainer", spotsTotal: 1 } }));
   await fns.createJobApplication(asUser(uid, { data: { jobId: job.id, fileId } }));
   return job.id;
 }

@@ -6,7 +6,7 @@ const { world, loadFolder, asUser, addUser, expectCode } = require("./fakes");
 
 const fns = loadFolder("functions-groups");
 
-beforeEach(() => world.reset());
+beforeEach(() => { world.reset(); world.useTestGroup(); });
 
 let clock = Date.now() + 100000;
 async function later(fn) {
@@ -21,7 +21,7 @@ async function setup() {
   addUser("poster");
   world.get("users/poster").displayName = "Priya";
   await fns.ensureMyWallet(asUser("poster"));
-  const { job } = await fns.createJob(asUser("poster", { data: { title: "Java trainer" } }));
+  const { job } = await fns.createJob(asUser("poster", { data: { groupId: "g0", title: "Java trainer" } }));
   addUser("a1");
   world.get("users/a1").displayName = "Asha";
   world.files["drive/a1/f1"] = { size: "1000", contentType: "application/pdf", metadata: { ownerUid: "a1", fileId: "f1" } };
@@ -46,7 +46,7 @@ test("block closes the chat both ways; the blocked person is told who blocked th
   assert.equal((await chatOf("a1", jobId)).chat.reason, "blocked_by_them");
 
   // Applying is still allowed (owner decision): a second job by the same poster.
-  const { job: job2 } = await fns.createJob(asUser("poster", { data: { title: "Kotlin trainer" } }));
+  const { job: job2 } = await fns.createJob(asUser("poster", { data: { groupId: "g0", title: "Kotlin trainer" } }));
   await fns.createJobApplication(asUser("a1", { data: { jobId: job2.id, fileId: "f1" } }));
 
   await fns.setBlocked(asUser("poster", { data: { userId: "a1", blocked: false } }));
@@ -72,7 +72,7 @@ test("mute: no bell notices from that person (messages, applications, withdrawal
   await fns.setMuted(asUser("poster", { data: { userId: "a1", muted: true } }));
 
   await send("a1", jobId, "message while muted");
-  const { job: job2 } = await fns.createJob(asUser("poster", { data: { title: "Kotlin trainer" } }));
+  const { job: job2 } = await fns.createJob(asUser("poster", { data: { groupId: "g0", title: "Kotlin trainer" } }));
   await fns.createJobApplication(asUser("a1", { data: { jobId: job2.id, fileId: "f1" } }));
   await fns.withdrawApplication(asUser("a1", { data: { jobId: job2.id } }));
   assert.equal(world.list("notifications/poster/items").length, before);
