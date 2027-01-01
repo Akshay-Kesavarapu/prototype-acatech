@@ -164,6 +164,7 @@ function cleanId(value, label) {
 // notifications/{uid} holds the unread count the bell shows; its items are the notifications.
 // The newest 50 are kept (owner decision); getMyNotifications deletes older ones.
 const NOTIFICATIONS_KEPT = 50;
+const NOTIFICATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 // fields.fromUid (optional): who caused it. Pass recipientProfile to honour the recipient's
 // mute list; a muted person's notices are not written.
@@ -176,6 +177,8 @@ function notify(transaction, db, userId, fields, recipientProfile = null) {
     userId,
     read: false,
     createdAt: now,
+    // Firestore TTL deletes it after 30 days (no reads, no function time).
+    expireAt: new Date(now + NOTIFICATION_TTL_MS),
     ...fields
   });
   transaction.set(db.collection("notifications").doc(userId),
@@ -202,6 +205,7 @@ function writeChatNotification(transaction, db, recipientId, prepared, fields) {
     read: false,
     count,
     createdAt: now,
+    expireAt: new Date(now + NOTIFICATION_TTL_MS),
     ...fields(count)
   });
   if (!wasUnread) {
@@ -1008,7 +1012,9 @@ async function readFeed(db, feedId, { fullQuery, changedQuery, keep, sortKey, si
     items = list.slice(0, size);
   }
 
-  await ref.set({ items, mayHaveMore, builtAt: now, cacheCreatedAt: feed ? cacheBirth(feed, snapshot) : now });
+  const born = feed ? cacheBirth(feed, snapshot) : now;
+  // Firestore TTL deletes a cache a day after it was first built.
+  await ref.set({ items, mayHaveMore, builtAt: now, cacheCreatedAt: born, expireAt: new Date(born + DAY) });
   return { items, mayHaveMore };
 }
 
@@ -2128,8 +2134,9 @@ exports.getMyNotifications = onCall(async (request) => {
 
   return db.runTransaction(async transaction => {
     const counterRef = db.collection("notifications").doc(uid);
-    await transaction.get(counterRef);
-    const snapshot = await transaction.get(items.orderBy("createdAt", "desc").limit(NOTIFICATIONS_KEPT + 100));
+    const counter = await transaction.get(counterRef);
+    // TTL removes items after 30 days, so only a few beyond the newest 50 are ever present.
+    const snapshot = await transaction.get(items.orderBy("createdAt", "desc").limit(NOTIFICATIONS_KEPT + 10));
     const ordered = snapshot.docs.slice().sort((a, b) =>
       publicNotification(b.id, b.data()).createdAt - publicNotification(a.id, a.data()).createdAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
     const kept = ordered.filter(doc => notificationTimestamp(doc.data().createdAt) > Date.now() - 30 * DAY).slice(0, NOTIFICATIONS_KEPT);
@@ -2138,7 +2145,8 @@ exports.getMyNotifications = onCall(async (request) => {
 
     const unread = kept.filter(doc => doc.data().read !== true).length;
     old.forEach(doc => transaction.delete(doc.ref));
-    transaction.set(counterRef, { unread }, { merge: true });
+    // The counter self-heals (TTL deletes do not lower it), but is written only when it changed.
+    if (Number(counter.data()?.unread) !== unread) transaction.set(counterRef, { unread }, { merge: true });
 
     return {
       success: true,
@@ -2906,6 +2914,7 @@ exports.setTrainingLink = onCall(async (request) => {
 // All routine content and upload retention runs once daily at 03:00 IST.
 // Expiry is determined from source records, independently of retry checkpoints.
 const ORPHAN_FILE_GRACE_MS = DAY_MS;
+const RECENT_UPLOAD_MS = 3 * DAY_MS;
 // The nightly run stops starting new work after 7.5 minutes (the platform limit is 9).
 const CLEANUP_BUDGET_MS = 7.5 * 60 * 1000;
 const SYSTEM_ACTOR = { uid: "system", role: "system", email: "" };
@@ -2919,13 +2928,14 @@ async function deleteRefs(db, refs) {
   }
 }
 
-async function deleteExpiredJobs(db, now, summary) {
+async function deleteExpiredJobs(db, now, summary, { deep = true } = {}) {
   // Jobs are removed after 60 days without activity (owner rule, 1 Jan 2027). Backend clean-up
   // tells nobody (owner rule): removeJobNow with "auto" sends no notices. Older records get
   // expiresAt brought up to their latest activity.
   const seen = new Set();
   const due = documents(db.collection('jobs').where('expiresAt', '<', now + 1).orderBy('expiresAt', 'asc'));
-  for (const source of [due, all(db.collection('jobs'))]) for await (const doc of source) {
+  // Daily: only jobs whose stored deadline has passed. Monthly: also every job (older records).
+  for (const source of deep ? [due, all(db.collection('jobs'))] : [due]) for await (const doc of source) {
     if (seen.has(doc.id)) continue;
     seen.add(doc.id);
     const data = doc.data();
@@ -2979,8 +2989,9 @@ function trainingEndAt(training) {
 // description, its first and last date, who enrolled and its payments. Everything else (full
 // content, daily schedule, session link, links) is deleted. Backend clean-up: nobody is told.
 const TRAINING_SUMMARY_CHARS = 300;
-async function deleteEndedTrainings(db, now, summary) {
-  for await (const doc of all(db.collection('trainings'))) {
+async function deleteEndedTrainings(db, now, summary, { deep = true } = {}) {
+  // Daily: published trainings only (finished ones are 'completed' and skipped). Monthly: all.
+  for await (const doc of all(deep ? db.collection('trainings') : db.collection('trainings').where('status', '==', 'published'))) {
     const training = doc.data();
     if (training.status === 'completed') continue;
     const endAt = trainingEndAt(training);
@@ -3036,7 +3047,7 @@ async function deleteEndedTrainings(db, now, summary) {
 
 // List each upload area in pages and retain the cursor between runs.
 const ORPHAN_PAGE_SIZE = 500;
-async function deleteOrphanAttachments(db, now, summary) {
+async function deleteOrphanAttachments(db, now, summary, { deep = true } = {}) {
   const bucket = getStorage().bucket(STORAGE_BUCKET);
   const stateRef = db.collection("system").doc("orphanFilesCleanup");
   const state = await stateRef.get();
@@ -3056,7 +3067,7 @@ async function deleteOrphanAttachments(db, now, summary) {
           pageToken = undefined;   // an expired saved position starts the area again
           return list(undefined);
         });
-        await deleteOrphansIn(db, now, summary, files);
+        await deleteOrphansIn(db, now, summary, files, { deep });
         pageToken = nextQuery?.pageToken || undefined;
         if (!pageToken) break;
       }
@@ -3097,11 +3108,14 @@ async function uploadHasReference(db, name) {
   return true;
 }
 
-async function deleteOrphansIn(db, now, summary, files) {
+async function deleteOrphansIn(db, now, summary, files, { deep = true } = {}) {
   for (const file of files) {
     if (outOfTime()) return;
     const created = Date.parse(file.metadata?.timeCreated || "") || 0;
     if (!created || now - created < ORPHAN_FILE_GRACE_MS) continue;
+    // Daily: check only uploads from the last few days (abandoned uploads are caught the day
+    // after). Listing is cheap; the per-file lookups are what cost reads. Monthly: every file.
+    if (!deep && now - created > RECENT_UPLOAD_MS) continue;
     try {
       if (await uploadHasReference(db, file.name)) continue;
       const options = file.metadata?.generation ? { ifGenerationMatch: file.metadata.generation } : {};
@@ -3115,7 +3129,15 @@ async function deleteOrphansIn(db, now, summary, files) {
 }
 
 // Remove abandoned Drive metadata only when its backing upload is gone and no application uses it.
-async function deleteOrphanFileDocuments(db, now, summary) {
+async function deleteOrphanFileDocuments(db, now, summary, { deep = true } = {}) {
+  // Daily: only Drive records already marked for deletion (retrying interrupted deletes).
+  if (!deep) {
+    for await (const doc of all(db.collectionGroup("files").where("deleting", "==", true))) {
+      const match = doc.ref.path.match(/^driveFiles\/([^/]+)\/files\/([^/]+)$/);
+      if (match) await attempt(summary, doc.ref.path, millis(doc.data().deletionRequestedAt), () => purgeDriveFile(db, STORAGE_BUCKET, match[1], match[2]));
+    }
+    return;
+  }
   const stateRef = db.collection("system").doc("orphanFileDocumentsCleanup");
   const state = await stateRef.get();
   const previousPath = state.exists ? state.data().lastPath : null;
@@ -3427,71 +3449,92 @@ async function deleteDueAccounts(db, now, summary) {
   }
 }
 
+// Runs clean-up steps with a shared time budget. Priority steps run first and may use the run up
+// to its last two minutes; every later step then gets a fair slice of the time left (time a step
+// does not use passes on), so a slow step cannot starve the rest. A step that runs out of time
+// stops safely and continues in the next run.
+async function runCleanup(kind, priority, rotating) {
+  const db = getFirestore();
+  const now = Date.now();
+  const summary = { accountsDeleted: 0, warned: 0, jobsRemoved: 0, chatsDeleted: 0, jobsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, filesDeleted: 0, documentsDeleted: 0, failed: [], unfinished: [] };
+  let timeoutAlert;
+  const watchdog = setTimeout(() => {
+    summary.failed.push('runtimeBudget');
+    console.error(JSON.stringify({ severity: 'ERROR', event: 'overdue_purge', path: `${kind}/runtime`, message: 'Cleanup reached eight minutes; investigate its runtime budget before the platform timeout.' }));
+    timeoutAlert = dataCleanup.alertFailures(db, Date.now(), summary).catch(error => console.error('Runtime alert delivery failed:', error));
+  }, 8 * 60 * 1000);
+  watchdog.unref?.();
+  try {
+    const order = [...priority, ...rotating];
+    const endBy = Date.now() + CLEANUP_BUDGET_MS;
+    for (let i = 0; i < order.length; i++) {
+      const [name, step] = order[i];
+      const left = endBy - Date.now();
+      setBudget(i < priority.length ? endBy - 2 * 60 * 1000 : Date.now() + Math.max(5000, left / (order.length - i)));
+      try {
+        await step(db, now, summary);
+      } catch (error) {
+        console.error(`Clean-up step ${name} failed:`, error);
+        summary.failed.push(name);
+      }
+      if (budgetHit()) summary.unfinished.push(name);   // continues in the next run
+    }
+    setBudget(Infinity);
+    if (summary.unfinished.length) console.warn(JSON.stringify({ severity: 'WARNING', event: 'cleanup_unfinished', kind, steps: summary.unfinished }));
+    summary.failed = [...new Set(summary.failed)];
+    try { await dataCleanup.alertFailures(db, now, summary); } catch (error) { console.error('Cleanup alert delivery failed:', error); summary.failed.push('staffAlerts'); }
+    await writeAudit(null, { actor: SYSTEM_ACTOR, action: kind, targetType: "system", targetId: "cleanup", detail: {
+      accountsDeleted: summary.accountsDeleted, warned: summary.warned, jobsRemoved: summary.jobsRemoved, chatsDeleted: summary.chatsDeleted,
+      jobsDeleted: summary.jobsDeleted, trainingsDeleted: summary.trainingsDeleted, trainingsKept: summary.trainingsKept,
+      filesDeleted: summary.filesDeleted, documentsDeleted: summary.documentsDeleted,
+      unfinished: summary.unfinished.join(", "), failed: summary.failed.join(", ")
+    } });
+    console.log(`Clean-up ${kind} finished`, summary);
+    return summary;
+  } finally {
+    setBudget(Infinity);
+    clearTimeout(watchdog);
+    if (timeoutAlert) await timeoutAlert;
+  }
+}
+
+// Cost rule (1 Jan 2027, docs/COST-PLAN-2027-01-01.md): the nightly run only LOOKS UP items that
+// are due (expired jobs, ended trainings, rejected/withdrawn chats, files marked for deletion,
+// recent uploads). It never scans whole collections. Old notifications and feed caches are
+// removed by Firestore TTL (expireAt) for free. The monthly run below does the deep checks.
+const daily = step => (db, now, summary) => step(db, now, summary, { deep: false });
+const deep = step => (db, now, summary) => step(db, now, summary, { deep: true });
+
 exports.dailyCleanup = onSchedule(
   { schedule: "0 3 * * *", timeZone: "Asia/Kolkata", timeoutSeconds: 540, memory: "512MiB", retryCount: 0 },
-  async () => {
-    const db = getFirestore();
-    const now = Date.now();
-    const summary = { accountsDeleted: 0, warned: 0, jobsRemoved: 0, chatsDeleted: 0, jobsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, filesDeleted: 0, documentsDeleted: 0, failed: [], unfinished: [] };
-    let timeoutAlert;
-    const watchdog = setTimeout(() => {
-      summary.failed.push('runtimeBudget');
-      console.error(JSON.stringify({ severity: 'ERROR', event: 'overdue_purge', path: 'dailyCleanup/runtime', message: 'Cleanup reached eight minutes; investigate its runtime budget before the platform timeout.' }));
-      timeoutAlert = dataCleanup.alertFailures(db, Date.now(), summary).catch(error => console.error('Runtime alert delivery failed:', error));
-    }, 8 * 60 * 1000);
-    watchdog.unref?.();
-    try {
-      // One step failing must not stop the others.
-      // Priority steps run first every night (account deletions, finishing removals); they may
-      // use the run up to its last two minutes. Every later step then gets a fair slice of the
-      // time left (time a step does not use passes on), so a slow step cannot starve the rest.
-      // A step that runs out of time stops safely and continues in the next run.
-      const priority = [
-        ["accounts", deleteDueAccounts],
-        ["removedJobs", deleteRemovedJobs]
-      ];
-      const rotating = [
-        ["expiredJobs", deleteExpiredJobs],
-        ["trainings", deleteEndedTrainings],
-        ["chats", chatCleanup.cleanup],
-        ["retention", dataCleanup.cleanup],
-        ["dependentData", require('./lib/dependent-cleanup').cleanup],
-        ["jobEdits", reconcileJobEdits],
-        ["attachments", deleteOrphanAttachments],
-        ["fileDocuments", deleteOrphanFileDocuments]
-      ];
-      const order = [...priority, ...rotating];
-      const endBy = Date.now() + CLEANUP_BUDGET_MS;
-      for (let i = 0; i < order.length; i++) {
-        const [name, step] = order[i];
-        const left = endBy - Date.now();
-        setBudget(i < priority.length ? endBy - 2 * 60 * 1000 : Date.now() + Math.max(5000, left / (order.length - i)));
-        try {
-          await step(db, now, summary);
-        } catch (error) {
-          console.error(`Daily clean-up step ${name} failed:`, error);
-          summary.failed.push(name);
-        }
-        if (budgetHit()) summary.unfinished.push(name);   // continues in the next run
-      }
-      setBudget(Infinity);
-      if (summary.unfinished.length) console.warn(JSON.stringify({ severity: 'WARNING', event: 'cleanup_unfinished', steps: summary.unfinished }));
-      summary.failed = [...new Set(summary.failed)];
-      try { await dataCleanup.alertFailures(db, now, summary); } catch (error) { console.error('Cleanup alert delivery failed:', error); summary.failed.push('staffAlerts'); }
-      await writeAudit(null, { actor: SYSTEM_ACTOR, action: "dailyCleanup", targetType: "system", targetId: "cleanup", detail: {
-        accountsDeleted: summary.accountsDeleted, warned: summary.warned, jobsRemoved: summary.jobsRemoved, chatsDeleted: summary.chatsDeleted,
-        jobsDeleted: summary.jobsDeleted, trainingsDeleted: summary.trainingsDeleted, trainingsKept: summary.trainingsKept,
-        filesDeleted: summary.filesDeleted, documentsDeleted: summary.documentsDeleted,
-        unfinished: summary.unfinished.join(", "), failed: summary.failed.join(", ")
-      } });
-      console.log("Daily clean-up finished", summary);
-      return summary;
-    } finally {
-      setBudget(Infinity);
-      clearTimeout(watchdog);
-      if (timeoutAlert) await timeoutAlert;
-    }
-  }
+  async () => runCleanup("dailyCleanup", [
+    ["accounts", deleteDueAccounts],
+    ["removedJobs", deleteRemovedJobs]
+  ], [
+    ["expiredJobs", daily(deleteExpiredJobs)],
+    ["trainings", daily(deleteEndedTrainings)],
+    ["chats", daily(chatCleanup.cleanup)],
+    ["retention", daily(dataCleanup.cleanup)],
+    ["jobEdits", reconcileJobEdits],
+    ["attachments", daily(deleteOrphanAttachments)],
+    ["fileDocuments", daily(deleteOrphanFileDocuments)]
+  ])
+);
+
+// Deep safety check once a month (1st, 04:00 IST): full scans that find anything the daily
+// lookups could miss (records from older versions, interrupted deletes, children whose parent
+// is gone, abandoned uploads older than a few days, reports whose job is gone).
+exports.monthlyCleanup = onSchedule(
+  { schedule: "0 4 1 * *", timeZone: "Asia/Kolkata", timeoutSeconds: 540, memory: "512MiB", retryCount: 0 },
+  async () => runCleanup("monthlyCleanup", [], [
+    ["expiredJobs", deep(deleteExpiredJobs)],
+    ["trainings", deep(deleteEndedTrainings)],
+    ["chats", deep(chatCleanup.cleanup)],
+    ["retention", deep(dataCleanup.cleanup)],
+    ["dependentData", require('./lib/dependent-cleanup').cleanup],
+    ["attachments", deep(deleteOrphanAttachments)],
+    ["fileDocuments", deep(deleteOrphanFileDocuments)]
+  ])
 );
 
 

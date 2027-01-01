@@ -5,7 +5,12 @@ const fns = loadFolder('functions-groups');
 const DAY = 86400000;
 const run = () => fns.dailyCleanup({});
 beforeEach(() => { world.reset(); for (const uid of ['p1', 'a1', 'a2', 'l1']) addUser(uid); });
-const seedJob = (id, fields = {}) => world.seed(`jobs/${id}`, { posterId: 'p1', title: id, createdAt: Date.now(), lastActivity: Date.now(), closed: false, removed: false, ...fields });
+// Real jobs always store expiresAt = last activity + 60 days (the daily run looks it up).
+const seedJob = (id, fields = {}) => {
+  const data = { posterId: 'p1', title: id, createdAt: Date.now(), lastActivity: Date.now(), closed: false, removed: false, ...fields };
+  if (data.expiresAt === undefined) data.expiresAt = Math.max(Number(data.lastActivity) || 0, Number(data.createdAt) || 0, Number(data.firstPostedAt) || 0) + 60 * DAY;
+  world.seed(`jobs/${id}`, data);
+};
 const seedApp = (job, uid, fields = {}) => {
   world.seed(`jobs/${job}/applications/${uid}`, { jobId: job, applicantId: uid, posterId: 'p1', status: 'accepted', ...fields });
   world.seed(`jobs/${job}/threads/${uid}/messages/m`, { text: 'Private' });
@@ -29,14 +34,14 @@ test('jobs are removed after 60 days without activity, even with open reports or
   assert.ok(world.get('jobs/young'));
   assert.equal(world.listGroup('items').length, 0);   // nobody is notified
 });
-test('older jobs get a deadline of last activity + 60 days, and new activity moves it', async () => {
+test('monthly check: older jobs get a deadline of last activity + 60 days, and new activity moves it', async () => {
   const first = Date.now() - 58 * DAY;
   seedJob('j', { firstPostedAt: first, createdAt: first, lastActivity: first });
-  await run();
+  await fns.monthlyCleanup({});
   assert.equal(world.get('jobs/j').expiresAt, first + 60 * DAY);
   const later = Date.now();
   world.get('jobs/j').lastActivity = later;
-  await run();
+  await fns.monthlyCleanup({});
   assert.equal(world.get('jobs/j').expiresAt, later + 60 * DAY);
   assert.equal(world.listGroup('items').length, 0);
 });

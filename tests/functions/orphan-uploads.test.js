@@ -24,7 +24,7 @@ test('24-hour cleanup removes unreferenced uploads across areas and retains live
   for (const name of ['drive/u/registered', 'drive/u/applied', 'drive/u/fresh', 'jobFiles/u/used', 'groupIcons/g/used']) assert.ok(world.files[name]);
 });
 
-test('24-hour cleanup removes only abandoned Drive file documents', async () => {
+test('monthly check: 24-hour cleanup removes only abandoned Drive file documents', async () => {
   const old = Date.now() - 25 * 3600000;
   const fresh = Date.now() - 23 * 3600000;
   for (const [id, createdAt] of [['missing', old], ['fresh', fresh], ['used', old], ['stored', old]]) {
@@ -33,7 +33,7 @@ test('24-hour cleanup removes only abandoned Drive file documents', async () => 
   world.seed('jobs/j', { createdAt: Date.now(), removed: false });
   world.seed('jobs/j/applications/u', { applicantId: 'u', fileId: 'used' });
   world.files['drive/u/stored'] = { timeCreated: new Date(old).toISOString() };
-  const result = await fns.dailyCleanup({});
+  const result = await fns.monthlyCleanup({});
   assert.equal(result.documentsDeleted, 2);
   assert.equal(world.get('driveFiles/u/files/missing'), undefined);
   assert.equal(world.get('driveFiles/u/files/used'), undefined);
@@ -42,15 +42,15 @@ test('24-hour cleanup removes only abandoned Drive file documents', async () => 
   assert.ok(world.files['drive/u/stored']);
 });
 
-test('daily document cleanup reaches old metadata beyond 2000 newer records', async () => {
+test('monthly check: daily document cleanup reaches old metadata beyond 2000 newer records', async () => {
   const fresh = Date.now();
   for (let i = 0; i < 2000; i++) {
     const id = String(i).padStart(4, '0');
     world.seed(`driveFiles/u/files/${id}`, { id, createdAt: fresh });
   }
   world.seed('driveFiles/u/files/zz', { id: 'zz', createdAt: fresh - 25 * 3600000 });
-  assert.equal((await fns.dailyCleanup({})).documentsDeleted, 1);
+  assert.equal((await fns.monthlyCleanup({})).documentsDeleted, 1);
   assert.equal(world.get('system/orphanFileDocumentsCleanup').lastPath, null);
-  assert.equal((await fns.dailyCleanup({})).documentsDeleted, 0);
+  assert.equal((await fns.monthlyCleanup({})).documentsDeleted, 0);
   assert.equal(world.get('driveFiles/u/files/zz'), undefined);
 });

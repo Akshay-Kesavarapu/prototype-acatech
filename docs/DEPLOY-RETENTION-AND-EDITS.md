@@ -56,6 +56,7 @@ In Cloud Scheduler verify the remaining schedules:
 | Function | Schedule | Timezone |
 | --- | --- | --- |
 | `dailyCleanup` | `0 3 * * *` | Asia/Kolkata |
+| `monthlyCleanup` | `0 4 1 * *` | Asia/Kolkata |
 | `cleanupExpiredContent` | `*/15 * * * *` | Asia/Kolkata |
 
 The second function now repairs only account job closure/restoration. Ordinary
@@ -69,8 +70,21 @@ Do not use plain `firebase deploy`; production frontend hosting is GitHub Pages.
 
 ## Indexes and records
 
-No new index is required. Existing application applicant/poster/file indexes and
-the DM indexes remain necessary. The `applications.chatDeleteAfter` collection-group
+Indexes and TTL are in `firestore.indexes.json`. Deploy them with:
+
+```powershell
+firebase deploy --only firestore:indexes --project hiretrainers-acatechnologies
+```
+
+- It adds the collection-group indexes the daily lookups need (`applications.status`,
+  `files.deleting`). It also turns on the TTL policies (`items.expireAt` for notifications,
+  `feeds.expireAt` for caches). New indexes and TTL policies can take some minutes to build.
+- Firebase may ask to delete indexes that are live but not in the file. The old
+  `applications.chatDeleteAfter` override is no longer used, so deleting it is safe. If it
+  lists anything else, answer **No** and check first.
+- Deploy indexes **before** the functions, so the first daily run finds its indexes ready.
+
+Existing application applicant/poster/file indexes and the DM indexes remain necessary. The `applications.chatDeleteAfter` collection-group
 override is removed from `firestore.indexes.json` because the new source-driven
 cleanup no longer queries that timer index. It becomes an optional manual removal
 only **after all old cleanup functions are updated/retired**. This is separate from

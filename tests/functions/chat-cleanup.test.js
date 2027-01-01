@@ -123,11 +123,11 @@ test('legacy records without a chat start timestamp are repaired from their deci
   assert.equal(world.get('jobs/j1/applications/a1'), undefined);
 });
 
-test('merely closed or staff-closed active applications are outside rejected/withdrawn cleanup', async () => {
+test('monthly check: merely closed or staff-closed active applications are outside rejected/withdrawn cleanup', async () => {
   world.get('jobs/j1').closed = true;
   seed('a1', { status: 'applied', chatCleanupPending: true });
   seed('a2', { status: 'accepted', chatClosedByStaff: true });
-  assert.equal((await run()).chatsDeleted, 0);
+  assert.equal((await fns.monthlyCleanup({})).chatsDeleted, 0);
   for (const uid of ['a1', 'a2']) {
     assert.ok(world.get(`jobs/j1/threads/${uid}/messages/m1`));
     assert.equal(world.get(`jobs/j1/applications/${uid}`).chatDeleteAfter, null);

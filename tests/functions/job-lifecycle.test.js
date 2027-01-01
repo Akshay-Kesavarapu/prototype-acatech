@@ -82,8 +82,8 @@ test('daily cleanup trims just-ended trainings and removes removed jobs silently
   seedApp('a2', 'rejected', 'live');
   Object.assign(world.get('jobs/live/applications/a2'), { chatDeleteAfter: Date.now() + 4 * DAY });
   world.seed('jobs/live/threads/a2/messages/m1', { text: 'Keep me' });
-  world.seed('trainings/t1', { title: 'Ended now', endAt: Date.now() - 1000 });
-  world.seed('trainings/future', { title: 'Still running', endAt: Date.now() + DAY });
+  world.seed('trainings/t1', { title: 'Ended now', status: 'published', endAt: Date.now() - 1000 });
+  world.seed('trainings/future', { title: 'Still running', status: 'published', endAt: Date.now() + DAY });
   world.seed('trainings/t1/enrollments/a1', { uid: 'a1', status: 'joined' });
   const summary = await fns.dailyCleanup({});
   assert.deepEqual(summary.failed, []);
@@ -150,7 +150,7 @@ test('deletion reaches applicants beyond the first page and retains learning his
   await remove();
   assert.equal(notes('candidate_119').length, 1);
   assert.equal(world.listGroup('applications').length, 0);
-  world.seed('trainings/large', { title: 'Large class', endAt: Date.now() - 1000 });
+  world.seed('trainings/large', { title: 'Large class', status: 'published', endAt: Date.now() - 1000 });
   for (let i = 0; i < 505; i++) { addUser(`learner_${i}`); world.seed(`trainings/large/enrollments/learner_${i}`, { status: 'joined' }); }
   await fns.dailyCleanup({});
   assert.equal(world.listGroup('learningHistory').length, 505);

@@ -22,9 +22,12 @@ async function trimNotifications(db, uid, now) {
 }
 
 module.exports = function dataCleanup() {
-  async function cleanup(db, now, summary) {
+  async function cleanup(db, now, summary, { deep = true } = {}) {
+    // Daily steps are cheap lookups; steps marked deep run only in the monthly check.
+    // Notifications are removed by Firestore TTL (expireAt, 30 days); the monthly pass still trims
+    // any older records that have no expireAt and repairs unread counters.
     const steps = [
-      ['notifications', async () => {
+      ['notifications', deep, async () => {
         const owners = new Set();
         for await (const item of all(db.collectionGroup('items'))) {
           const match = item.ref.path.match(/^notifications\/([^/]+)\/items\/[^/]+$/);
@@ -37,7 +40,7 @@ module.exports = function dataCleanup() {
       }],
       // Owner rule (1 Jan 2027): reports have no age limit; staff handle them, or they go with
       // their job. This only sweeps reports whose job is already gone (removed before then).
-      ['reports', async () => {
+      ['reports', deep, async () => {
         for await (const doc of all(db.collection('reports'))) {
           const jobId = doc.data().jobId;
           if (!jobId || typeof jobId !== 'string' || jobId.includes('/')) continue;
@@ -45,13 +48,13 @@ module.exports = function dataCleanup() {
           if (!job.exists) await attempt(summary, doc.ref.path, null, () => doc.ref.delete());
         }
       }],
-      ['feeds', async () => {
+      ['feeds', true, async () => {
         for await (const doc of all(db.collection('feeds'))) {
           const expiry = cacheBirth(doc.data(), doc) + DAY;
           if (expiry <= now) await attempt(summary, doc.ref.path, expiry, () => doc.ref.delete());
         }
       }],
-      ['processing', async () => {
+      ['processing', deep, async () => {
         // These records contain progress, not financial receipts, wallet state or
         // authorization. Losing them safely restarts a source-driven scan.
         // dmState is not here: it is a small permanent "inbox already indexed" marker, and
@@ -68,8 +71,8 @@ module.exports = function dataCleanup() {
           }
         }
       }],
-      ['securityMarkers', async () => {
-        for await (const doc of all(db.collection('accountDeletions'))) {
+      ['securityMarkers', true, async () => {
+        for await (const doc of all(deep ? db.collection('accountDeletions') : db.collection('accountDeletions').where('status', '==', 'deleted'))) {
           const data = doc.data(), deletedAt = millis(data.deletedAt) || millis(data.updatedAt);
           if (data.status !== 'deleted' || deletedAt + 30 * DAY > now) continue;
           await attempt(summary, doc.ref.path, deletedAt + 30 * DAY, async () => {
@@ -84,7 +87,7 @@ module.exports = function dataCleanup() {
           });
         }
       }],
-      ['jobDeletionTasks', async () => {
+      ['jobDeletionTasks', true, async () => {
         // This is only retry bookkeeping. Removed jobs remain discoverable by their
         // own removed flag, missing-parent children by reconciliation, and uploads by
         // the bucket sweep, even after these checkpoints expire.
@@ -94,7 +97,7 @@ module.exports = function dataCleanup() {
         }
       }]
     ];
-    for (const [name, step] of steps) await attempt(summary, `retention/${name}`, null, step);
+    for (const [name, runs, step] of steps) if (runs) await attempt(summary, `retention/${name}`, null, step);
   }
   async function alertFailures(db, now, summary) {
     if (!summary.failed.length) return;
@@ -105,7 +108,8 @@ module.exports = function dataCleanup() {
       await db.runTransaction(async tx => {
         const previous = await tx.get(ref);
         tx.set(ref, { id: ref.id, userId: doc.id, type: 'cleanup_failure', title: 'Data cleanup needs attention',
-          message: `${summary.failed.length} cleanup item(s) failed. Check overdue_purge errors in Cloud Logging.`, read: false, createdAt: now });
+          message: `${summary.failed.length} cleanup item(s) failed. Check overdue_purge errors in Cloud Logging.`, read: false, createdAt: now,
+          expireAt: new Date(now + 30 * DAY) });
         if (!previous.exists || previous.data().read) tx.set(db.collection('notifications').doc(doc.id), { unread: FieldValue.increment(1) }, { merge: true });
       });
     }

@@ -18,7 +18,8 @@ historical notes.
 - Ended courses are removed with private links and enrollments, including duplicate
   course content in approved requests. Payment records are preserved separately;
   limited Completed summaries expire one year after completion.
-- Routine content and upload cleanup runs daily at 03:00 IST. The existing
+- Routine clean-up runs daily at 03:00 IST, looking up only due items. A deep monthly check
+  runs on the 1st at 04:00 IST, and Firestore TTL removes old notifications and caches. The existing
   `cleanupExpiredContent` name now performs only account job-state repair every
   15 minutes. The old hourly `cleanupOrphanUploads` deployment must be retired.
 - Account deletion keeps its seven-day workflow. Completed-deletion security

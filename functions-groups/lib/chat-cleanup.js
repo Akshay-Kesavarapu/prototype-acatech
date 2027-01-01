@@ -4,10 +4,11 @@ const { prepareRelease } = require('./interview-release');
 const CHAT_RETENTION_DAYS = 5;
 const terminal = app => ['rejected', 'withdrawn'].includes(app.status);
 function createChatCleanup() {
-  async function cleanup(db, now, summary) {
-    // Scan business records directly, so an absent/expired migration checkpoint or
-    // retry record can never hide an expired application.
-    for await (const doc of all(db.collectionGroup('applications'))) {
+  async function cleanup(db, now, summary, { deep = true } = {}) {
+    // Daily: only rejected/withdrawn applications (a collection-group lookup). Monthly: every
+    // application, which also clears stale timers left on active ones by older versions.
+    const source = deep ? db.collectionGroup('applications') : db.collectionGroup('applications').where('status', 'in', ['rejected', 'withdrawn']);
+    for await (const doc of all(source)) {
       const match = doc.ref.path.match(/^jobs\/([^/]+)\/applications\/([^/]+)$/);
       if (!match) continue;
       const [, jobId, applicantId] = match;

@@ -41,7 +41,22 @@ not accepted. This release does not invent retention deadlines for them.
 
 ## Schedules and failures
 
-- `dailyCleanup`: **03:00 Asia/Kolkata**, once daily, including upload cleanup.
+- `dailyCleanup`: **03:00 Asia/Kolkata**, once daily. Cost rule (1 Jan 2027): it only looks
+  up items that are due and never scans whole collections:
+  - expired jobs (`expiresAt <= now`)
+  - ended published trainings
+  - rejected/withdrawn applications
+  - Drive records marked for deletion
+  - uploads from the last 3 days
+  - due account deletions
+- `monthlyCleanup`: **04:00 Asia/Kolkata on the 1st**. The deep safety check: full scans for
+  records from older versions, interrupted deletes, children whose parent is gone, older
+  abandoned uploads, reports whose job is gone, stale processing records and notifications
+  without an expiry.
+- Firestore **TTL policies** on `expireAt` delete notifications 30 days after creation and
+  feed caches 1 day after they were first built, with no reads and no function time. TTL
+  usually acts within about a day of the expiry time. The unread counter repairs itself when
+  the bell list is opened.
 - `cleanupExpiredContent`: legacy function name retained, **every 15 minutes**,
   exclusively for interrupted account job closure/restoration. Request/cancellation
   still attempts that work immediately.

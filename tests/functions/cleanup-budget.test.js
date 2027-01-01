@@ -52,3 +52,61 @@ test('priority steps run first, then each later step gets a fair share of the ti
   assert.match(source, /if \(outOfTime\(\)\) break;   \/\/ keep pageToken/);
   assert.match(source, /if \(outOfTime\(\)\) break;   \/\/ keep the cursor/);
 });
+
+// Cost rule (1 Jan 2027): the nightly run only looks up items that are due; it never scans
+// whole collections. Deep checks run monthly; old notifications and caches use Firestore TTL.
+test('the nightly run reads only due items, however much data is stored', async () => {
+  addUser('p');
+  const now = Date.now();
+  for (let i = 0; i < 300; i++) {
+    world.seed(`jobs/live${i}`, { posterId: 'p', title: `Job ${i}`, groupId: 'g', createdAt: now, lastActivity: now, expiresAt: now + 30 * DAY, removed: false, closed: false });
+    world.seed(`jobs/live${i}/applications/a${i}`, { applicantId: `a${i}`, posterId: 'p', status: 'applied' });
+    world.seed(`jobs/live${i}/threads/a${i}/messages/m`, { text: 'Hello', sentAt: now });
+    world.seed(`notifications/p/items/n${i}`, { createdAt: now - 40 * DAY, read: false });
+  }
+  world.reads = 0;
+  await fns.dailyCleanup({});
+  assert.ok(world.reads < 100, `nightly run read ${world.reads} documents`);   // not the ~1,200 stored
+  assert.ok(world.get('jobs/live0/threads/a0/messages/m'));
+  // The monthly check is the one that goes through everything.
+  world.reads = 0;
+  await fns.monthlyCleanup({});
+  assert.ok(world.reads > 900, `monthly check read ${world.reads}`);
+});
+
+test('notifications and feed caches carry an expiry time for Firestore TTL', async () => {
+  addUser('p', { joinedGroups: ['g'] });
+  addUser('a');
+  world.seed('groups/g', { name: 'G', createdAt: 1 });
+  world.seed('jobs/j', { posterId: 'p', title: 'J', groupId: 'g', createdAt: Date.now(), lastActivity: Date.now(), expiresAt: Date.now() + DAY, removed: false, closed: false });
+  world.seed('jobs/j/applications/a', { jobId: 'j', applicantId: 'a', posterId: 'p', status: 'applied' });
+  await fns.decideApplication(require('./fakes').asUser('p', { data: { jobId: 'j', applicantId: 'a', decision: 'accepted' } }));
+  const note = world.list('notifications/a/items')[0].data;
+  assert.ok(note.expireAt instanceof Date);
+  assert.ok(Math.abs(note.expireAt.getTime() - (note.createdAt + 30 * DAY)) < 1000);
+  await fns.getGroupJobs(require('./fakes').asUser('p', { data: { groupId: 'g' } }));
+  const feed = world.get('feeds/group_g');
+  assert.ok(feed.expireAt instanceof Date);
+  assert.equal(feed.expireAt.getTime(), feed.cacheCreatedAt + DAY);
+});
+
+test('opening notifications writes the unread counter only when it changed', async () => {
+  addUser('u');
+  world.seed('notifications/u', { unread: 1 });
+  world.seed('notifications/u/items/n1', { createdAt: Date.now(), read: false });
+  const before = world.versions.get('notifications/u');
+  await fns.getMyNotifications(require('./fakes').asUser('u'));
+  assert.equal(world.versions.get('notifications/u'), before);
+  world.get('notifications/u').unread = 5;   // e.g. TTL removed unread items
+  await fns.getMyNotifications(require('./fakes').asUser('u'));
+  assert.equal(world.get('notifications/u').unread, 1);
+});
+
+test('the Firestore index file turns on TTL for notifications and caches, and the daily lookups have indexes', () => {
+  const file = JSON.parse(fs.readFileSync('firestore.indexes.json', 'utf8'));
+  const override = (group, field) => file.fieldOverrides.find(o => o.collectionGroup === group && o.fieldPath === field);
+  assert.equal(override('items', 'expireAt').ttl, true);
+  assert.equal(override('feeds', 'expireAt').ttl, true);
+  assert.ok(override('applications', 'status').indexes.some(i => i.queryScope === 'COLLECTION_GROUP'));
+  assert.ok(override('files', 'deleting').indexes.some(i => i.queryScope === 'COLLECTION_GROUP'));
+});
