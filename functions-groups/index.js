@@ -9,7 +9,7 @@ const { getStorage } = require("firebase-admin/storage");
 const { getAuth } = require("firebase-admin/auth");
 const { prepareInbox, writeInbox, inboxRef } = require('./lib/dms');
 const { CHAT_RETENTION_DAYS, createChatCleanup } = require('./lib/chat-cleanup');
-const { DAY, JOB_QUIET_MS, millis, cacheBirth, firstPublication, jobActivity, jobDeadline, jobExpired, assertJobLive, documents, all, attempt } = require('./lib/retention');
+const { DAY, JOB_QUIET_MS, millis, cacheBirth, firstPublication, jobActivity, jobDeadline, jobExpired, assertJobLive, documents, all, attempt, setBudget, outOfTime, budgetHit } = require('./lib/retention');
 const { syncJobLabels } = require('./lib/message-edits');
 const { prepareRelease } = require('./lib/interview-release');
 const { purgeDriveFile } = require('./lib/file-cleanup');
@@ -2883,6 +2883,8 @@ exports.setTrainingLink = onCall(async (request) => {
 // All routine content and upload retention runs once daily at 03:00 IST.
 // Expiry is determined from source records, independently of retry checkpoints.
 const ORPHAN_FILE_GRACE_MS = DAY_MS;
+// The nightly run stops starting new work after 7.5 minutes (the platform limit is 9).
+const CLEANUP_BUDGET_MS = 7.5 * 60 * 1000;
 const SYSTEM_ACTOR = { uid: "system", role: "system", email: "" };
 
 // Deletes documents in batches of at most 400 writes.
@@ -3017,19 +3019,27 @@ async function deleteOrphanAttachments(db, now, summary) {
   const state = await stateRef.get();
   const tokens = { ...(state.exists ? state.data().pageTokens || {} : {}) };
   for (const area of ["drive", "jobFiles", "groupIcons"]) {
+    // Each area continues where the last run stopped. One area failing (for example a
+    // Storage listing error) is recorded and the other areas still run.
     let pageToken = tokens[area] || undefined;
-    for (;;) {
-      const list = token => bucket.getFiles({
-        prefix: `${area}/`, maxResults: ORPHAN_PAGE_SIZE, pageToken: token, autoPaginate: false
-      });
-      const [files, nextQuery] = await list(pageToken).catch(error => {
-        if (!pageToken) throw error;
-        pageToken = undefined;
-        return list(undefined);
-      });
-      await deleteOrphansIn(db, now, summary, files);
-      pageToken = nextQuery?.pageToken || undefined;
-      if (!pageToken) break;
+    try {
+      for (;;) {
+        if (outOfTime()) break;   // keep pageToken: the next run resumes here
+        const list = token => bucket.getFiles({
+          prefix: `${area}/`, maxResults: ORPHAN_PAGE_SIZE, pageToken: token, autoPaginate: false
+        });
+        const [files, nextQuery] = await list(pageToken).catch(error => {
+          if (!pageToken) throw error;
+          pageToken = undefined;   // an expired saved position starts the area again
+          return list(undefined);
+        });
+        await deleteOrphansIn(db, now, summary, files);
+        pageToken = nextQuery?.pageToken || undefined;
+        if (!pageToken) break;
+      }
+    } catch (error) {
+      console.error(`Could not list ${area} uploads:`, error);
+      summary.failed.push(`attachments/${area}`);
     }
     tokens[area] = pageToken || null;
   }
@@ -3066,6 +3076,7 @@ async function uploadHasReference(db, name) {
 
 async function deleteOrphansIn(db, now, summary, files) {
   for (const file of files) {
+    if (outOfTime()) return;
     const created = Date.parse(file.metadata?.timeCreated || "") || 0;
     if (!created || now - created < ORPHAN_FILE_GRACE_MS) continue;
     try {
@@ -3088,6 +3099,7 @@ async function deleteOrphanFileDocuments(db, now, summary) {
   let cursor = previousPath ? db.doc(previousPath) : null;
   const bucket = getStorage().bucket(STORAGE_BUCKET);
   for (;;) {
+    if (outOfTime()) break;   // keep the cursor: the next run resumes here
     let query = db.collectionGroup("files").orderBy(FieldPath.documentId()).limit(ORPHAN_PAGE_SIZE);
     if (cursor) query = query.startAfter(cursor);
     const snapshot = await query.get();
@@ -3392,7 +3404,7 @@ exports.dailyCleanup = onSchedule(
   async () => {
     const db = getFirestore();
     const now = Date.now();
-    const summary = { accountsDeleted: 0, warned: 0, jobsRemoved: 0, chatsDeleted: 0, jobsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, filesDeleted: 0, documentsDeleted: 0, failed: [] };
+    const summary = { accountsDeleted: 0, warned: 0, jobsRemoved: 0, chatsDeleted: 0, jobsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, filesDeleted: 0, documentsDeleted: 0, failed: [], unfinished: [] };
     let timeoutAlert;
     const watchdog = setTimeout(() => {
       summary.failed.push('runtimeBudget');
@@ -3402,9 +3414,15 @@ exports.dailyCleanup = onSchedule(
     watchdog.unref?.();
     try {
       // One step failing must not stop the others.
-      const steps = [
+      // Priority steps run first every night (account deletions, finishing removals); they may
+      // use the run up to its last two minutes. Every later step then gets a fair slice of the
+      // time left (time a step does not use passes on), so a slow step cannot starve the rest.
+      // A step that runs out of time stops safely and continues in the next run.
+      const priority = [
         ["accounts", deleteDueAccounts],
-        ["removedJobs", deleteRemovedJobs],
+        ["removedJobs", deleteRemovedJobs]
+      ];
+      const rotating = [
         ["expiredJobs", deleteExpiredJobs],
         ["trainings", deleteEndedTrainings],
         ["chats", chatCleanup.cleanup],
@@ -3414,24 +3432,34 @@ exports.dailyCleanup = onSchedule(
         ["attachments", deleteOrphanAttachments],
         ["fileDocuments", deleteOrphanFileDocuments]
       ];
-      for (const [name, step] of steps) {
+      const order = [...priority, ...rotating];
+      const endBy = Date.now() + CLEANUP_BUDGET_MS;
+      for (let i = 0; i < order.length; i++) {
+        const [name, step] = order[i];
+        const left = endBy - Date.now();
+        setBudget(i < priority.length ? endBy - 2 * 60 * 1000 : Date.now() + Math.max(5000, left / (order.length - i)));
         try {
           await step(db, now, summary);
         } catch (error) {
           console.error(`Daily clean-up step ${name} failed:`, error);
           summary.failed.push(name);
         }
+        if (budgetHit()) summary.unfinished.push(name);   // continues in the next run
       }
+      setBudget(Infinity);
+      if (summary.unfinished.length) console.warn(JSON.stringify({ severity: 'WARNING', event: 'cleanup_unfinished', steps: summary.unfinished }));
       summary.failed = [...new Set(summary.failed)];
       try { await dataCleanup.alertFailures(db, now, summary); } catch (error) { console.error('Cleanup alert delivery failed:', error); summary.failed.push('staffAlerts'); }
       await writeAudit(null, { actor: SYSTEM_ACTOR, action: "dailyCleanup", targetType: "system", targetId: "cleanup", detail: {
         accountsDeleted: summary.accountsDeleted, warned: summary.warned, jobsRemoved: summary.jobsRemoved, chatsDeleted: summary.chatsDeleted,
         jobsDeleted: summary.jobsDeleted, trainingsDeleted: summary.trainingsDeleted, trainingsKept: summary.trainingsKept,
-        filesDeleted: summary.filesDeleted, failed: summary.failed.join(", ")
+        filesDeleted: summary.filesDeleted, documentsDeleted: summary.documentsDeleted,
+        unfinished: summary.unfinished.join(", "), failed: summary.failed.join(", ")
       } });
       console.log("Daily clean-up finished", summary);
       return summary;
     } finally {
+      setBudget(Infinity);
       clearTimeout(watchdog);
       if (timeoutAlert) await timeoutAlert;
     }

@@ -56,6 +56,11 @@ Eligibility is not a promise of deletion at the exact expiry second: a daily
 scheduler normally acts at the next 03:00 run. Operational failures can delay a
 physical purge and require investigation. Original deadlines remain unchanged.
 An eight-minute runtime watchdog also alerts staff before the 540-second platform limit.
+The run shares its time (1 Jan 2027): account deletions and finishing removals go first and
+may use the run up to its last two minutes; every later step then gets a fair slice of the
+time left. A step that runs out of time stops safely, is listed as `unfinished` in the
+audit log and continues the next night. Upload and Drive-record scans keep their position
+between runs, and one upload area failing to list no longer stops the other areas.
 Individual failures are logged as structured `overdue_purge` errors, recorded in
 the cleanup summary/audit, and generate a consolidated in-app notice to active
 staff. Other items and cleanup categories continue.

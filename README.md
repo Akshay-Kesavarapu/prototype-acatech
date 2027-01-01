@@ -67,9 +67,11 @@ Staff can pin and mute, but do not exit groups because they see all groups witho
 Mute supports 8 hours, 1 week and Always; the server checks expiry when delivering an
 alert or returning group preferences. Group info is fetched through `getGroupInfo`.
 
-Search checks titles, post text, skills, locations, pay and poster names. It scans 100
-posts per request, including older posts. Use Search older posts until the result says
-all posts have been searched. Matching jobs can be opened from the results.
+Search works like WhatsApp (owner rule, 1 Jan 2027): the search bar replaces the group
+header, the group's posts load once (200 per request, reused for 2 minutes), and results
+filter instantly as you type. Every word typed must appear in the post's title, text,
+skills, location, pay, poster name or Job ID. Matches are highlighted, results are newest
+first, and tapping one jumps to that post in the group (loading older posts if needed).
 
 New posts and reposts produce one latest group-activity notice per joined member.
 Muted groups suppress these notices; private application/interview notices stay on.

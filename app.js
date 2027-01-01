@@ -558,6 +558,7 @@ function resetSessionState() {
   learningLoad = null;
   currentView = 'groups'; staffSubTab = 'overview'; superAdminInApp = false;
   selectedGroupId = null; selectedJobId = null; selectedPostingId = null; selectedAppId = null;
+  if (typeof groupSearch !== 'undefined') groupSearch = null;
   chatContext = null; selectedTrainingId = null; staffSelectedGroupId = null; staffSelectedJobId = null;
   jobSearch = ''; jobFilter = 'all'; staffJobSearch = ''; trainingsSearch = ''; jobsSegment = 'dms';
   notifState.items = []; notifState.unread = 0; slideoverOpen = false;
@@ -2142,6 +2143,7 @@ function renderGroupsView(main) {
   main.querySelectorAll('.list-row[data-gid]').forEach(row => {
     row.addEventListener('click', () => {
       selectedGroupId = row.dataset.gid;
+      if (typeof groupSearch !== 'undefined' && groupSearch?.gid !== selectedGroupId) groupSearch = null;
       updateImmersiveMode();
       renderGroupsView(main);
     });
@@ -2227,6 +2229,13 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     return;
   }
 
+  // WhatsApp-style search open: the search bar and results replace the header and the feed.
+  if (typeof groupSearch !== 'undefined' && groupSearch?.gid === gid) {
+    pane.innerHTML = groupSearchPaneHtml(group);
+    wireGroupSearch(pane);
+    return;
+  }
+
   // Posts come from the server a page at a time: today's (at least 25), then 20 older ones
   // each time the person scrolls to the top. Refreshed after 1 minute.
   const feed = listCache.groupFeeds[gid];
@@ -2268,7 +2277,7 @@ function renderNormalGroupFeed(pane, gid, scrollMode = 'bottom') {
     }
 
     return `
-    <div class="bubble-wrap ${isMine ? 'mine' : 'theirs'}">
+    <div class="bubble-wrap ${isMine ? 'mine' : 'theirs'}" data-post-job="${escHtml(j.id)}" data-post-at="${at}">
       <div class="bubble-card">
         ${isRepost ? `<div class="bubble-repost-tag">${ICONS.repost} Reposted</div>` : ''}
         <div class="bubble-header">

@@ -63,6 +63,7 @@ class World {
     this.failRecursiveDelete = false;
     this.failRecursiveDeletePaths = new Set();
     this.failFileDeletionPaths = new Set();
+    this.failGetFilesPrefixes = new Set();
     this.version = 0;
     this.versions = new Map();
   }
@@ -343,6 +344,7 @@ const fakes = {
       bucket: () => ({
         // Like Cloud Storage: names in order; with maxResults, one page and the next page token.
         async getFiles({ prefix = "", maxResults, pageToken } = {}) {
+          if (world.failGetFilesPrefixes.has(prefix)) throw new Error('Temporary Storage listing failure');
           const all = Object.keys(world.files).filter(name => name.startsWith(prefix)).sort()
             .map(name => ({ name, metadata: world.files[name] }));
           if (!maxResults) return [all];

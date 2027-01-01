@@ -51,8 +51,11 @@ module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
     const uid = requireVerified(request), profile = await loadActiveProfile(uid);
     const groupId = cleanId(request.data?.groupId, 'group');
     assertCanUseGroup(request, profile, groupId);
+    // "index" mode (WhatsApp-style search, owner rule 1 Jan 2027): the group's live posts, 200
+    // per page, so the website can filter instantly as the person types. Members and staff only.
+    const index = request.data?.index === true;
     const text = request.data?.query;
-    if (typeof text !== 'string' || !text.trim() || text.length > 120) throw new HttpsError('invalid-argument', 'Enter 1 to 120 characters to search.');
+    if (!index && (typeof text !== 'string' || !text.trim() || text.length > 120)) throw new HttpsError('invalid-argument', 'Enter 1 to 120 characters to search.');
     const cursor = jobCursor(request.data?.cursor);
     if (cursor && typeof cursor !== 'object') throw new HttpsError('invalid-argument', 'Invalid search cursor.');
     const db = getFirestore();
@@ -60,14 +63,15 @@ module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
     let query = db.collection('jobs').where('groupId', '==', groupId).where('removed', '==', false)
       .orderBy('createdAt', 'desc').orderBy(FieldPath.documentId(), 'desc');
     if (cursor) query = query.startAfter(cursor.at, cursor.id);
-    const snapshot = await query.limit(101).get();
-    const scanned = snapshot.docs.slice(0, 100), terms = text.trim().toLocaleLowerCase().split(/\s+/);
+    const size = index ? 200 : 100;
+    const snapshot = await query.limit(size + 1).get();
+    const scanned = snapshot.docs.slice(0, size), terms = index ? [] : text.trim().toLocaleLowerCase().split(/\s+/);
     const jobs = scanned.map(doc => ({ ...doc.data(), id: doc.id })).filter(job => {
       const value = [job.id, job.title, job.template, job.location, job.pay, job.posterName, ...(job.skills || [])].join(' ').toLocaleLowerCase();
       return !jobExpired(job) && terms.every(term => value.includes(term));
     });
     const last = scanned.at(-1);
-    return { success: true, jobs, nextCursor: snapshot.docs.length > 100 ? { at: Number(last.data().createdAt), id: last.id } : null };
+    return { success: true, jobs, nextCursor: snapshot.docs.length > size ? { at: Number(last.data().createdAt), id: last.id } : null };
   }),
 
   // Group activity alerts are separate from private application/interview conversations.

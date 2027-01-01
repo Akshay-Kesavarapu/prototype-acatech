@@ -32,11 +32,26 @@ const jobExpired = (job, now = Date.now()) => !jobDeadline(job) || jobDeadline(j
 const assertJobLive = job => {
   if (job.removed || jobExpired(job)) throw new HttpsError('failed-precondition', 'This job has expired or was removed.', { reason: 'JOB_EXPIRED' });
 };
+// Time budget for the nightly clean-up: each step gets a share of the run. Scans stop early
+// when the share is used up (every action is safe to repeat), and the rest waits for the next
+// run, so a slow step can no longer starve the steps after it.
+const budget = { until: Infinity, hit: false };
+const setBudget = until => { budget.until = until; budget.hit = false; };
+const outOfTime = () => {
+  if (Date.now() < budget.until) return false;
+  budget.hit = true;
+  return true;
+};
+const budgetHit = () => budget.hit;
 async function* documents(query) {
   let cursor;
   for (;;) {
+    if (outOfTime()) return;
     const page = await (cursor ? query.startAfter(cursor) : query).limit(200).get();
-    for (const doc of page.docs) yield doc;
+    for (const doc of page.docs) {
+      if (outOfTime()) return;
+      yield doc;
+    }
     if (page.docs.length < 200) return;
     cursor = page.docs.at(-1);
   }
@@ -52,4 +67,4 @@ async function attempt(summary, path, expiry, action) {
     return false;
   }
 }
-module.exports = { DAY, JOB_QUIET_MS, millis, cacheBirth, firstPublication, lastJobActivity, jobActivity, jobDeadline, jobExpired, assertJobLive, documents, all, attempt };
+module.exports = { DAY, JOB_QUIET_MS, millis, cacheBirth, firstPublication, lastJobActivity, jobActivity, jobDeadline, jobExpired, assertJobLive, documents, all, attempt, setBudget, outOfTime, budgetHit };

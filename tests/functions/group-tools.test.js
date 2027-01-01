@@ -138,3 +138,54 @@ test('job labels distinguish equal titles, support existing jobs, and failed pre
   assert.equal(await context.changeGroupPreference('g', { pinned: true }), false);
   assert.equal(context.STATE.groups[0].pinned, false);
 });
+
+// ── WhatsApp-style search (owner rule, 1 Jan 2027) ───────────────────────────
+test('search index: members (and staff) get every live post 200 at a time; outsiders get nothing', async () => {
+  for (let i = 0; i < 250; i++) world.seed(`jobs/p${String(i).padStart(3, '0')}`, { groupId: 'g', title: `Post ${i}`, removed: false, createdAt: Date.now() - i * 1000, posterId: 'poster' });
+  world.seed('jobs/gone', { groupId: 'g', title: 'Removed', removed: true, createdAt: Date.now() });
+  world.seed('jobs/other', { groupId: 'other', title: 'Other group', removed: false, createdAt: Date.now() });
+  const first = await fns.searchGroupJobs(call({ groupId: 'g', index: true }));
+  assert.equal(first.jobs.length, 200);
+  assert.ok(first.nextCursor);
+  const second = await fns.searchGroupJobs(call({ groupId: 'g', index: true, cursor: first.nextCursor }));
+  assert.equal(second.jobs.length, 50);
+  assert.equal(second.nextCursor, null);
+  const ids = [...first.jobs, ...second.jobs].map(job => job.id);
+  assert.equal(new Set(ids).size, 250);
+  assert.ok(!ids.includes('gone') && !ids.includes('other'));
+  await expectCode(fns.searchGroupJobs(asUser('outsider', { data: { groupId: 'g', index: true } })), 'permission-denied', 'JOIN_REQUIRED');
+});
+
+function searchContext(posts, query) {
+  const source = fs.readFileSync('group-tools.js', 'utf8');
+  const escHtml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const context = vm.createContext({ escHtml, posterNameOf: job => job.posterName || 'User', document: { addEventListener() {} } });
+  vm.runInContext(source, context);
+  vm.runInContext(`groupSearch = { gid: 'g', query: ${JSON.stringify(query)}, posts: ${JSON.stringify(posts)}, done: true, shown: 50 };`, context);
+  return context;
+}
+
+test('search filters on every word typed, in any field, newest first', () => {
+  const posts = [
+    { id: 'a', title: 'AWS trainer', template: 'Weekend batch in Bengaluru', skills: ['aws'], createdAt: 1 },
+    { id: 'b', title: 'Azure trainer', template: 'Online', location: 'Bengaluru', createdAt: 3 },
+    { id: 'c', title: 'AWS DevOps', location: 'Pune', createdAt: 2, posterName: 'Priya' },
+    { id: 'job_xyz', title: 'Python', createdAt: 4 }
+  ];
+  const ids = query => [...searchContext(posts, query).groupSearchMatches()].map(job => job.id);
+  assert.deepEqual(ids('aws'), ['c', 'a']);
+  assert.deepEqual(ids('AWS bengaluru'), ['a']);          // every word must match
+  assert.deepEqual(ids('bengaluru'), ['b', 'a']);
+  assert.deepEqual(ids('priya devops'), ['c']);           // poster name counts
+  assert.deepEqual(ids('xyz'), ['job_xyz']);              // Job ID counts
+  assert.deepEqual(ids('aws kotlin'), []);
+  assert.deepEqual(ids('   '), []);
+});
+
+test('matches are highlighted and user text stays escaped', () => {
+  const context = searchContext([], '');
+  assert.equal(context.highlightWords('AWS trainer in aws', ['aws']), '<mark>AWS</mark> trainer in <mark>aws</mark>');
+  assert.equal(context.highlightWords('<b>aws</b>', ['aws']), '&lt;b&gt;<mark>aws</mark>&lt;/b&gt;');
+  assert.equal(context.highlightWords('C++ (expert)', ['c++', '(expert']), '<mark>C++</mark> <mark>(expert</mark>)');
+  assert.doesNotMatch(context.highlightWords('x', ['<script>']), /<script>/);
+});

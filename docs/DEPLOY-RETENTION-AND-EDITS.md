@@ -1,48 +1,55 @@
 # Deploy approved retention and message editing
 
-Local implementation only; this work does not deploy, push or mutate production.
-The first daily production run applies the approved deadlines to existing data.
+The first daily production run after a deploy applies the current rules to existing data
+(see DATA-RETENTION.md). The run shares its time between steps; a step that runs out of time
+stops safely, is listed as "unfinished" in the audit log, and continues the next night.
+
+## Owner's deploy rules (always)
+
+- Never run plain `firebase deploy`. Always use `--only` with one target type at a time:
+  `firestore:rules`, `firestore:indexes`, `storage`, or `functions:<codebase>[:<function>]`.
+- Never delete a deployed function unless the owner has approved that exact function.
+  Approved so far: `cleanupOrphanUploads` (deleted 1 Jan 2027) and `getReportedChat`
+  (approved 1 Jan 2027). If a deploy asks to delete **any other** function, answer **No**.
+- Deploy from an up-to-date copy: run `git pull` in the deploy folder first. A deploy from
+  an old copy puts old code live.
+- Deploy the server first, then publish the website straight after.
 
 ## Firebase backend
 
-Deploy both codebases together with the rules:
+Run these from the deploy folder, one at a time, after `git pull`:
 
 ```powershell
-firebase deploy --only functions:groups,functions:accounts,firestore:rules,storage --project hiretrainers-acatechnologies
+firebase deploy --only firestore:rules --project hiretrainers-acatechnologies
 ```
+
+```powershell
+firebase deploy --only functions:groups --project hiretrainers-acatechnologies
+```
+
+```powershell
+firebase deploy --only functions:accounts:syncMyAccount --project hiretrainers-acatechnologies
+```
+
+Only when `storage.rules` changed:
+
+```powershell
+firebase deploy --only storage --project hiretrainers-acatechnologies
+```
+
+Deploying the whole `groups` codebase updates about 75 functions. Firebase limits how many
+functions can change per minute, so "429 Quota exceeded" lines and retries are normal; wait
+for "Deploy complete!". When only a few functions changed, list them instead, for example
+`--only functions:groups:createJob,functions:groups:repostJob`.
 
 Relevant source files:
 
 - `functions-accounts/index.js`
 - `functions-groups/index.js`
-- `functions-groups/lib/retention.js`
-- `functions-groups/lib/job-lifecycle.js`
-- `functions-groups/lib/chat-cleanup.js`
-- `functions-groups/lib/data-cleanup.js`
-- `functions-groups/lib/dependent-cleanup.js`
-- `functions-groups/lib/file-cleanup.js`
-- `functions-groups/lib/training-deletion.js`
-- `functions-groups/lib/interview-release.js`
-- `functions-groups/lib/message-edits.js`
-- `functions-groups/lib/interviews.js`
-- `functions-groups/lib/dms.js`
-- `functions-groups/lib/group-tools.js`
+- `functions-groups/lib/*.js` (retention, job lifecycle, chat/data/dependent/file clean-up,
+  training deletion, interviews, DMs, group tools, message edits)
 - `firestore.rules`
 - `storage.rules`
-
-New callables: `editJobPost`, `editJobMessage`. The full groups deployment also
-updates all job/application/chat/interview/report/training endpoints and triggers
-that use the new deadlines. The accounts deployment updates `syncMyAccount`;
-its runtime service account must be permitted to read Firebase Auth users.
-
-Approve removal of the no-longer-exported **`cleanupOrphanUploads`** scheduled
-function when the deployment prompts. If deploying selected functions instead,
-remove that old hourly function explicitly after the new daily orchestrator is
-deployed:
-
-```powershell
-firebase functions:delete cleanupOrphanUploads --region asia-south1 --project hiretrainers-acatechnologies
-```
 
 In Cloud Scheduler verify the remaining schedules:
 
@@ -56,8 +63,8 @@ content/upload cleanup must not retain another hourly or 15-minute job.
 
 ## Website
 
-Publish `index.html`, `api.js`, `app.js` and `styles.css` through the existing GitHub
-Pages workflow after the backend is ready. Asset version parameters were bumped.
+Publish the changed website files (see the `?v=` numbers in `index.html`) through the
+existing GitHub Pages workflow straight after the backend is deployed.
 Do not use plain `firebase deploy`; production frontend hosting is GitHub Pages.
 
 ## Indexes and records
@@ -90,7 +97,3 @@ it is server-only and is not a copy of a deleted course.
 Local verification: use `npm run test:functions` and `npm run test:rules`. These
 tests use fakes/local emulators; production IAM, scheduler delivery and actual
 production execution are verified only after deployment.
-
-Final local validation for this release: **291 function/UI tests and 25
-Firestore/Storage rule tests passed**. JavaScript syntax checks and `git diff
---check` also passed. No production deployment was performed.

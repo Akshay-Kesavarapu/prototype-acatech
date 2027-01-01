@@ -557,9 +557,11 @@
       catch (error) { return { ok: false, error: error?.message || 'Could not load group info.' }; }
     },
 
-    async searchGroupJobs(groupId, query, cursor) {
+    // With { index: true } the server returns the group's live posts (200 a page) for
+    // filtering on this device as the person types.
+    async searchGroupJobs(groupId, query, cursor, { index = false } = {}) {
       try {
-        const result = await callServer('searchGroupJobs', { groupId, query, ...(cursor ? { cursor } : {}) });
+        const result = await callServer('searchGroupJobs', { groupId, ...(index ? { index: true } : { query }), ...(cursor ? { cursor } : {}) });
         return { ok: true, jobs: result.jobs || [], nextCursor: result.nextCursor || null };
       } catch (error) { return { ok: false, error: error?.message || 'Could not search this group.' }; }
     },
