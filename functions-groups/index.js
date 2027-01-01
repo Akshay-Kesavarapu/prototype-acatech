@@ -30,7 +30,9 @@ const {
 const onCall = handler => appCheckedCall(plainOnCall, handler);
 
 initializeApp();
-setGlobalOptions({ region: "asia-south1", maxInstances: 5 });
+// Up to 30 instances for busy moments (5 queued or refused requests at launch). Idle instances cost
+// nothing (no minimum instances). Each instance serves many requests at once (Cloud Run default).
+setGlobalOptions({ region: "asia-south1", maxInstances: 30 });
 
 const STARTING_COINS = 30;
 const JOB_POST_COST = 1;
@@ -960,6 +962,7 @@ exports.createJob = onCall(async (request) => {
 
 const JOB_FEED_TTL_MS = 60 * 1000;
 const GROUPS_FEED_TTL_MS = 2 * 60 * 1000;
+const FEED_MAX_BYTES = 900 * 1024;   // stay safely under Firestore's 1 MiB document limit
 const FEED_OVERLAP_MS = 60 * 1000; // re-read a little before the last refresh, in case of late commits
 const JOBS_FEED_SIZE = 40;
 const GROUP_FEED_SIZE = 50;
@@ -1020,6 +1023,12 @@ async function readFeed(db, feedId, { fullQuery, changedQuery, keep, sortKey, si
   // minute. The next reader simply re-checks for changes (1 small read) instead.
   const unchanged = feed && JSON.stringify(feed.items || []) === JSON.stringify(items) && Boolean(feed.mayHaveMore) === mayHaveMore;
   if (unchanged) return { items, mayHaveMore };
+  // Firestore documents hold at most 1 MiB. A cache that would be too big (for example many
+  // trainings with long daily schedules) is not saved; the list is then served without caching.
+  if (JSON.stringify(items).length > FEED_MAX_BYTES) {
+    console.warn(JSON.stringify({ severity: 'WARNING', event: 'feed_too_large', feed: feedId, items: items.length }));
+    return { items, mayHaveMore };
+  }
   // Firestore TTL deletes a cache a day after it was first built.
   await ref.set({ items, mayHaveMore, builtAt: now, cacheCreatedAt: born, expireAt: new Date(born + DAY) });
   return { items, mayHaveMore };
@@ -2814,12 +2823,28 @@ exports.createTraining = onCall(async (request) => {
 });
 
 // Published trainings that have not ended, soonest first.
+// Published trainings from one shared cache document (cost plan item 8): 1 read instead of up to
+// 300, refreshed every 2 minutes by reading only trainings that changed.
+const TRAININGS_FEED_SIZE = 300;
+const TRAININGS_FEED_TTL_MS = 2 * 60 * 1000;
+function trainingsFeed(db) {
+  const trainings = db.collection("trainings");
+  return readFeed(db, "trainings", {
+    fullQuery: () => trainings.where("status", "==", "published"),
+    changedQuery: since => trainings.where("updatedAt", ">", since),
+    keep: training => training.status === "published" && !training.deleting,
+    sortKey: training => -(Number(training.startAt) || 0),
+    size: TRAININGS_FEED_SIZE,
+    ttl: TRAININGS_FEED_TTL_MS
+  });
+}
+
 exports.getTrainings = onCall(async (request) => {
   const uid = requireVerified(request);
   await loadActiveProfile(uid);
   const now = Date.now();
-  const snapshot = await getFirestore().collection("trainings").where("status", "==", "published").limit(300).get();
-  const trainings = snapshot.docs.map(doc => doc.data())
+  const feed = await trainingsFeed(getFirestore());
+  const trainings = feed.items.map(({ id, ...training }) => ({ id, ...training }))
     .filter(t => Number(t.endAt) >= now)
     .sort((a, b) => (Number(a.startAt) || 0) - (Number(b.startAt) || 0));
   return { success: true, trainings };
@@ -2868,12 +2893,14 @@ exports.getMyLearning = onCall(async (request) => {
   await loadActiveProfile(uid);
   const db = getFirestore();
   const enrollments = await db.collectionGroup("enrollments").where("uid", "==", uid).limit(200).get();
-  const items = await Promise.all(enrollments.docs.map(async doc => {
-    const enrollment = doc.data();
-    const trainingSnapshot = await db.collection("trainings").doc(enrollment.trainingId).get();
-    if (!trainingSnapshot.exists || trainingSnapshot.data().status === "completed") return null;
-    return { training: trainingSnapshot.data(), status: enrollment.status, joinedAt: Number(enrollment.joinedAt) || 0 };
-  }));
+  // Current trainings come from the shared trainings cache (no read per training); finished ones
+  // are shown from learningHistory below.
+  const published = new Map((await trainingsFeed(db)).items.map(training => [training.id, training]));
+  const items = enrollments.docs.map(doc => {
+    const enrollment = doc.data(), training = published.get(enrollment.trainingId);
+    if (!training) return null;
+    return { training, status: enrollment.status, joinedAt: Number(enrollment.joinedAt) || 0 };
+  });
   // Finished trainings: a short record shown under "Completed" (kept, no age limit).
   const history = await db.collection("users").doc(uid).collection("learningHistory").limit(500).get();
   const completed = history.docs.map(doc => ({ ...doc.data(), completedAt: millis(doc.data().completedAt) || millis(doc.createTime) })).sort((a, b) => (Number(b.completedAt) || 0) - (Number(a.completedAt) || 0));
@@ -3049,7 +3076,7 @@ async function deleteEndedTrainings(db, now, summary, { deep = true } = {}) {
         trainerId: training.trainerId || null, trainer: training.trainer?.name ? { name: training.trainer.name } : null,
         ...(training.trainerAccountDeleted ? { trainerAccountDeleted: true } : {}),
         requestId: training.requestId || null, createdAt: training.createdAt || null,
-        completedAt: endAt, contentDeletedAt: now
+        completedAt: endAt, contentDeletedAt: now, updatedAt: now
       });
       summary.trainingsDeleted++;
     });
@@ -3398,6 +3425,27 @@ async function deleteAccountData(db, uid, profile, now) {
       for (const doc of reports.docs) await doc.ref.update({ [nameField]: DELETED_NAME });
     }
 
+    // Block and mute lists (1 Jan 2027): this person's own lists are on their user record, which is
+    // deleted below. They are also taken off everyone else's block and mute lists, so nobody keeps
+    // a reference to a deleted account. Paged, and not cut short by the clean-up time budget.
+    for (const field of ["blocked", "muted"]) {
+      let cursor = null;
+      for (;;) {
+        let query = db.collection("users").where(field, "array-contains", uid).orderBy(FieldPath.documentId()).limit(200);
+        if (cursor) query = query.startAfter(cursor);
+        const page = await query.get();
+        for (const doc of page.docs) {
+          await db.runTransaction(async transaction => {
+            const current = await transaction.get(doc.ref);
+            const list = listOf(current.data(), field);
+            if (current.exists && list.includes(uid)) transaction.update(doc.ref, { [field]: list.filter(id => id !== uid) });
+          });
+        }
+        if (page.docs.length < 200) break;
+        cursor = page.docs.at(-1);
+      }
+    }
+
     const refs = [...enrollments.docs.map(doc => doc.ref)];
     const children = async (ref, name) => (await ref.collection(name).get()).docs.map(doc => doc.ref);
     const driveRef = db.collection("driveFiles").doc(uid);
@@ -3517,7 +3565,7 @@ const daily = step => (db, now, summary) => step(db, now, summary, { deep: false
 const deep = step => (db, now, summary) => step(db, now, summary, { deep: true });
 
 exports.dailyCleanup = onSchedule(
-  { schedule: "0 3 * * *", timeZone: "Asia/Kolkata", timeoutSeconds: 540, memory: "512MiB", retryCount: 0 },
+  { schedule: "0 3 * * *", timeZone: "Asia/Kolkata", timeoutSeconds: 540, memory: "512MiB", retryCount: 0, maxInstances: 1 },
   async () => runCleanup("dailyCleanup", [
     ["accounts", deleteDueAccounts],
     ["removedJobs", deleteRemovedJobs]
@@ -3536,7 +3584,7 @@ exports.dailyCleanup = onSchedule(
 // lookups could miss (records from older versions, interrupted deletes, children whose parent
 // is gone, abandoned uploads older than a few days, reports whose job is gone).
 exports.monthlyCleanup = onSchedule(
-  { schedule: "0 4 1 * *", timeZone: "Asia/Kolkata", timeoutSeconds: 540, memory: "512MiB", retryCount: 0 },
+  { schedule: "0 4 1 * *", timeZone: "Asia/Kolkata", timeoutSeconds: 540, memory: "512MiB", retryCount: 0, maxInstances: 1 },
   async () => runCleanup("monthlyCleanup", [], [
     ["expiredJobs", deep(deleteExpiredJobs)],
     ["trainings", deep(deleteEndedTrainings)],
@@ -3557,7 +3605,7 @@ async function reconcilePosterJobs(db, now, summary) {
 
 // This legacy deployment name now repairs account job closure/restoration only.
 exports.cleanupExpiredContent = onSchedule(
-  { schedule: '*/15 * * * *', timeZone: 'Asia/Kolkata', timeoutSeconds: 540, memory: '512MiB', retryCount: 0 },
+  { schedule: '*/15 * * * *', timeZone: 'Asia/Kolkata', timeoutSeconds: 540, memory: '512MiB', retryCount: 0, maxInstances: 1 },
   async () => {
     const db = getFirestore(), now = Date.now();
     const summary = { jobsDeleted: 0, chatsDeleted: 0, trainingsDeleted: 0, trainingsKept: 0, failed: [] };

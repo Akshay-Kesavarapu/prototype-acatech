@@ -178,3 +178,19 @@ test('a disabled account cannot cancel its deletion', async () => {
   await expectCode(fns.cancelAccountDeletion(asUser('dis')), 'permission-denied', 'ACCOUNT_DISABLED');
   assert.equal(world.get('users/dis').status, 'deletion_pending');
 });
+
+// 1 Jan 2027: deleting an account removes its own block/mute lists (with the user record) and takes
+// it off everyone else's block and mute lists.
+test('account deletion removes block and mute lists, in both directions', async () => {
+  addUser("gone"); addUser("a"); addUser("b");
+  Object.assign(world.get("users/gone"), { blocked: ["a"], muted: ["b"], status: "deletion_pending", deleteAfter: Date.now() - 1000 });
+  Object.assign(world.get("users/a"), { blocked: ["gone", "b"], muted: ["gone"] });
+  Object.assign(world.get("users/b"), { muted: ["gone"] });
+  await fns.dailyCleanup({});
+  assert.equal(world.get("users/gone"), undefined);                 // their own lists went with the record
+  assert.deepEqual(world.get("users/a").blocked, ["b"]);             // other entries are kept
+  assert.deepEqual(world.get("users/a").muted, []);
+  assert.deepEqual(world.get("users/b").muted, []);
+  const list = await fns.getMyBlockList(asUser("a"));
+  assert.ok(!list.people.some(p => p.userId === "gone"));
+});

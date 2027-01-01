@@ -5,6 +5,71 @@ const { jobExpired } = require('./retention');
 const list = (profile, key) => Array.isArray(profile?.[key]) ? profile[key] : [];
 const muted = (profile, id) => list(profile, 'mutedGroups').includes(id) && (!profile.groupMuteUntil?.[id] || profile.groupMuteUntil[id] > Date.now());
 
+// ── Group search index (cost plan item 7, 1 Jan 2027) ───────────────────────────────────────
+// A compact copy of a group's live posts, split into documents of about 700 KB
+// (feeds/search_{groupId}_{n}, with feeds/search_{groupId} as the index of chunks). It is shared
+// by everyone searching the group, refreshed at most every 2 minutes by reading only posts that
+// changed, and rebuilt in full once a day. Opening search reads ~1 document per 700 KB of posts
+// instead of one read per post. Posts are kept oldest-first so a new post changes only the last
+// chunk. Firestore TTL (expireAt) removes old index documents.
+const DAY = 86400000;
+const SEARCH_TTL_MS = 2 * 60 * 1000;
+const SEARCH_CHUNK_BYTES = 700 * 1024;
+const SEARCH_OVERLAP_MS = 60 * 1000;
+const searchEntry = job => ({
+  id: job.id, title: job.title || '', template: job.template || '', location: job.location || '', pay: job.pay || '',
+  posterId: job.posterId || '', posterName: job.posterName || '', skills: Array.isArray(job.skills) ? job.skills : [],
+  onBehalf: job.onBehalf ? { name: job.onBehalf.name || '' } : null, createdAt: Number(job.createdAt) || 0,
+  expiresAt: Number(job.expiresAt) || 0, lastActivity: Number(job.lastActivity) || 0,
+  firstPostedAt: Number(job.firstPostedAt) || 0, postedTimes: Array.isArray(job.postedTimes) ? job.postedTimes : []
+});
+function chunkEntries(entries) {
+  const chunks = [[]];
+  let size = 0;
+  for (const entry of [...entries].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))) {
+    const bytes = JSON.stringify(entry).length;
+    if (size + bytes > SEARCH_CHUNK_BYTES && chunks.at(-1).length) { chunks.push([]); size = 0; }
+    chunks.at(-1).push(entry); size += bytes;
+  }
+  return chunks;
+}
+async function searchIndex(db, groupId) {
+  const now = Date.now(), metaRef = db.collection('feeds').doc(`search_${groupId}`), chunkRef = n => db.collection('feeds').doc(`search_${groupId}_${n}`);
+  const meta = await metaRef.get(), data = meta.exists ? meta.data() : null;
+  const born = Number(data?.cacheCreatedAt) || 0;
+  if (data && now - Number(data.builtAt) < SEARCH_TTL_MS && now < born + DAY) return { chunks: Number(data.chunks) || 0, chunkRef };
+  const jobs = db.collection('jobs');
+  let entries = null, changes = null, oldChunks = [];
+  if (data && now < born + DAY) {
+    const changed = await jobs.where('groupId', '==', groupId).where('updatedAt', '>', Number(data.builtAt) - SEARCH_OVERLAP_MS).limit(200).get();
+    if (!changed.docs.length) return { chunks: Number(data.chunks) || 0, chunkRef };   // nothing new: no writes
+    if (changed.docs.length < 200) {
+      changes = changed.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      oldChunks = await Promise.all(Array.from({ length: Number(data.chunks) || 0 }, (_, n) => chunkRef(n).get()));
+      if (oldChunks.every(doc => doc.exists)) {
+        const byId = new Map(oldChunks.flatMap(doc => doc.data().entries || []).map(entry => [entry.id, entry]));
+        for (const job of changes) {
+          if (job.removed || jobExpired(job)) byId.delete(job.id); else byId.set(job.id, searchEntry(job));
+        }
+        entries = [...byId.values()];
+      }
+    }
+  }
+  const fresh = entries === null;
+  if (fresh) {   // first build, daily rebuild, many changes, or a missing chunk
+    const all = await jobs.where('groupId', '==', groupId).where('removed', '==', false).get();
+    entries = all.docs.map(doc => ({ id: doc.id, ...doc.data() })).filter(job => !jobExpired(job)).map(searchEntry);
+    oldChunks = [];
+  }
+  const chunks = chunkEntries(entries), createdAt = fresh ? now : born, expireAt = new Date(createdAt + DAY);
+  for (let n = 0; n < chunks.length; n++) {
+    const before = oldChunks[n]?.exists ? JSON.stringify(oldChunks[n].data().entries || []) : null;
+    if (before !== JSON.stringify(chunks[n])) await chunkRef(n).set({ entries: chunks[n], expireAt });
+  }
+  await metaRef.set({ chunks: chunks.length, builtAt: now, cacheCreatedAt: createdAt, expireAt });
+  return { chunks: chunks.length, chunkRef };
+}
+
 module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
   getGroupInfo: onCall(async request => {
     const uid = requireVerified(request), profile = await loadActiveProfile(uid);
@@ -50,9 +115,19 @@ module.exports = ({ onCall, cleanId, assertCanUseGroup, jobCursor }) => ({
     const uid = requireVerified(request), profile = await loadActiveProfile(uid);
     const groupId = cleanId(request.data?.groupId, 'group');
     assertCanUseGroup(request, profile, groupId);
-    // "index" mode (WhatsApp-style search, owner rule 1 Jan 2027): the group's live posts, 200
-    // per page, so the website can filter instantly as the person types. Members and staff only.
+    // "index" mode (WhatsApp-style search): the group's live posts from the shared search index,
+    // one chunk per call (chunk 0 first), so the website can filter instantly as the person types.
+    // Members and staff only.
     const index = request.data?.index === true;
+    if (index) {
+      const chunk = Number.isInteger(request.data?.chunk) && request.data.chunk >= 0 ? request.data.chunk : 0;
+      const db = getFirestore();
+      if (!(await db.collection('groups').doc(groupId).get()).exists) throw new HttpsError('not-found', 'This group could not be found.');
+      const { chunks, chunkRef } = await searchIndex(db, groupId);
+      const doc = chunk < chunks ? await chunkRef(chunk).get() : null;
+      const jobs = (doc?.exists ? doc.data().entries || [] : []).filter(job => !jobExpired(job));
+      return { success: true, jobs, chunks, nextChunk: chunk + 1 < chunks ? chunk + 1 : null, nextCursor: null };
+    }
     const text = request.data?.query;
     if (!index && (typeof text !== 'string' || !text.trim() || text.length > 120)) throw new HttpsError('invalid-argument', 'Enter 1 to 120 characters to search.');
     const cursor = jobCursor(request.data?.cursor);

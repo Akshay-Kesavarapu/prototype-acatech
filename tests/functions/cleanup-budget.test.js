@@ -110,3 +110,28 @@ test('the Firestore index file turns on TTL for notifications and caches, and th
   assert.ok(override('applications', 'status').indexes.some(i => i.queryScope === 'COLLECTION_GROUP'));
   assert.ok(override('files', 'deleting').indexes.some(i => i.queryScope === 'COLLECTION_GROUP'));
 });
+
+// Cost plan items 8, 10, 11, 13 (1 Jan 2027).
+test('the trainings list is served from one shared cache document', async () => {
+  addUser('u');
+  for (let i = 0; i < 40; i++) world.seed(`trainings/t${i}`, { id: `t${i}`, title: `T${i}`, status: 'published', startAt: Date.now() + i, endAt: Date.now() + DAY, updatedAt: Date.now() - 1000 });
+  world.seed('trainings/done', { id: 'done', title: 'Done', status: 'completed', endAt: Date.now() - DAY, updatedAt: Date.now() - 1000 });
+  const first = await fns.getTrainings(require('./fakes').asUser('u'));
+  assert.equal(first.trainings.length, 40);
+  world.reads = 0;
+  const again = await fns.getTrainings(require('./fakes').asUser('u'));
+  assert.equal(again.trainings.length, 40);
+  assert.ok(world.reads <= 3, `second load read ${world.reads}`);   // not 40
+});
+
+test('big text fields are not indexed; functions may scale up; uploads carry browser caching', () => {
+  const file = JSON.parse(fs.readFileSync('firestore.indexes.json', 'utf8'));
+  for (const [group, field] of [['jobs', 'template'], ['messages', 'text'], ['trainings', 'content'], ['trainings', 'schedule'], ['feeds', 'items'], ['feeds', 'entries']]) {
+    const override = file.fieldOverrides.find(o => o.collectionGroup === group && o.fieldPath === field);
+    assert.deepEqual(override?.indexes, [], `${group}.${field}`);
+  }
+  assert.match(fs.readFileSync('functions-groups/index.js', 'utf8'), /setGlobalOptions\(\{ region: "asia-south1", maxInstances: 30 \}\)/);
+  const api = fs.readFileSync('api.js', 'utf8');
+  assert.match(api, /cacheControl: 'public, max-age=604800'/);
+  assert.match(api, /cacheControl: 'private, max-age=86400'/);
+});

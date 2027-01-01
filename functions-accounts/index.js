@@ -11,9 +11,10 @@ const onCall = handler => appCheckedCall(plainOnCall, handler);
 
 initializeApp();
 
+// Up to 10 instances for busy moments; idle instances cost nothing (no minimum instances).
 setGlobalOptions({
   region: "asia-south1",
-  maxInstances: 5
+  maxInstances: 10
 });
 
 const ROLES = ["user", "admin", "super-admin"];

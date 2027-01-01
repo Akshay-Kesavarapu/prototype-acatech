@@ -161,9 +161,14 @@ function renderDmsInbox(mount) {
     if (mount.querySelector('details[open]') || document.querySelector('.modal-overlay')) return;
     const firstIds = new Set(rows.map(row => row.id));
     const older = chats.slice(50).filter(row => !firstIds.has(row.id));
-    chats = [...rows.map(row => ({ ...row, blocked: isBlockedPerson(row.otherId) })), ...older];
+    // "Blocked" comes from the people list once it is loaded; until then keep what the server said.
+    const peopleReady = myPeopleList.uid === me()?.id && !myPeopleList.failed;
+    const serverSaid = new Map(chats.map(row => [row.id, row.blocked === true]));
+    chats = [...rows.map(row => ({ ...row, blocked: peopleReady ? isBlockedPerson(row.otherId) : serverSaid.get(row.id) || false })), ...older];
     drawList();
   };
+  // Load the blocked/muted people list as soon as DMs open, so live updates label rows correctly.
+  loadMyPeopleList();
   API.watchMyJobChats(50, applyLive, () => { if (current()) startFallback(); })
     .then(stop => {
       if (typeof stop !== 'function') { if (current()) startFallback(); return; }   // no live listener

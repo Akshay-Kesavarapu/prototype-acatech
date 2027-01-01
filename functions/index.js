@@ -12,9 +12,10 @@ const onCall = handler => appCheckedCall(plainOnCall, handler);
 initializeApp();
 
 // Deploy these functions in Mumbai.
+// Up to 10 instances for busy moments; idle instances cost nothing (no minimum instances).
 setGlobalOptions({
   region: "asia-south1",
-  maxInstances: 5
+  maxInstances: 10
 });
 
 // Updates the server-written profile record, if the person has one yet. A person who has

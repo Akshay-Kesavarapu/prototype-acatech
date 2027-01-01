@@ -79,6 +79,9 @@ firebase deploy --only firestore:indexes --project hiretrainers-acatechnologies
 - It adds the collection-group indexes the daily lookups need (`applications.status`,
   `files.deleting`). It also turns on the TTL policies (`items.expireAt` for notifications,
   `feeds.expireAt` for caches). New indexes and TTL policies can take some minutes to build.
+- It turns off indexing for big text fields nobody searches by: job `template`, message
+  `text`, training `content`/`schedule`, request `content`/`schedule`, report `details`,
+  group `description`, and the cache arrays `items`/`entries`.
 - Firebase may ask to delete indexes that are live but not in the file. The old
   `applications.chatDeleteAfter` override is no longer used, so deleting it is safe. If it
   lists anything else, answer **No** and check first.

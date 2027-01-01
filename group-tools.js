@@ -91,7 +91,7 @@ function showExitGroup(gid) {
    and results filter instantly as the person types: every word must appear somewhere in the
    post (title, text, skills, location, pay, poster or Job ID). Matches are highlighted and
    tapping a result jumps to that post in the group. */
-let groupSearch = null;             // { gid, query, posts, cursor, done, loading, error, session }
+let groupSearch = null;             // { gid, query, posts, chunk, done, loading, error, session }
 const groupSearchCache = {};        // gid -> { posts, at } reused for 2 minutes
 const GROUP_SEARCH_CACHE_MS = 2 * 60 * 1000;
 const GROUP_SEARCH_SHOW = 50;
@@ -101,7 +101,7 @@ function showGroupSearch(gid) {
   if (!group || !isGroupMember(group)) return;
   const cached = groupSearchCache[gid];
   const fresh = cached && Date.now() - cached.at < GROUP_SEARCH_CACHE_MS;
-  groupSearch = { gid, query: '', posts: fresh ? cached.posts : [], cursor: null, done: Boolean(fresh), loading: false, error: '', session: STATE, shown: GROUP_SEARCH_SHOW };
+  groupSearch = { gid, query: '', posts: fresh ? cached.posts : [], chunk: 0, done: Boolean(fresh), loading: false, error: '', session: STATE, shown: GROUP_SEARCH_SHOW };
   redrawGroupSearchPane(gid);
   if (!fresh) loadGroupSearchIndex();
   setTimeout(() => document.getElementById('group-search-box')?.focus(), 30);
@@ -123,13 +123,13 @@ async function loadGroupSearchIndex() {
   if (!state || state.loading || state.done) return;
   state.loading = true;
   while (groupSearch === state && !state.done) {
-    const response = await API.searchGroupJobs(state.gid, '', state.cursor, { index: true });
+    const response = await API.searchGroupJobs(state.gid, '', null, { index: true, chunk: state.chunk });
     if (groupSearch !== state || STATE !== state.session) return;
     if (!response.ok) { state.error = response.error; break; }
     const known = new Set(state.posts.map(job => job.id));
     state.posts.push(...response.jobs.filter(job => !known.has(job.id)));
-    state.cursor = response.nextCursor;
-    state.done = !state.cursor;
+    state.chunk = response.nextChunk;
+    state.done = state.chunk === null;
     drawGroupSearchResults();
   }
   state.loading = false;
@@ -227,7 +227,7 @@ function wireGroupSearch(pane) {
 // briefly highlights it, like WhatsApp does.
 async function jumpToGroupPost(gid, job) {
   const session = STATE;
-  rememberJobs([job]);
+  // The search copy is compact, so the full post is loaded through the group feed below.
   groupSearch = null;
   const pane = document.getElementById('groups-detail-pane');
   if (!pane) return;

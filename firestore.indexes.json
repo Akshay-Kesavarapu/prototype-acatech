@@ -196,6 +196,56 @@
       "fieldPath": "expireAt",
       "ttl": true,
       "indexes": []
+    },
+    {
+      "collectionGroup": "jobs",
+      "fieldPath": "template",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "messages",
+      "fieldPath": "text",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "trainings",
+      "fieldPath": "content",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "trainings",
+      "fieldPath": "schedule",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "trainingRequests",
+      "fieldPath": "content",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "trainingRequests",
+      "fieldPath": "schedule",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "reports",
+      "fieldPath": "details",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "groups",
+      "fieldPath": "description",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "feeds",
+      "fieldPath": "items",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "feeds",
+      "fieldPath": "entries",
+      "indexes": []
     }
   ]
 }

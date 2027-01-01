@@ -561,10 +561,10 @@
 
     // With { index: true } the server returns the group's live posts (200 a page) for
     // filtering on this device as the person types.
-    async searchGroupJobs(groupId, query, cursor, { index = false } = {}) {
+    async searchGroupJobs(groupId, query, cursor, { index = false, chunk = 0 } = {}) {
       try {
-        const result = await callServer('searchGroupJobs', { groupId, ...(index ? { index: true } : { query }), ...(cursor ? { cursor } : {}) });
-        return { ok: true, jobs: result.jobs || [], nextCursor: result.nextCursor || null };
+        const result = await callServer('searchGroupJobs', { groupId, ...(index ? { index: true, chunk } : { query }), ...(cursor ? { cursor } : {}) });
+        return { ok: true, jobs: result.jobs || [], nextCursor: result.nextCursor || null, nextChunk: result.nextChunk ?? null };
       } catch (error) { return { ok: false, error: error?.message || 'Could not search this group.' }; }
     },
 
@@ -619,8 +619,9 @@
           if (!jobData.requestId) throw new Error('Please try posting again.');
           const uidNow = auth?.currentUser?.uid || currentUserId;
           if (!uploadedJobFiles.has(jobData.requestId)) {
+            // Browsers keep a downloaded attachment for a day (it never changes), saving download cost.
             await storageApi.uploadBytes(
-              storageApi.ref(storage, `jobFiles/${uidNow}/${jobData.requestId}`), file, { contentType });
+              storageApi.ref(storage, `jobFiles/${uidNow}/${jobData.requestId}`), file, { contentType, cacheControl: 'private, max-age=86400' });
             uploadedJobFiles.add(jobData.requestId);
           }
           attachmentName = file.name;
@@ -717,8 +718,9 @@
           if (!['image/jpeg', 'image/png'].includes(file.type)) throw new Error('The icon must be a JPG or PNG image.');
           if (!file.size || file.size > 1024 * 1024) throw new Error('The icon must be at most 1 MB.');
           const fileName = 'icon_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+          // A new icon gets a new file name, so browsers may keep each icon for a week.
           await storageApi.uploadBytes(storageApi.ref(storage, `groupIcons/${groupId}/${fileName}`), file,
-            { contentType: file.type });
+            { contentType: file.type, cacheControl: 'public, max-age=604800' });
           payload.iconFileName = fileName;
         } else if (changes.removeIcon) {
           payload.removeIcon = true;

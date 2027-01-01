@@ -134,22 +134,45 @@ test('job labels distinguish equal titles, support existing jobs, and failed pre
 });
 
 // ── WhatsApp-style search (owner rule, 1 Jan 2027) ───────────────────────────
-test('search index: members (and staff) get every live post 200 at a time; outsiders get nothing', async () => {
-  for (let i = 0; i < 250; i++) world.seed(`jobs/p${String(i).padStart(3, '0')}`, { groupId: 'g', title: `Post ${i}`, removed: false, createdAt: Date.now() - i * 1000, posterId: 'poster' });
+// Cost plan item 7: a shared, chunked search index per group.
+test('search index: members get every live post from a few shared index documents; outsiders get nothing', async () => {
+  for (let i = 0; i < 250; i++) world.seed(`jobs/p${String(i).padStart(3, '0')}`, { groupId: 'g', title: `Post ${i}`, removed: false, createdAt: Date.now() - i * 1000, updatedAt: Date.now() - i * 1000, posterId: 'poster' });
   world.seed('jobs/gone', { groupId: 'g', title: 'Removed', removed: true, createdAt: Date.now() });
   world.seed('jobs/other', { groupId: 'other', title: 'Other group', removed: false, createdAt: Date.now() });
-  const first = await fns.searchGroupJobs(call({ groupId: 'g', index: true }));
-  assert.equal(first.jobs.length, 200);
-  assert.ok(first.nextCursor);
-  const second = await fns.searchGroupJobs(call({ groupId: 'g', index: true, cursor: first.nextCursor }));
-  assert.equal(second.jobs.length, 50);
-  assert.equal(second.nextCursor, null);
-  const ids = [...first.jobs, ...second.jobs].map(job => job.id);
+  const all = async () => {
+    const ids = []; let chunk = 0;
+    do { const page = await fns.searchGroupJobs(call({ groupId: 'g', index: true, chunk })); ids.push(...page.jobs.map(job => job.id)); chunk = page.nextChunk; } while (chunk !== null);
+    return ids;
+  };
+  const ids = await all();
   assert.equal(new Set(ids).size, 250);
   assert.ok(!ids.includes('gone') && !ids.includes('other'));
+  world.reads = 0;
+  assert.equal((await all()).length, 250);                 // reopened within 2 minutes
+  assert.ok(world.reads < 10, `reopening read ${world.reads}`);   // not 250
   await expectCode(fns.searchGroupJobs(asUser('outsider', { data: { groupId: 'g', index: true } })), 'permission-denied', 'JOIN_REQUIRED');
 });
 
+test('search index: big posts are split into several documents, and changes show after the refresh', async () => {
+  const text = 'x'.repeat(4000);
+  for (let i = 0; i < 400; i++) world.seed(`jobs/b${String(i).padStart(3, '0')}`, { groupId: 'g', title: `Big ${i}`, template: text, removed: false, createdAt: Date.now() - 600000 - i * 1000, updatedAt: Date.now() - 600000 - i * 1000, posterId: 'poster' });
+  const first = await fns.searchGroupJobs(call({ groupId: 'g', index: true }));
+  assert.ok(first.chunks >= 2, `chunks ${first.chunks}`);
+  // A new post and a removal, seen after the 2-minute refresh, reading only what changed.
+  world.seed('jobs/fresh', { groupId: 'g', title: 'Fresh AWS post', removed: false, createdAt: Date.now(), updatedAt: Date.now(), posterId: 'poster' });
+  Object.assign(world.get('jobs/b000'), { removed: true, updatedAt: Date.now() });
+  const real = Date.now;
+  try {
+    Date.now = () => real() + 3 * 60000;
+    world.reads = 0;
+    const ids = []; let chunk = 0;
+    do { const page = await fns.searchGroupJobs(call({ groupId: 'g', index: true, chunk })); ids.push(...page.jobs.map(job => job.id)); chunk = page.nextChunk; } while (chunk !== null);
+    assert.ok(ids.includes('fresh'));
+    assert.ok(!ids.includes('b000'));
+    assert.equal(ids.length, 400);
+    assert.ok(world.reads < 40, `refresh read ${world.reads}`);   // not 400
+  } finally { Date.now = real; }
+});
 function searchContext(posts, query) {
   const source = fs.readFileSync('group-tools.js', 'utf8');
   const escHtml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
