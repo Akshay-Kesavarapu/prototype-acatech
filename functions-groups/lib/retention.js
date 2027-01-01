@@ -13,11 +13,21 @@ const firstPublication = job => {
   const dates = [job.firstPostedAt, ...(Array.isArray(job.postedTimes) ? job.postedTimes : []), job.createdAt].map(millis).filter(n => n > 0);
   return dates.length ? Math.min(...dates) : millis(job.lastActivity);
 };
-const jobDeadline = job => {
-  const original = firstPublication(job);
-  const derived = original ? original + 60 * DAY : 0;
-  return millis(job.expiresAt) ? Math.min(derived || Infinity, millis(job.expiresAt)) : derived;
+// Owner rule (1 Jan 2027): a job is removed after 60 days WITHOUT ACTIVITY. Activity = the
+// job being posted or reposted, a new application, the poster accepting/rejecting an
+// applicant, or the poster sending interview slots. Chat messages and free edits are NOT
+// activity. Each activity stores lastActivity and expiresAt = lastActivity + 60 days
+// (jobActivity below); the deadline is the latest of those, so older records migrate safely.
+const JOB_QUIET_MS = 60 * DAY;
+const lastJobActivity = job => {
+  const dates = [job.lastActivity, job.firstPostedAt, job.createdAt, ...(Array.isArray(job.postedTimes) ? job.postedTimes : [])].map(millis).filter(n => n > 0);
+  return dates.length ? Math.max(...dates) : 0;
 };
+const jobDeadline = job => {
+  const last = lastJobActivity(job);
+  return Math.max(last ? last + JOB_QUIET_MS : 0, millis(job.expiresAt));
+};
+const jobActivity = now => ({ lastActivity: now, expiresAt: now + JOB_QUIET_MS });
 const jobExpired = (job, now = Date.now()) => !jobDeadline(job) || jobDeadline(job) <= now;
 const assertJobLive = job => {
   if (job.removed || jobExpired(job)) throw new HttpsError('failed-precondition', 'This job has expired or was removed.', { reason: 'JOB_EXPIRED' });
@@ -42,4 +52,4 @@ async function attempt(summary, path, expiry, action) {
     return false;
   }
 }
-module.exports = { DAY, millis, cacheBirth, firstPublication, jobDeadline, jobExpired, assertJobLive, documents, all, attempt };
+module.exports = { DAY, JOB_QUIET_MS, millis, cacheBirth, firstPublication, lastJobActivity, jobActivity, jobDeadline, jobExpired, assertJobLive, documents, all, attempt };

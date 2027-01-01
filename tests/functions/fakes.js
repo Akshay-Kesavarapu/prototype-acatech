@@ -406,7 +406,7 @@ function anonymous(data = {}) { return { auth: null, app: { appId: "test-app" },
 function addUser(uid, { role = "user", status = "active", verified = true, joinedGroups } = {}) {
   world.addAuthUser(uid, { emailVerified: verified, customClaims: { role } });
   world.seed(`users/${uid}`, {
-    uid, role, status, email: `${uid}@example.com`, phone: '9876543210', termsVersion: '2026-12-20', ...(joinedGroups ? { joinedGroups } : {})
+    uid, role, status, email: `${uid}@example.com`, phone: '9876543210', termsVersion: '2027-01-01', ...(joinedGroups ? { joinedGroups } : {})
   });
 }
 

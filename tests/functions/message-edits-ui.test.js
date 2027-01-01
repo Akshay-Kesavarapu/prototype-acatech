@@ -3,15 +3,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('app.js', 'utf8');
-test('the client edit window and displayed job deadline follow original server timestamps', () => {
+test('the client edit window follows the server time; the job countdown follows the latest activity', () => {
   const context = vm.createContext({ JOB_LIFETIME_DAYS: 60, Date });
   vm.runInContext(source.slice(source.indexOf('function canEditMessage('), source.indexOf('function openChatMessageEditor(')), context);
   vm.runInContext(source.slice(source.indexOf('function jobDaysRemaining('), source.indexOf('function fmtFileSize(')), context);
   assert.equal(context.canEditMessage(Date.now() - 3600000), true);
   assert.equal(context.canEditMessage(Date.now() - 7200000), false);
   assert.equal(context.canEditMessage(Date.now() + 1000), false);
-  const remaining = context.jobDaysRemaining({ firstPostedAt: Date.now() - 59 * 86400000, createdAt: Date.now(), lastActivity: Date.now() });
-  assert.ok(remaining > 0.99 && remaining <= 1);
+  // Owner rule (1 Jan 2027): 60 days from the latest activity, not from first posting.
+  const quiet = context.jobDaysRemaining({ firstPostedAt: Date.now() - 59 * 86400000, createdAt: Date.now() - 59 * 86400000, lastActivity: Date.now() - 59 * 86400000 });
+  assert.ok(quiet > 0.99 && quiet <= 1);
+  const busy = context.jobDaysRemaining({ firstPostedAt: Date.now() - 59 * 86400000, createdAt: Date.now() - 59 * 86400000, lastActivity: Date.now() - 86400000 });
+  assert.ok(busy > 58.99 && busy <= 59);
 });
 test('stale live snapshots cannot overwrite a more recently edited message or move it', () => {
   const context = vm.createContext({ chatLive: { messages: [{ id: 'old', sentAt: 1, text: 'Corrected', editedAt: 100 }, { id: 'new', sentAt: 2, text: 'Reply' }] } });

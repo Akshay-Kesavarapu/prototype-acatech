@@ -151,10 +151,11 @@ test("resolve a job report: remove needs a reason, removes the job and tells the
   await expectCode(fns.resolveReport(staff({ reportId, note: "Fake job", jobAction: "remove" })), "invalid-argument");
   await fns.resolveReport(staff({ reportId, note: "Fake job", jobAction: "remove", removeReason: "Misleading post" }));
   assert.equal(world.get(`jobs/${jobId}`), undefined);
-  assert.equal(world.get(`reports/${reportId}`).status, "closed");
+  assert.equal(world.get(`reports/${reportId}`), undefined);   // reports go with the job (owner rule)
   assert.ok(world.list("notifications/poster/items").some(n => n.data.type === "job_removed"));
-  const told = world.list("notifications/a1/items").find(n => n.data.type === "report_resolved");
-  assert.match(told.data.message, /the job was removed/);
+  const told = world.list("notifications/a1/items").filter(n => n.data.type === "report_resolved");
+  assert.equal(told.length, 1);
+  assert.match(told[0].data.message, /the job was removed/);
   assert.ok(world.list("auditLog").some(e => e.data.action === "resolveReport"));
 });
 

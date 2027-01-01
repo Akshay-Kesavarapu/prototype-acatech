@@ -8,11 +8,14 @@ const run = () => fns.dailyCleanup({});
 beforeEach(() => { world.reset(); for (const uid of ['p', 'a', 'b']) addUser(uid); });
 const job = (id, extra = {}) => world.seed(`jobs/${id}`, { posterId: 'p', title: id, createdAt: Date.now(), removed: false, closed: false, ...extra });
 
-test('legacy mutable activity cannot hide an old job when publication fields are missing', async () => {
-  world.seed('jobs/legacy', { posterId: 'p', title: 'Legacy', removed: false, lastActivity: Date.now() });
+test('an old record with no dates at all is judged by when it was created; recent activity keeps another', async () => {
+  world.seed('jobs/legacy', { posterId: 'p', title: 'Legacy', removed: false });
   world.createdTimes.set('jobs/legacy', Date.now() - 61 * DAY);
+  world.seed('jobs/busy', { posterId: 'p', title: 'Busy', removed: false, lastActivity: Date.now() });
+  world.createdTimes.set('jobs/busy', Date.now() - 61 * DAY);
   await run();
   assert.equal(world.get('jobs/legacy'), undefined);
+  assert.ok(world.get('jobs/busy'));
 });
 
 test('daily cleanup expires notifications for inactive users and keeps only the newest 50 with the correct unread count', async () => {
@@ -25,7 +28,8 @@ test('daily cleanup expires notifications for inactive users and keeps only the 
   assert.equal(world.get('notifications/a/items/expired'), undefined);
   assert.equal(world.get('notifications/a').unread, 25);
 });
-test('unresolved report expiry uses submission time and reopening cannot extend it', async () => {
+// Owner rule (1 Jan 2027): no age limit on reports; they go only with their job.
+test('reports have no age limit while their job exists, and are swept once the job is gone', async () => {
   job('j');
   const submitted = Date.now() - 181 * DAY;
   world.seed('reports/a_job_j', { id: 'a_job_j', targetType: 'job', jobId: 'j', reporterId: 'a', status: 'closed', createdAt: submitted, submittedAt: submitted });
@@ -34,15 +38,18 @@ test('unresolved report expiry uses submission time and reopening cannot extend 
   assert.equal(world.get('reports/a_job_j').submittedAt, submitted);
   assert.equal(world.get('reports/a_job_j').status, 'open');
   await run();
-  assert.equal(world.list('reports').length, 0);
+  assert.equal(world.list('reports').length, 2);   // the reopened report + the archived closed one
   assert.ok(world.get('jobs/j'));
-});
-test('completed summaries expire one year after completion and current summaries remain', async () => {
-  world.seed('users/a/learningHistory/old', { completedAt: Date.now() - 366 * DAY });
-  world.seed('users/a/learningHistory/current', { completedAt: Date.now() - 364 * DAY });
+  world.seed('reports/orphan', { id: 'orphan', targetType: 'job', jobId: 'gone', status: 'open', createdAt: Date.now() });
   await run();
-  assert.equal(world.get('users/a/learningHistory/old'), undefined);
-  assert.ok(world.get('users/a/learningHistory/current'));
+  assert.equal(world.get('reports/orphan'), undefined);
+  assert.ok(world.get('reports/a_job_j'));
+});
+test('completed training summaries are kept (no one-year limit)', async () => {
+  world.seed('users/a/learningHistory/old', { completedAt: Date.now() - 800 * DAY, title: 'Old course' });
+  await run();
+  assert.ok(world.get('users/a/learningHistory/old'));
+  assert.equal((await fns.getMyLearning(asUser('a'))).completed.length, 1);
 });
 test('training deletion removes duplicate course content from approved requests while preserving decision history', async () => {
   world.seed('trainings/t', { title: 'Course', requestId: 'r', endAt: Date.now() - 1000 });
@@ -54,7 +61,7 @@ test('training deletion removes duplicate course content from approved requests 
   assert.equal(history.title, 'Course'); assert.equal(history.createdAt, createdAt); assert.equal(history.status, 'approved');
   for (const field of ['content', 'schedule', 'demoUrl', 'trainerPhone']) assert.equal(history[field], undefined);
   assert.ok(history.courseDeletedAt);
-  assert.equal(world.get('trainings/t'), undefined);
+  assert.equal(world.get('trainings/t').status, 'completed');
 });
 test('notification cleanup discovers legacy documents without an indexed arrival timestamp', async () => {
   world.seed('notifications/a/items/old', { read: false });
@@ -94,8 +101,8 @@ test('expired security markers are removed only after Auth is gone; stale tokens
 test('one failed job purge does not delay another and original expiry survives retries; staff receive an alert', async () => {
   addUser('admin', { role: 'admin' });
   const expiry = Date.now() - DAY;
-  job('failed', { firstPostedAt: expiry - 60 * DAY, expiresAt: expiry });
-  job('good', { firstPostedAt: expiry - 60 * DAY, expiresAt: expiry });
+  job('failed', { createdAt: expiry - 60 * DAY, firstPostedAt: expiry - 60 * DAY, expiresAt: expiry });
+  job('good', { createdAt: expiry - 60 * DAY, firstPostedAt: expiry - 60 * DAY, expiresAt: expiry });
   world.failRecursiveDeletePaths = new Set(['jobs/failed']);
   const result = await run();
   assert.ok(result.failed.includes('jobs/failed'));
@@ -116,9 +123,9 @@ test('missing source parents are reconciled even without queue records or thread
   for (const path of ['jobs/missing/threads/a/messages/m', 'jobs/missing/interviewPrivate/config', 'users/a/jobChats/7_missing_a', 'trainings/missing/payments/p', 'trainings/missing/private/link']) assert.equal(world.get(path), undefined);
   assert.equal(world.get('paymentRecords/7_missing_p').receipt, 'keep');
 });
-test('account restoration cannot restart an expired job lifetime', async () => {
+test('restoring an account is not activity: an expired job stays expired', async () => {
   const expiry = Date.now() - DAY;
-  job('j', { firstPostedAt: expiry - 60 * DAY, expiresAt: expiry, posterDeletionPending: true, closed: true, closedBeforePosterDeletion: false });
+  job('j', { createdAt: expiry - 60 * DAY, firstPostedAt: expiry - 60 * DAY, expiresAt: expiry, posterDeletionPending: true, closed: true, closedBeforePosterDeletion: false });
   Object.assign(world.get('users/p'), { status: 'deletion_pending', deleteAfter: Date.now() + DAY });
   await fns.cancelAccountDeletion(asUser('p'));
   assert.equal(world.get('jobs/j').closed, true);
@@ -127,8 +134,8 @@ test('account restoration cannot restart an expired job lifetime', async () => {
   await run();
   assert.equal(world.get('jobs/j'), undefined);
 });
-test('linking an attachment to a newer job cannot retain it beyond the original job lifetime; personal Drive stays separate', async () => {
-  job('old', { firstPostedAt: Date.now() - 61 * DAY, attachment: { path: 'jobFiles/p/shared' } });
+test('linking an attachment to a newer job cannot keep it after the old job is removed; personal Drive stays separate', async () => {
+  job('old', { createdAt: Date.now() - 61 * DAY, firstPostedAt: Date.now() - 61 * DAY, attachment: { path: 'jobFiles/p/shared' } });
   job('new', { attachment: { path: 'jobFiles/p/shared' } });
   world.files['jobFiles/p/shared'] = { timeCreated: new Date(Date.now() - 61 * DAY).toISOString() };
   world.files['drive/a/resume'] = { timeCreated: new Date(Date.now() - 61 * DAY).toISOString() };

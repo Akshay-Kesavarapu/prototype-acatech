@@ -22,7 +22,7 @@ function seedJob(id, fields = {}) {
   });
 }
 
-test("all removed jobs are processed daily, keeping reports without retaining jobs", async () => {
+test("all removed jobs are processed daily, and their reports go with them", async () => {
   const old = Date.now() - 30 * DAY;
   for (let i = 0; i < 210; i++) {
     seedJob(`r${i}`, { removed: true, removedAt: old + i });
@@ -33,7 +33,7 @@ test("all removed jobs are processed daily, keeping reports without retaining jo
   const summary = await run();
   assert.equal(summary.jobsDeleted, 211);
   assert.equal(world.get('jobs/r0'), undefined);
-  assert.ok(world.get('reports/rep0'));
+  assert.equal(world.get('reports/rep0'), undefined);   // owner rule, 1 Jan 2027
   assert.equal((await run()).jobsDeleted, 0);
   assert.equal(world.get('jobs/late'), undefined);
 });

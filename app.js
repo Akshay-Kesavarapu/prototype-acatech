@@ -470,7 +470,8 @@ const COIN_POST_COST    = 1;
 const POST_MAX_CHARS    = 2000;
 const PHOTO_MAX_BYTES   = 300 * 1024;        // 300 KB
 const UPLOAD_MAX_BYTES  = 10 * 1024 * 1024;  // 10 MB
-// A job expires 60 days after first publication, regardless of later activity.
+// A job is removed after 60 days without activity (owner rule, 1 Jan 2027). Activity = posting,
+// repost, a new application, accept/reject, sending interview slots. Chat and edits do not count.
 const JOB_LIFETIME_DAYS = 60;
 const WARN_DAYS         = 5;
 
@@ -771,10 +772,11 @@ function timeAgoShort(ts) {
   return days + 'd';
 }
 
+// Same as jobDeadline on the server: the latest activity + 60 days (or the stored expiresAt).
 function jobDaysRemaining(job) {
-  const times = [job.firstPostedAt, ...(Array.isArray(job.postedTimes) ? job.postedTimes : []), job.createdAt].map(Number).filter(n => n > 0);
-  const first = times.length ? Math.min(...times) : Number(job.lastActivity) || 0;
-  const deadline = Math.min(Number(job.expiresAt) || Infinity, first + JOB_LIFETIME_DAYS * 86400000);
+  const times = [job.lastActivity, job.firstPostedAt, ...(Array.isArray(job.postedTimes) ? job.postedTimes : []), job.createdAt].map(Number).filter(n => n > 0);
+  const last = times.length ? Math.max(...times) : 0;
+  const deadline = Math.max(last ? last + JOB_LIFETIME_DAYS * 86400000 : 0, Number(job.expiresAt) || 0);
   return Math.max(0, (deadline - Date.now()) / 86400000);
 }
 
@@ -3516,7 +3518,7 @@ function renderPostingDetail(pane, pid) {
     </div>
     <div class="detail-meta">${spotsText(job)}</div>
     <div class="countdown ${isLowActivity ? 'warn' : ''}" style="margin-top:4px">
-      ${remainingDays} days remaining before auto-removal
+      Removed in ${remainingDays} days if there is no activity
     </div>
   </div>
 

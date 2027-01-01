@@ -18,7 +18,7 @@ setGlobalOptions({
 
 const ROLES = ["user", "admin", "super-admin"];
 // Version of terms.html and privacy.html. Keep in step with TERMS_VERSION in auth.js.
-const TERMS_VERSION = "2026-12-20";
+const TERMS_VERSION = "2027-01-01";
 
 // Old layout (test data only): staff had their own collections. They are read once, to carry
 // a person's details into their users/{uid} record, and are never written or deleted here.

@@ -13,7 +13,7 @@ test('verified users cannot post until phone and current Terms are saved', async
   profile.phone = '9876543210';
   profile.termsVersion = 'old';
   await expectCode(fns.createJob(asUser('u1', { data: { title: 'Test' } })), 'failed-precondition', 'ACCOUNT_INCOMPLETE');
-  profile.termsVersion = '2026-12-20';
+  profile.termsVersion = '2027-01-01';
   assert.equal((await fns.createJob(asUser('u1', { data: { title: 'Test' } }))).success, true);
 });
 

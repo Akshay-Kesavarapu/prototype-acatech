@@ -32,9 +32,14 @@ test('withdrawal immediately releases the future slot atomically; five-day clean
   assert.equal(world.get('jobs/job/interviewSlots/current').slots[slotId].booked, true);
 });
 
-test('interview dates cannot outlive the original job deadline', async () => {
-  world.get('jobs/job').firstPostedAt = Date.now() - 59 * 86400000;
-  await expectCode(invite(), 'invalid-argument');
+// Owner rule (1 Jan 2027): sending interview slots is activity and restarts the job's 60 days.
+test('sending interview slots restarts the 60 days; slots must fall within them', async () => {
+  const old = Date.now() - 59 * 86400000;
+  Object.assign(world.get('jobs/job'), { createdAt: old, firstPostedAt: old, lastActivity: old, expiresAt: old + 60 * 86400000 });
+  await expectCode(invite({ dates: [date(61)] }), 'invalid-argument');
+  await invite();
+  assert.ok(world.get('jobs/job').expiresAt >= Date.now() + 59 * 86400000);
+  assert.ok(world.get('jobs/job').lastActivity > old);
 });
 
 test('only accepted applicants receive one compact invitation; retries do not duplicate it', async () => {

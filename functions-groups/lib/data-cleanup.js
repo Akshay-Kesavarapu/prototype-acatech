@@ -35,28 +35,14 @@ module.exports = function dataCleanup() {
           do { result = await trimNotifications(db, uid, now); } while (result.more);
         });
       }],
+      // Owner rule (1 Jan 2027): reports have no age limit; staff handle them, or they go with
+      // their job. This only sweeps reports whose job is already gone (removed before then).
       ['reports', async () => {
         for await (const doc of all(db.collection('reports'))) {
-          const data = doc.data(), submitted = millis(data.submittedAt) || millis(data.createdAt) || millis(doc.createTime);
-          const expiry = submitted + 180 * DAY;
-          if (expiry > now) continue;
-          await attempt(summary, doc.ref.path, expiry, async () => db.runTransaction(async tx => {
-            const current = await tx.get(doc.ref);
-            if (!current.exists) return;
-            const report = current.data();
-            if ((millis(report.submittedAt) || millis(report.createdAt) || millis(doc.createTime)) + 180 * DAY > now) return;
-            const appRef = report.targetType === 'chat' && report.jobId && report.applicantId
-              ? db.collection('jobs').doc(report.jobId).collection('applications').doc(report.applicantId) : null;
-            const app = appRef ? await tx.get(appRef) : null;
-            if (app?.exists && report.status === 'open') tx.update(appRef, { openReports: Math.max(0, (Number(app.data().openReports) || 0) - 1) });
-            tx.delete(doc.ref);
-          }));
-        }
-      }],
-      ['learningHistory', async () => {
-        for await (const doc of all(db.collectionGroup('learningHistory'))) {
-          const expiry = (millis(doc.data().completedAt) || millis(doc.createTime)) + 365 * DAY;
-          if (expiry <= now) await attempt(summary, doc.ref.path, expiry, () => doc.ref.delete());
+          const jobId = doc.data().jobId;
+          if (!jobId || typeof jobId !== 'string' || jobId.includes('/')) continue;
+          const job = await db.collection('jobs').doc(jobId).get();
+          if (!job.exists) await attempt(summary, doc.ref.path, null, () => doc.ref.delete());
         }
       }],
       ['feeds', async () => {

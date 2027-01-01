@@ -21,7 +21,7 @@ beforeEach(() => {
   seedJob();
 });
 
-test('UI deletion purges the whole job tree and DM copies, retaining reports and shared resumes', async () => {
+test('UI deletion purges the whole job tree, DM copies and its reports, keeping shared resumes', async () => {
   for (const [uid, status] of [['a1', 'applied'], ['a2', 'accepted'], ['a3', 'rejected'], ['a4', 'withdrawn']]) {
     seedApp(uid, status);
     world.seed(`jobs/j1/threads/${uid}/messages/m1`, { text: 'Hello' });
@@ -46,7 +46,7 @@ test('UI deletion purges the whole job tree and DM copies, retaining reports and
   assert.equal(world.files['jobFiles/poster/file'], undefined);
   assert.equal(world.get('feeds/jobs'), undefined);
   assert.equal(world.get('feeds/group_g1'), undefined);
-  assert.ok(world.get('reports/r1'));
+  assert.equal(world.get('reports/r1'), undefined);   // reports go with the job (owner rule, 1 Jan 2027)
   assert.ok(world.get('driveFiles/a1/files/resume'));
   assert.equal(world.get('groups/g1').postCount, 0);
   assert.equal(world.get('groups/g1').lastPostTitle, 'Previous job');
@@ -75,7 +75,7 @@ test('a partial UI deletion is retried by cleanup without duplicate notices or c
   assert.equal(notes('poster').length, 1);
 });
 
-test('daily cleanup removes just-ended trainings and removed jobs silently, leaving read-only chat waits intact', async () => {
+test('daily cleanup trims just-ended trainings and removes removed jobs silently, leaving read-only chat waits intact', async () => {
   Object.assign(world.get('jobs/j1'), { removed: true, removedAt: Date.now() - 1000 });
   seedApp('a1');
   seedJob('live');
@@ -90,7 +90,7 @@ test('daily cleanup removes just-ended trainings and removed jobs silently, leav
   assert.equal(summary.jobsDeleted, 1);
   assert.equal(summary.trainingsDeleted, 1);
   assert.equal(world.get('jobs/j1'), undefined);
-  assert.equal(world.get('trainings/t1'), undefined);
+  assert.equal(world.get('trainings/t1').status, 'completed');
   assert.ok(world.get('users/a1/learningHistory/t1'));
   assert.ok(world.get('trainings/future'));
   assert.ok(world.get('jobs/live/threads/a2/messages/m1'));
@@ -154,7 +154,7 @@ test('deletion reaches applicants beyond the first page and retains learning his
   for (let i = 0; i < 505; i++) { addUser(`learner_${i}`); world.seed(`trainings/large/enrollments/learner_${i}`, { status: 'joined' }); }
   await fns.dailyCleanup({});
   assert.equal(world.listGroup('learningHistory').length, 505);
-  assert.equal(world.get('trainings/large'), undefined);
+  assert.equal(world.get('trainings/large').status, 'completed');
 });
 
 test('cancellation clears waiting notices for withdrawn applicants without notifying them again', async () => {

@@ -13,8 +13,11 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('status', 'active') == 'active';
     }
 
+    // A job lives until 60 days after its latest activity (owner rule, 1 Jan 2027). The server
+    // keeps expiresAt = lastActivity + 60 days; older records fall back to their dates.
     function beforeDeadline(data) {
-      return data.get('expiresAt', data.get('firstPostedAt', data.get('createdAt', 0)) + 60 * 86400000) > request.time.toMillis();
+      return data.get('expiresAt', 0) > request.time.toMillis()
+        || data.get('lastActivity', data.get('createdAt', 0)) + 60 * 86400000 > request.time.toMillis();
     }
     function liveJob(jobId) {
       return exists(/databases/$(database)/documents/jobs/$(jobId))

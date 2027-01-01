@@ -2,17 +2,19 @@
 
 The current approved policy and implementation map are in [DATA-RETENTION.md](DATA-RETENTION.md).
 Deployment steps are in [DEPLOY-RETENTION-AND-EDITS.md](DEPLOY-RETENTION-AND-EDITS.md).
-These replace the earlier inactivity-based clock, 15-minute content cleanup and
-hourly upload cleanup described in historical notes.
+These replace the 15-minute content cleanup and hourly upload cleanup described in
+historical notes.
 
-- Jobs expire 60 days from first publication. Edits, activity, reposts and account
-  restoration cannot extend that deadline.
+- Jobs are removed after 60 days without activity (owner rule, 1 Jan 2027, which
+  replaced the 31 Dec "60 days from first publication" rule). Activity = posting, repost,
+  a new application, accept/reject, or sending interview slots. Chat messages and free
+  edits do not count. The backend removal notifies nobody.
 - Whole-job deletion removes applications, chat/interview data, inbox copies,
   poster attachments and cache references. Independent reports follow their own
   180-day period. The applicants' actual personal Drive files remain theirs.
 - Rejection/withdrawal releases future interview slots immediately and purges the
   application payload, booking and conversation after five days. A small no-reapply
-  receipt stays only until the job's fixed deadline.
+  receipt stays until the job itself is removed.
 - Ended courses are removed with private links and enrollments, including duplicate
   course content in approved requests. Payment records are preserved separately;
   limited Completed summaries expire one year after completion.

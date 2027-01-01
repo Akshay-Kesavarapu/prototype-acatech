@@ -417,7 +417,7 @@ async function syncFirebaseRole(firebaseUser, profile) {
 /* ───────────────────────── Auth state ───────────────────────── */
 
 // Version of terms.html and privacy.html. Keep in step with TERMS_VERSION in functions-accounts.
-const TERMS_VERSION = '2026-12-20';
+const TERMS_VERSION = '2027-01-01';
 // Same as REFERRAL_WINDOW_MS in functions-groups: a code can be added only in the first hour.
 const REFERRAL_WINDOW_MS = 60 * 60 * 1000;
 // Set when the sign-up tick box is ticked; sent with the next account save, then cleared.

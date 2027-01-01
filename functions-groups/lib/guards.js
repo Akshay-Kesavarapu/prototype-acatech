@@ -68,7 +68,7 @@ async function loadActiveProfile(uid, transaction, { allowIncomplete = false } =
   const snapshot = transaction ? await transaction.get(ref) : await ref.get();
   const profile = assertActiveProfile(snapshot);
   if (!allowIncomplete && !STAFF_ROLES.includes(profile.role) &&
-      (!/^[6-9]\d{9}$/.test(profile.phone || '') || profile.termsVersion !== '2026-12-20')) {
+      (!/^[6-9]\d{9}$/.test(profile.phone || '') || profile.termsVersion !== '2027-01-01')) {
     throw new HttpsError('failed-precondition', 'Finish your profile and accept the current Terms before continuing.', { reason: 'ACCOUNT_INCOMPLETE' });
   }
   return profile;

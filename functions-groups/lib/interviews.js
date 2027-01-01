@@ -2,7 +2,7 @@ const { HttpsError } = require('firebase-functions/v2/https');
 const { getFirestore } = require('firebase-admin/firestore');
 const { requireVerified, loadActiveProfile } = require('./guards');
 const { prepareInbox, writeInbox } = require('./dms');
-const { assertJobLive, jobDeadline } = require('./retention');
+const { assertJobLive, jobDeadline, jobActivity } = require('./retention');
 
 const HALF_HOUR = 30 * 60000;
 const id = (value, max = 257) => {
@@ -80,12 +80,18 @@ module.exports = function interviewFunctions({ onCall, notify, chatState, blockB
       if (!job.exists || job.data().posterId !== uid) throw new HttpsError('permission-denied', 'Only this job’s poster can invite applicants.');
       assertJobLive(job.data());
       if (!applications.docs.length) throw new HttpsError('failed-precondition', 'Accept at least one applicant before sending interview slots.');
+      const now = Date.now();
       if (existing.exists) {
         if (!reuse && existing.data().requestId !== requestId) throw new HttpsError('already-exists', 'Interview slots already exist for this job. Open an applicant chat to view them.');
+        // Sending the slots to newly accepted applicants is activity too (owner rule).
+        if (reuse) transaction.update(r.job, { ...jobActivity(now), updatedAt: now });
         return;
       }
       if (reuse) throw new HttpsError('failed-precondition', 'Set up interview dates first.');
-      if (Object.values(cleaned.slots).some(slot => slot.endAt > jobDeadline(job.data()))) throw new HttpsError('invalid-argument', 'Interview slots must finish before this job expires.');
+      // Sending interview slots is activity: the job's 60 days start again from now.
+      const renewed = { ...job.data(), ...jobActivity(now) };
+      if (Object.values(cleaned.slots).some(slot => slot.endAt > jobDeadline(renewed))) throw new HttpsError('invalid-argument', 'Interview slots must finish within 60 days.');
+      transaction.update(r.job, { ...jobActivity(now), updatedAt: now });
       transaction.create(r.plan, { requestId, posterId: uid, dates: cleaned.dates, startTime: cleaned.startTime, endTime: cleaned.endTime, slots: cleaned.slots, createdAt: Date.now() });
       transaction.create(r.config, { link: cleaned.link });
     });

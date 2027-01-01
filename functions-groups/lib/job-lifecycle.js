@@ -37,6 +37,23 @@ module.exports = ({ notify, bucketName }) => {
         if ((await tx.get(taskRef)).exists) tx.update(taskRef, { notified: true });
       });
     }
+    // Owner rule (1 Jan 2027): a job's reports go with the job. When a person removed the job
+    // (poster or staff), anyone whose report was still open is told the job was removed; the
+    // 60-day clean-up removes them silently.
+    await eachPage(db.collection('reports').where('jobId', '==', jobId).orderBy(FieldPath.documentId()), async report => {
+      const r = report.data();
+      if (data.notifyUsers && r.status === 'open' && r.reporterId) {
+        await db.runTransaction(async tx => {
+          const marker = taskRef.collection('notified').doc(`report_${report.id}`);
+          const [liveTask, sent] = await Promise.all([tx.get(taskRef), tx.get(marker)]);
+          if (!liveTask.exists || liveTask.data().purged || sent.exists) return;
+          tx.create(marker, { sent: true });
+          notify(tx, db, r.reporterId, { type: 'report_resolved', title: 'Your report was reviewed',
+            message: `Thank you. We reviewed your report about ${data.title || 'a job'}: the job was removed.`, jobId });
+        });
+      }
+      await report.ref.delete();
+    });
     // The removal flag blocks new applications/messages while this retryable purge runs.
     if (data.attachmentPath) await purgeJobAttachment(db, bucketName, data.attachmentPath);
     // Older preference-only inbox documents do not have a jobId field.
@@ -74,13 +91,15 @@ module.exports = ({ notify, bucketName }) => {
       if (!auto && !byStaff && data.posterId !== uid) throw new HttpsError('permission-denied', 'Only the poster or staff can remove this job.');
       if (auto?.quietSince && (data.posterDeletionPending || ['deletion_pending', 'deleting'].includes(poster?.data()?.status))) return null;
       if (auto?.quietSince && !data.removed && (Number(data.lastActivity) || 0) > auto.quietSince) return null;
+      // 60-day clean-up: activity that happened after the scan keeps the job (checked atomically).
+      if (auto?.recheckExpiry && !data.removed && !jobExpired(data)) return null;
       if (job.exists && !data.removed) {
         tx.update(ref, { removed: true, closed: true, removedAt: Date.now(), updatedAt: Date.now() });
         if (group?.exists) tx.update(groupRef, { postCount: Math.max(0, Number(group.data().postCount || 0) - 1), updatedAt: Date.now() });
       }
       if (!task.exists) {
         tx.create(taskRef, { posterId: data.posterId, title: data.title || '', groupId: data.groupId || null,
-          reason: reason || (auto?.quietSince ? 'Removed after 60 days without activity.' : 'Removed by the poster.'), attachmentPath: data.attachment?.path || '', createdAt: Number(data.removedAt) || Date.now(), notifyUsers: !auto, notified: false });
+          reason: reason || (auto?.quietSince || auto?.recheckExpiry ? 'Removed after 60 days without activity.' : 'Removed by the poster.'), attachmentPath: data.attachment?.path || '', createdAt: Number(data.removedAt) || Date.now(), notifyUsers: !auto, notified: false });
         if (byStaff) await writeAudit(tx, { actor, action: 'removeJob', targetType: 'job', targetId: jobId, detail: { reason, posterId: data.posterId } });
       }
       return { id: jobId, removed: true, removedAt: Date.now(), purged: true, attachment: null };

@@ -29,7 +29,7 @@ const body = startText => {
 
 test('resetting sign-up (after a failed attempt, sign-out, or cancel) forgets the Terms tick', () => {
   const context = vm.createContext({ sessionStorage: { removeItem() {} } });
-  vm.runInContext(`let termsAcceptedVersion = '2026-12-20'; let signupMethod, signupDraft, googleSignupProfile, signupResumeFile, completingAccount;
+  vm.runInContext(`let termsAcceptedVersion = '2027-01-01'; let signupMethod, signupDraft, googleSignupProfile, signupResumeFile, completingAccount;
     ${cut('function resetSignupState()')}`, context);
   vm.runInContext('resetSignupState()', context);
   assert.equal(vm.runInContext('termsAcceptedVersion', context), '');

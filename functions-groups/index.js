@@ -9,7 +9,7 @@ const { getStorage } = require("firebase-admin/storage");
 const { getAuth } = require("firebase-admin/auth");
 const { prepareInbox, writeInbox, inboxRef } = require('./lib/dms');
 const { CHAT_RETENTION_DAYS, createChatCleanup } = require('./lib/chat-cleanup');
-const { DAY, millis, cacheBirth, firstPublication, jobDeadline, jobExpired, assertJobLive, documents, all, attempt } = require('./lib/retention');
+const { DAY, JOB_QUIET_MS, millis, cacheBirth, firstPublication, jobActivity, jobDeadline, jobExpired, assertJobLive, documents, all, attempt } = require('./lib/retention');
 const { syncJobLabels } = require('./lib/message-edits');
 const { prepareRelease } = require('./lib/interview-release');
 const { purgeDriveFile } = require('./lib/file-cleanup');
@@ -889,7 +889,8 @@ exports.createJob = onCall(async (request) => {
       onBehalf,
       createdAt: now,
       firstPostedAt: now,
-      expiresAt: now + 60 * DAY_MS,
+      // Removed after 60 days without activity (see jobActivity in lib/retention.js).
+      expiresAt: now + JOB_QUIET_MS,
       // Every time this job was posted (first post, then each repost): one group message each.
       postedTimes: [now],
       // Any change to a job sets updatedAt; the cached feeds use it to pick up changes.
@@ -1368,8 +1369,9 @@ exports.createJobApplication = onCall(async (request) => {
       createdAt: FieldValue.serverTimestamp()
     });
 
+    // A new application is activity: the job's 60 days start again.
     transaction.update(jobRef, {
-      lastActivity: now,
+      ...jobActivity(now),
       updatedAt: now,
       applicantCount: FieldValue.increment(1)
     });
@@ -1501,8 +1503,8 @@ exports.decideApplication = onCall(async (request) => {
 
     release();
     transaction.update(applicationRef, changes);
-    // Activity is display metadata; it cannot extend expiresAt.
-    transaction.update(jobRef, { spotsFilled, lastActivity: now, updatedAt: now });
+    // Accepting or rejecting is activity: the job's 60 days start again.
+    transaction.update(jobRef, { spotsFilled, ...jobActivity(now), updatedAt: now });
     notify(transaction, db, applicantId, {
       type: decision === "accepted" ? "application_accepted" : "application_rejected",
       title: decision === "accepted" ? "Application accepted" : "Application not selected",
@@ -1685,11 +1687,11 @@ exports.repostJob = onCall(async (request) => {
       createdAt: now,
       postedTimes: [...earlierTimes, now].slice(-MAX_POSTED_TIMES),
       firstPostedAt: firstPublication(job),
-      expiresAt: jobDeadline(job),
+      // A repost is activity: the job's 60 days start again.
+      ...jobActivity(now),
       lastRepostAt: now,
       repostCount: (Number(job.repostCount) || 0) + 1,
       updatedAt: now,
-      lastActivity: now,
       closed: false,
       closedAt: null
     };
@@ -1715,7 +1717,7 @@ async function reconcileJobEdits(db, now, summary) {
 }
 const removeJobNow = (db, options) => jobLifecycle.remove(db, options);
 
-// Permanently removes the job and its related data, retaining independent reports.
+// Permanently removes the job and its related data, including its reports (owner rule, 1 Jan 2027).
 exports.removeJob = onCall(async (request) => {
   const uid = requireVerified(request);
   const jobId = cleanId(request.data?.jobId, "job");
@@ -2408,7 +2410,14 @@ exports.resolveReport = onCall(async (request) => {
 
   await db.runTransaction(async (transaction) => {
     const fresh = await transaction.get(reportRef);
-    if (fresh.data().status !== "open") throw new HttpsError("failed-precondition", "This report is already closed.");
+    // Removing the job deletes its reports (owner rule) and tells their reporters, so here only
+    // the staff action is recorded.
+    if (!fresh.exists && outcome === "job_removed") {
+      await writeAudit(transaction, { actor, action: "resolveReport", targetType: "report", targetId: reportId,
+        detail: { outcome, note, jobId: report.jobId, applicantId: report.applicantId || null } });
+      return;
+    }
+    if (!fresh.exists || fresh.data().status !== "open") throw new HttpsError("failed-precondition", "This report is already closed.");
     let applicationRef = null;
     let application = null;
     if (report.targetType === "chat") {
@@ -2820,12 +2829,12 @@ exports.getMyLearning = onCall(async (request) => {
   const items = await Promise.all(enrollments.docs.map(async doc => {
     const enrollment = doc.data();
     const trainingSnapshot = await db.collection("trainings").doc(enrollment.trainingId).get();
-    if (!trainingSnapshot.exists) return null;
+    if (!trainingSnapshot.exists || trainingSnapshot.data().status === "completed") return null;
     return { training: trainingSnapshot.data(), status: enrollment.status, joinedAt: Number(enrollment.joinedAt) || 0 };
   }));
-  // Trainings removed by the daily clean-up: a short record shown under "Completed".
+  // Finished trainings: a short record shown under "Completed" (kept, no age limit).
   const history = await db.collection("users").doc(uid).collection("learningHistory").limit(500).get();
-  const completed = history.docs.map(doc => ({ ...doc.data(), completedAt: millis(doc.data().completedAt) || millis(doc.createTime) })).filter(item => millis(item.completedAt) + 365 * DAY > Date.now()).sort((a, b) => (Number(b.completedAt) || 0) - (Number(a.completedAt) || 0));
+  const completed = history.docs.map(doc => ({ ...doc.data(), completedAt: millis(doc.data().completedAt) || millis(doc.createTime) })).sort((a, b) => (Number(b.completedAt) || 0) - (Number(a.completedAt) || 0));
   return { success: true, items: items.filter(Boolean).sort((a, b) => b.joinedAt - a.joinedAt), completed };
 });
 
@@ -2886,8 +2895,9 @@ async function deleteRefs(db, refs) {
 }
 
 async function deleteExpiredJobs(db, now, summary) {
-  // Scan the source, not a retry queue or a mutable activity timestamp. Legacy
-  // records receive the same immutable deadline from their earliest publication.
+  // Jobs are removed after 60 days without activity (owner rule, 1 Jan 2027). Backend clean-up
+  // tells nobody (owner rule): removeJobNow with "auto" sends no notices. Older records get
+  // expiresAt brought up to their latest activity.
   const seen = new Set();
   const due = documents(db.collection('jobs').where('expiresAt', '<', now + 1).orderBy('expiresAt', 'asc'));
   for (const source of [due, all(db.collection('jobs'))]) for await (const doc of source) {
@@ -2897,15 +2907,16 @@ async function deleteExpiredJobs(db, now, summary) {
     if (data.removed) continue;
     const evidence = [firstPublication(data), millis(doc.createTime)].filter(at => at > 0);
     const first = evidence.length ? Math.min(...evidence) : 0;
-    const expiry = Math.min(jobDeadline(data) || Infinity, first + 60 * DAY);
+    const expiry = jobDeadline({ ...data, firstPostedAt: data.firstPostedAt || first }) || (first ? first + JOB_QUIET_MS : 0);
     await attempt(summary, doc.ref.path, expiry, async () => {
       if (expiry <= now) {
-        await removeJobNow(db, { jobId: doc.id, uid: 'system', auto: {}, reason: 'The 60-day job lifetime ended.' });
-        summary.jobsRemoved++;
+        // recheckExpiry: inside the removal transaction, activity after the scan keeps the job.
+        const removed = await removeJobNow(db, { jobId: doc.id, uid: 'system', auto: { recheckExpiry: true }, reason: 'Removed after 60 days without activity.' });
+        if (removed) summary.jobsRemoved++;
       } else if (data.firstPostedAt !== first || data.expiresAt !== expiry) {
         await db.runTransaction(async tx => {
           const current = await tx.get(doc.ref);
-          if (current.exists && !current.data().removed) tx.update(doc.ref, { firstPostedAt: first, expiresAt: expiry });
+          if (current.exists && !current.data().removed) tx.update(doc.ref, { firstPostedAt: first, expiresAt: jobDeadline({ ...current.data(), firstPostedAt: first }) });
         });
       }
     });
@@ -2926,35 +2937,73 @@ async function deleteRemovedJobs(db, now, summary) {
   }
 }
 
+// When a training really ended: its stored endAt, else the last scheduled date's end time, else
+// endDate + endTime (all India time). 0 = unknown: such a training is never cleaned up by guess.
+function trainingEndAt(training) {
+  const stored = millis(training.endAt);
+  if (stored) return stored;
+  const schedule = Array.isArray(training.schedule) ? training.schedule.filter(s => /^\d{4}-\d{2}-\d{2}$/.test(s?.date || '')) : [];
+  const last = schedule.sort((a, b) => a.date.localeCompare(b.date)).at(-1);
+  const date = last?.date || training.endDate, time = last?.endTime || training.endTime || '23:59';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !/^\d{2}:\d{2}$/.test(time)) return 0;
+  const at = Date.parse(`${date}T${time === '24:00' ? '23:59' : time}:00+05:30`);
+  return Number.isFinite(at) ? at : 0;
+}
+
+// Owner rule (1 Jan 2027): after the last session a training keeps only its title, a short
+// description, its first and last date, who enrolled and its payments. Everything else (full
+// content, daily schedule, session link, links) is deleted. Backend clean-up: nobody is told.
+const TRAINING_SUMMARY_CHARS = 300;
 async function deleteEndedTrainings(db, now, summary) {
   for await (const doc of all(db.collection('trainings'))) {
-    const training = doc.data(), endAt = millis(training.endAt) || millis(doc.createTime);
+    const training = doc.data();
+    if (training.status === 'completed') continue;
+    const endAt = trainingEndAt(training);
+    if (!endAt) {   // never delete on a guess; staff can fix the dates
+      console.warn(JSON.stringify({ severity: 'WARNING', event: 'training_without_end', path: doc.ref.path }));
+      continue;
+    }
     if (endAt > now) continue;
     await attempt(summary, doc.ref.path, endAt, async () => {
       const exists = await db.runTransaction(async tx => {
         const current = await tx.get(doc.ref);
-        if (!current.exists) return false;
+        if (!current.exists || current.data().status === 'completed') return false;
         tx.update(doc.ref, { deleting: true });
         return true;
       });
       if (!exists) return;
-      // Financial records are archived independently; they never retain course
-      // content, meeting links or the enrollment tree.
+      // Payments stay under the training and are also copied to paymentRecords; approved
+      // requests drop their duplicate course content.
       await preserveTrainingRecords(db, doc.ref, training.requestId);
       for await (const enrollment of all(doc.ref.collection('enrollments'))) {
         const e = enrollment.data(), uid = e.uid || enrollment.id;
-        if (!['joined', 'paid'].includes(e.status) || endAt + 365 * DAY <= now) continue;
+        if (!['joined', 'paid'].includes(e.status)) continue;
         await db.runTransaction(async tx => {
           const owner = await tx.get(db.collection('users').doc(uid));
           if (!owner.exists || owner.data().status === 'deleting') return;
           tx.set(db.collection('users').doc(uid).collection('learningHistory').doc(doc.id), {
             trainingId: doc.id, title: training.title || '', trainerName: training.trainer?.name || '',
-            startDate: training.startDate || '', endDate: training.endDate || '',
-            startTime: training.startTime || '', endTime: training.endTime || '', completedAt: endAt
+            startDate: training.startDate || '', endDate: training.endDate || '', completedAt: endAt
           });
         });
       }
-      await db.recursiveDelete(doc.ref);
+      // The private session link and any other sub-records go; enrollments and payments stay.
+      const subs = typeof doc.ref.listCollections === 'function' ? await doc.ref.listCollections() : [doc.ref.collection('private')];
+      for (const sub of subs) {
+        if (!['enrollments', 'payments'].includes(sub.id)) await db.recursiveDelete(sub);
+      }
+      const text = String(training.content || training.schedule?.[0]?.description || '').trim();
+      await doc.ref.set({
+        id: doc.id, status: 'completed', title: training.title || '',
+        shortDescription: text.length > TRAINING_SUMMARY_CHARS ? `${text.slice(0, TRAINING_SUMMARY_CHARS - 1)}…` : text,
+        startDate: training.startDate || '', endDate: training.endDate || '',
+        startAt: millis(training.startAt) || null, endAt,
+        feeInr: Number(training.feeInr) || 0, enrolledCount: Number(training.enrolledCount) || 0,
+        trainerId: training.trainerId || null, trainer: training.trainer?.name ? { name: training.trainer.name } : null,
+        ...(training.trainerAccountDeleted ? { trainerAccountDeleted: true } : {}),
+        requestId: training.requestId || null, createdAt: training.createdAt || null,
+        completedAt: endAt, contentDeletedAt: now
+      });
       summary.trainingsDeleted++;
     });
   }

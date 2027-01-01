@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const { world, loadFolder, asUser, addUser } = require("./fakes");
 
 const accounts = loadFolder("functions-accounts");
-const CURRENT = "2026-12-20";
+const CURRENT = "2027-01-01";
 
 beforeEach(() => {
   world.reset();
@@ -41,4 +41,18 @@ test("the website and the server use the same terms version as the pages", async
   assert.match(read("functions-accounts/index.js"), new RegExp(`const TERMS_VERSION = "${CURRENT}"`));
   assert.match(read("terms.html"), new RegExp(`Version ${CURRENT}`));
   assert.match(read("privacy.html"), new RegExp(`Version ${CURRENT}`));
+  // The account guard in every codebase must ask for the same version, or people who accepted
+  // the new Terms would be blocked by functions still expecting the old one.
+  for (const folder of ["functions", "functions-groups", "functions-accounts"]) {
+    assert.match(read(`${folder}/lib/guards.js`), new RegExp(`profile\\.termsVersion !== '${CURRENT}'`), folder);
+  }
+});
+
+test("someone who accepted only the previous Terms must accept the new version", async () => {
+  const { world, loadFolder, asUser, addUser, expectCode } = require("./fakes");
+  const groups = loadFolder("functions-groups");
+  world.reset();
+  addUser("old");
+  world.get("users/old").termsVersion = "2026-12-20";
+  await expectCode(groups.getGroups(asUser("old")), "failed-precondition", "ACCOUNT_INCOMPLETE");
 });
