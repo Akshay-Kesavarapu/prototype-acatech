@@ -8,7 +8,7 @@ const {
   assertSucceeds,
   assertFails
 } = require('@firebase/rules-unit-testing');
-const { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where, addDoc } =
+const { doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where, orderBy, limit, addDoc } =
   require('firebase/firestore');
 
 let env;
@@ -227,4 +227,15 @@ test('a partially purged or missing-parent conversation cannot be read directly'
   await assertFails(getDoc(doc(as('app1'), 'jobs/open1/threads/app1/messages/m1')));
   await env.withSecurityRulesDisabled(ctx => deleteDoc(doc(ctx.firestore(), 'jobs/open1')));
   await assertFails(getDoc(doc(as('app1'), 'jobs/open1/threads/app1/messages/m1')));
+});
+
+// Live DM inbox (cost plan, 1 Jan 2027): a person can listen to their own inbox rows only.
+test('DM inbox: the owner can list their own inbox rows; nobody else can', async () => {
+  await env.withSecurityRulesDisabled(async ctx => {
+    await setDoc(doc(ctx.firestore(), 'users/app1/jobChats/5_open1_app1'), { visible: true, pinned: false, lastMessageAt: 10, jobId: 'open1', applicantId: 'app1' });
+  });
+  const inbox = uid => query(collection(as(uid), `users/app1/jobChats`), where('visible', '==', true), orderBy('pinned', 'desc'), orderBy('lastMessageAt', 'desc'), limit(50));
+  await assertSucceeds(getDocs(inbox('app1')));
+  await assertFails(getDocs(inbox('poster')));
+  await assertFails(getDocs(inbox('boss')));
 });

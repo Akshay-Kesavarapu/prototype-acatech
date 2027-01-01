@@ -37,15 +37,37 @@ async function send(uid, jobId, applicantId, text = "Hello") {
 const read = (uid, jobId, applicantId, extra = {}) =>
   fns.getJobMessages(asUser(uid, { data: { jobId, applicantId, ...extra } }));
 
-test('latest chat reads include message 501 and offer older history', async () => {
+// Cost plan (1 Jan 2027): a page is the newest 50 messages; older ones load on request.
+test('chat reads the newest 50 messages and pages back through older history', async () => {
   const jobId = await setup();
-  for (let i = 1; i <= 501; i++) world.seed(`jobs/${jobId}/threads/a1/messages/m${i}`, { text: `Message ${i}`, senderId: 'poster', sentAt: i });
+  for (let i = 1; i <= 101; i++) world.seed(`jobs/${jobId}/threads/a1/messages/m${i}`, { text: `Message ${i}`, senderId: 'poster', sentAt: i });
   const latest = await read('a1', jobId, 'a1');
-  assert.equal(latest.messages.length, 500);
-  assert.equal(latest.messages.at(-1).sentAt, 501);
-  const older = await read('a1', jobId, 'a1', { before: latest.nextBefore });
-  assert.deepEqual(older.messages.map(m => m.sentAt), [1]);
-  assert.equal(older.nextBefore, null);
+  assert.equal(latest.messages.length, 50);
+  assert.equal(latest.messages.at(-1).sentAt, 101);
+  const middle = await read('a1', jobId, 'a1', { before: latest.nextBefore });
+  assert.equal(middle.messages.length, 50);
+  const oldest = await read('a1', jobId, 'a1', { before: middle.nextBefore });
+  assert.deepEqual(oldest.messages.map(m => m.sentAt), [1]);
+  assert.equal(oldest.nextBefore, null);
+});
+
+test('the chat status check reads no messages', async () => {
+  const jobId = await setup();
+  for (let i = 1; i <= 30; i++) world.seed(`jobs/${jobId}/threads/a1/messages/m${i}`, { text: `Message ${i}`, senderId: 'poster', sentAt: i });
+  world.reads = 0;
+  const state = await read('a1', jobId, 'a1', { stateOnly: true });
+  assert.equal(state.messages.length, 0);
+  assert.equal(state.chat.open, true);
+  assert.ok(world.reads < 10, `status check read ${world.reads}`);
+});
+
+test('the fallback asks only for messages newer than the newest one it has', async () => {
+  const jobId = await setup();
+  for (let i = 1; i <= 40; i++) world.seed(`jobs/${jobId}/threads/a1/messages/m${i}`, { text: `Message ${i}`, senderId: 'poster', sentAt: i });
+  world.reads = 0;
+  const fresh = await read('a1', jobId, 'a1', { after: 38 });
+  assert.deepEqual(fresh.messages.map(m => m.sentAt), [39, 40]);
+  assert.ok(world.reads < 12, `incremental read ${world.reads}`);
 });
 
 test("poster and applicant can chat; messages come back oldest first", async () => {

@@ -3866,9 +3866,15 @@ function startChatLive(key, jobId, applicantId, onChange) {
   chatLive.applicantId = applicantId;
   const isCurrent = () => chatLive.key === key;
 
+  // Fallback when live updates are blocked: after the first load it asks only for messages
+  // newer than the newest one it has (plus recent edits), never the whole history again.
   const poll = async () => {
     if (!isCurrent()) return;
-    const res = await API.getJobMessages(jobId, applicantId, Number.isFinite(chatLive.editsCheckedAt) ? { editsSince: chatLive.editsCheckedAt } : {});
+    const newest = chatLive.historyInitialized ? Math.max(0, ...chatLive.messages.map(m => Number(m.sentAt) || 0)) : 0;
+    const res = await API.getJobMessages(jobId, applicantId, {
+      ...(Number.isFinite(chatLive.editsCheckedAt) ? { editsSince: chatLive.editsCheckedAt } : {}),
+      ...(newest ? { after: newest } : {})
+    });
     if (!isCurrent()) return;
     if (!res.ok) {
       if (res.reason === 'JOB_EXPIRED' || String(res.code).endsWith('not-found')) {
@@ -3902,7 +3908,17 @@ function startChatLive(key, jobId, applicantId, onChange) {
 
   chatLive.fallbackTimer = setTimeout(() => { if (!chatLive.gotLive) startPolling(); }, 5000);
   poll();
-  chatLive.statePoll = setInterval(() => { if (!chatLive.poll) poll(); }, 30000);
+  // While live updates work, only the chat's status (open, closed, blocked) is checked, once a
+  // minute and only while the tab is visible: a few reads, no messages (cost plan).
+  const pollState = async () => {
+    if (!isCurrent() || document.hidden) return;
+    const res = await API.getJobMessages(jobId, applicantId, { stateOnly: true });
+    if (!isCurrent() || !res.ok || !res.chat) return;
+    const changed = JSON.stringify(res.chat) !== JSON.stringify(chatLive.chat);
+    chatLive.chat = res.chat;
+    if (changed) onChange();
+  };
+  chatLive.statePoll = setInterval(() => { if (!chatLive.poll) pollState(); }, 60000);
 
   API.watchJobMessages(jobId, applicantId,
     (messages, metadata) => {

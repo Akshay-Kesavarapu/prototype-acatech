@@ -64,15 +64,15 @@ test('DM edit refuses other senders, expired windows, generated cards and read-o
   await expectCode(call('a'), 'failed-precondition');
 });
 
-test('polling delivers edits to older loaded messages beyond the latest 500 without moving them into the new-message page', async () => {
+test('polling delivers edits to older loaded messages beyond the newest page without moving them into it', async () => {
   const start = Date.now() - HOUR;
-  for (let i = 0; i < 501; i++) world.seed(`jobs/j/threads/a/messages/m${i}`, { senderId: 'a', text: `Original ${i}`, sentAt: start + i });
+  for (let i = 0; i < 51; i++) world.seed(`jobs/j/threads/a/messages/m${i}`, { senderId: 'a', text: `Original ${i}`, sentAt: start + i });
   const first = await fns.getJobMessages(asUser('p', { data: { jobId: 'j', applicantId: 'a' } }));
-  assert.equal(first.messages.length, 500);
+  assert.equal(first.messages.length, 50);
   assert.ok(!first.messages.some(message => message.id === 'm0'));
   await fns.editJobMessage(asUser('a', { data: { jobId: 'j', applicantId: 'a', messageId: 'm0', text: 'Corrected older message' } }));
   const next = await fns.getJobMessages(asUser('p', { data: { jobId: 'j', applicantId: 'a', editsSince: first.editsCheckedAt } }));
-  assert.equal(next.messages.length, 500);
+  assert.equal(next.messages.length, 50);
   assert.equal(next.changedMessages[0].id, 'm0');
   assert.equal(next.changedMessages[0].text, 'Corrected older message');
   assert.equal(next.changedMessages[0].sentAt, start);

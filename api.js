@@ -5,6 +5,8 @@
 
 (function(window) {
   'use strict';
+  // Newest chat messages kept live; older ones load on request (cost plan, 1 Jan 2027).
+  const CHAT_LIVE_LIMIT = 50;
   // Capture the URL while this classic script is executing. Async callbacks have no currentScript.
   const firebaseDataScriptUrl = typeof document !== 'undefined' ? document.currentScript?.src || document.baseURI : '';
 
@@ -1190,6 +1192,18 @@
       }
     },
 
+    // Live DM inbox (cost plan, 1 Jan 2027): listens to this person's own inbox rows, so only
+    // rows that change are read. No server call every few seconds. Returns a stop function.
+    async watchMyJobChats(max, onRows, onError) {
+      const { db, collection, query, where, orderBy, limit, onSnapshot } = await getFirebaseDataModules();
+      if (!currentUserId) throw new Error('Not signed in.');
+      return onSnapshot(
+        query(collection(db, 'users', currentUserId, 'jobChats'), where('visible', '==', true), orderBy('pinned', 'desc'), orderBy('lastMessageAt', 'desc'), limit(max)),
+        snapshot => onRows(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))),
+        error => onError && onError(error)
+      );
+    },
+
     async getMyJobChats(cursor) {
       try { return { ok: true, ...await callServer('getMyJobChats', cursor ? { cursor } : {}) }; }
       catch (error) { return { ok: false, error: error?.message || 'Could not load DMs.' }; }
@@ -1218,7 +1232,8 @@
       const stopPreferences = onSnapshot(doc(db, 'users', currentUserId, 'jobChats', chatKey), preferences => {
         if (stopMessages) stopMessages();
         const deletedBefore = Number(preferences.data()?.deletedBefore) || 0;
-        const clauses = [orderBy('sentAt', 'desc'), limit(500)];
+        // The newest 50 live; older messages load with "Load older messages" (cost plan).
+        const clauses = [orderBy('sentAt', 'desc'), limit(CHAT_LIVE_LIMIT)];
         if (deletedBefore) clauses.push(where('sentAt', '>', deletedBefore));
         stopMessages = onSnapshot(query(messagesRef, ...clauses),
         snapshot => onMessages(snapshot.docs.map(doc => {

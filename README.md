@@ -99,6 +99,12 @@ The user Jobs screen contains DMs, Applied and Posted. Browse is no longer expos
 users discover/apply through groups, including group search results. Staff job moderation
 continues to use its existing job list. DMs include only existing job conversations.
 The server returns pinned chats first, then latest-message order, with cursor pagination.
+Cost plan (1 Jan 2027): after the first load the DM list listens live to the person's own
+inbox rows (`users/{uid}/jobChats`, owner-readable), so only changed rows are read; if live
+updates are blocked it falls back to a server check every 30 seconds while visible. An open
+chat loads the newest 50 messages ("Load older messages" pages back). While live updates work
+it only checks the chat's status once a minute (`stateOnly`, no messages), and the fallback
+asks only for messages newer than the newest one it has.
 Existing threads are indexed in batches of 100 applications, without a 500-item cutoff.
 The UI checks for new inbox activity every five seconds, pausing while a menu/dialog is open.
 On desktop the inbox and selected conversation share a split view. On phones the selected

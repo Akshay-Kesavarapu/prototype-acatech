@@ -100,6 +100,10 @@ function renderDmsInbox(mount) {
     if (!result.ok) { status.textContent = result.error; return; }
     chats = append ? [...chats, ...result.chats.filter(row => !chats.some(old => old.id === row.id))] : result.chats;
     cursor = result.nextCursor; indexing = result.indexing;
+    drawList();
+    if (indexing) setTimeout(() => refresh(), 50);
+  };
+  const drawList = () => {
     status.textContent = indexing ? 'Finding your existing conversations…' : chats.length ? '' : 'No job chats yet. Open Chat from an application, or wait for an interview invitation.';
     more.hidden = !cursor || indexing;
     list.innerHTML = chats.map(row => `<article class="dm-row"><button class="dm-open" data-dm-open="${escHtml(row.id)}"><strong>${escHtml(row.otherName)}</strong><span>${jobLabelHtml({ title: row.jobTitle, id: row.jobId })}</span><small>${escHtml(row.preview || '')}</small><small>${row.pinned ? '📌 Pinned · ' : ''}${row.muted ? 'Muted · ' : ''}${row.blocked ? 'Blocked · ' : ''}${escHtml(timeAgo(row.lastMessageAt))}</small></button><details class="group-tools-menu"><summary class="group-tool-btn" aria-label="Chat options for ${escHtml(row.jobTitle)}">⋮</summary><div class="group-tools-items">${[['pin', row.pinned ? 'Unpin chat' : 'Pin chat'], ['mute', row.muted ? 'Unmute notifications' : 'Mute notifications'], ['block', row.blocked ? 'Unblock person' : 'Block person'], ['delete', 'Delete my chat'], ...(row.blocked ? [] : [['block-delete', 'Block and delete']])].map(([action,label]) => `<button type="button" data-dm-action="${action}" data-dm-id="${escHtml(row.id)}" ${action.includes('delete') ? 'class="danger"' : ''}>${label}</button>`).join('')}</div></details></article>`).join('');
@@ -130,7 +134,6 @@ function renderDmsInbox(mount) {
       if (action === 'block' && !row.blocked) showModal({ title: `Block ${escHtml(row.otherName)}?`, body: 'All job chats with this person become read-only until you unblock them. They will see that you blocked them.', actions: [{ id: 'block', label: 'Block', cls: 'btn-danger', fn: save }, { id: 'cancel', label: 'Cancel' }] });
       else await save();
     }));
-    if (indexing) setTimeout(() => refresh(), 50);
   };
   more.addEventListener('click', () => refresh(true));
   refresh();
@@ -139,13 +142,30 @@ function renderDmsInbox(mount) {
     const applicantId = chatContext.applicantId || application?.applicantId;
     if (applicantId) openSelection({ jobId: chatContext.jobId, applicantId });
   }
-  // Inbox refresh: every 10 seconds, only while this tab is visible and the list is on screen
-  // (on a phone the list is hidden behind an open chat). The open chat has its own live updates.
-  const timer = setInterval(() => {
-    if (!current()) { clearInterval(timer); return; }
-    const listHidden = workspace.classList.contains('has-selection') && window.matchMedia('(max-width: 767px)').matches;
-    if (document.hidden || listHidden) return;
-    if (!mount.querySelector('details[open]') && !document.querySelector('.modal-overlay')) refresh(false, true);
-  }, 10000);
-  dmInboxStop = () => { clearInterval(timer); selectionRequest++; };
+  // Live inbox (cost plan, 1 Jan 2027): after the first server load, a listener on this person's
+  // own inbox rows keeps the list current and reads only rows that change. If live updates are
+  // blocked (some ad blockers), it falls back to a server check every 30 seconds while visible.
+  let timer = null, stopLive = null, liveStarted = false;
+  const startFallback = () => {
+    if (timer) return;
+    timer = setInterval(() => {
+      if (!current()) { clearInterval(timer); return; }
+      const listHidden = workspace.classList.contains('has-selection') && window.matchMedia('(max-width: 767px)').matches;
+      if (document.hidden || listHidden) return;
+      if (!mount.querySelector('details[open]') && !document.querySelector('.modal-overlay')) refresh(false, true);
+    }, 30000);
+  };
+  const applyLive = rows => {
+    if (!current() || indexing) return;
+    if (!liveStarted) { liveStarted = true; return; }   // the first snapshot matches the server load
+    if (mount.querySelector('details[open]') || document.querySelector('.modal-overlay')) return;
+    const firstIds = new Set(rows.map(row => row.id));
+    const older = chats.slice(50).filter(row => !firstIds.has(row.id));
+    chats = [...rows.map(row => ({ ...row, blocked: isBlockedPerson(row.otherId) })), ...older];
+    drawList();
+  };
+  API.watchMyJobChats(50, applyLive, () => { if (current()) startFallback(); })
+    .then(stop => { if (current()) stopLive = stop; else stop(); })
+    .catch(() => { if (current()) startFallback(); });
+  dmInboxStop = () => { if (timer) clearInterval(timer); if (stopLive) stopLive(); selectionRequest++; };
 }

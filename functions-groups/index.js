@@ -164,6 +164,7 @@ function cleanId(value, label) {
 // notifications/{uid} holds the unread count the bell shows; its items are the notifications.
 // The newest 50 are kept (owner decision); getMyNotifications deletes older ones.
 const NOTIFICATIONS_KEPT = 50;
+const CHAT_PAGE = 50;
 const NOTIFICATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 // fields.fromUid (optional): who caused it. Pass recipientProfile to honour the recipient's
@@ -1930,6 +1931,9 @@ exports.getJobMessages = onCall(async (request) => {
   const editsSince = request.data?.editsSince;
   const after = Number(request.data?.after) || 0;
   const before = request.data?.before;
+  // stateOnly: just whether the chat is open/closed/blocked (a few reads, no messages). The
+  // open chat checks this once a minute while live updates deliver the messages themselves.
+  const stateOnly = request.data?.stateOnly === true;
 
   const db = getFirestore();
   const { job, application, threadRef } = await loadThread(
@@ -1944,7 +1948,7 @@ exports.getJobMessages = onCall(async (request) => {
 
   // Opening the chat clears its "new messages" notification for the reader.
   const noteRef = db.collection("notifications").doc(uid).collection("items").doc(`chat_${jobId}_${applicantId}`);
-  await db.runTransaction(async (transaction) => {
+  if (!stateOnly) await db.runTransaction(async (transaction) => {
     const note = await transaction.get(noteRef);
     if (note.exists && note.data().read === false) {
       transaction.update(noteRef, { read: true });
@@ -1962,7 +1966,7 @@ exports.getJobMessages = onCall(async (request) => {
       ...(data.kind === 'interview_invitation' ? { kind: data.kind } : {}),
       ...(data.kind === 'interview_confirmation' ? { kind: data.kind, interview: data.interview } : {}) };
   };
-  if (!['deleted', 'job_removed'].includes(state.reason)) {
+  if (!stateOnly && !['deleted', 'job_removed'].includes(state.reason)) {
     const direction = after > 0 ? "asc" : "desc";
     let query = threadRef.collection("messages").orderBy("sentAt", direction).orderBy(FieldPath.documentId(), direction);
     if (deletedBefore) query = query.where('sentAt', '>', deletedBefore);
@@ -1970,9 +1974,10 @@ exports.getJobMessages = onCall(async (request) => {
     else if (before && Number.isFinite(before.at) && typeof before.id === "string") {
       query = query.startAfter(before.at, before.id);
     }
-    const snapshot = await query.limit(501).get();
-    const docs = snapshot.docs.slice(0, 500);
-    if (after <= 0 && snapshot.docs.length > 500) {
+    // A page is the newest 50 (cost plan, 1 Jan 2027); "Load older messages" pages back.
+    const snapshot = await query.limit(CHAT_PAGE + 1).get();
+    const docs = snapshot.docs.slice(0, CHAT_PAGE);
+    if (after <= 0 && snapshot.docs.length > CHAT_PAGE) {
       const oldest = docs[docs.length - 1];
       nextBefore = { at: Number(oldest.data().sentAt), id: oldest.id };
     }
